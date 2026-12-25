@@ -29,12 +29,16 @@ Otherwise use only https://github.com/JTXYH/DriveMyTab and stop if you cannot ve
    Run ./drivemytab install with that ID from the package directory. If this version
    and ID are already registered, check the files and skip reinstalling them.
    Tell me the exact command path to use.
-3. Ask me to click Connect, run pair privately in my terminal and click Prepare task window.
-   Never ask for, read or save pairing codes, passwords, cookies or login credentials.
+3. Ask me to click Connect and run pair privately in my terminal. Show me where to block
+   domains in Settings. Let me choose whether to enable automatic tasks and grant all HTTPS
+   sites or prepare the window manually. Never approve permissions on my behalf. Never ask
+   for, read or save pairing codes, passwords, cookies or login credentials.
 4. Run doctor to verify the connection and versions. When idle, request a read-only task
-   for https://example.org/ and run one wait while I approve. Use snapshot to verify
-   Example Domain. Finish only this task. Report paths, versions, actual test results
-   and any steps left for me. Do not publish or upload anything.
+   for https://example.org/. Continue on running, run one wait for approval and stop on
+   site_blocked. Check the task window is ready. Use snapshot TASK text to
+   verify the explanation of the example domain, allowing for translated text. Report
+   empty or unexpected content. Finish only this task. Report paths, versions, actual
+   test results and any steps left for me. Do not publish or upload anything.
 ```
 
 ## Install manually
@@ -48,7 +52,8 @@ Otherwise use only https://github.com/JTXYH/DriveMyTab and stop if you cannot ve
 ```
 
 4. **Pair privately.** Click **Connect**. Run `./drivemytab pair` in your own terminal and enter the eight digits within two minutes. The terminal hides your input. Run `./drivemytab doctor` and check that `ok` is `true` and `cliVersion` matches `extensionVersion`. If multiple profiles are online, use the `--profile ID` shown in the popup.
-5. **Prepare the window.** Click **Prepare task window**. Chrome may briefly show an empty window before minimizing it. Try the [first read](#first-read). See [Install and uninstall](INSTALL.md#english) for removal.
+5. **Choose access.** Click **Settings** in the top-right corner of the popup. Add excluded domains to **Blocked sites** first. If you trust your local account and agent, enable **Run tasks automatically** and confirm access to all HTTPS sites yourself. The agent can then read signed-in pages and use supported controls in its task window. For individual approval, leave this off and click **Prepare window**.
+6. **Check readiness.** Enabling automatic tasks prepares a minimized window when needed. Chrome may briefly show an empty window. Check that `doctor` returns `prepared: true` before the [first read](#first-read). See [Install and uninstall](INSTALL.md#english) for updates and removal.
 
 `install` [registers a Chrome native messaging host](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-location) for the current user. It leaves PATH untouched. Give your agent the returned `binary` path. If `~/.local/bin` is on PATH and no command of this name exists, you can also create a shortcut.
 
@@ -63,15 +68,15 @@ After uninstalling, remove the link only if you verified that it is the one you 
 ## How it works
 
 1. Check that DriveMyTab is connected and displays **Task window ready**. The same window can serve future tasks.
-2. Start a task. Review the actual URL, summary and requested access in the popup. The page opens only after approval. Chrome may separately request site permission.
-3. Keep using your own tabs. The extension shows progress on its toolbar button. An inert wireframe shows approximate targets in the popup. It leaves page icons, titles and your physical pointer alone. Notifications are opt-in.
+2. With automatic tasks enabled, ordinary tasks start immediately. Otherwise, check the URL, summary and scope in the popup and click **Allow this task**. Chrome may separately request site permission.
+3. Keep using your own tabs. The extension shows progress on its toolbar button. A read-only wireframe shows approximate targets in the popup. It leaves page icons, titles and your physical pointer alone. **Notify me when needed** is on by default. Ordinary starts and finishes stay quiet.
 4. Take over for login or confirmation. The agent cannot read or operate the page while you have control. It resumes after the waiting CLI acknowledges the return. Finishing a task keeps the standby window for reuse.
 
 Sign-in works through the selected Chrome profile. No cookie import, export or cookie-reading API is involved. Sites can still expire sessions or require device checks. See the [architecture notes in Chinese](docs/architecture.md).
 
 ## First read
 
-Use `./drivemytab` in the extracted directory if the executable is outside PATH. Run one line at a time. Substitute the ID from `start` for `TASK`. Click **Allow this task** and grant the site permission if prompted while `wait` is running. Read the page once the state is `running`.
+Use `./drivemytab` in the extracted directory if the executable is outside PATH. Run one line at a time. Substitute the ID from `start` for `TASK`. Skip `wait` on `running`. On `approval`, run one `wait` and check the request in the popup. Stop on `site_blocked`.
 
 ```sh
 drivemytab doctor
@@ -80,6 +85,8 @@ drivemytab wait TASK
 drivemytab snapshot TASK text
 drivemytab finish TASK
 ```
+
+Check that `snapshot` returns the description of the example domain. A page may be translated and a filter for the English heading can miss it. Verify the text even when the command returns `ok: true`.
 
 ## Batch actions
 
@@ -93,9 +100,24 @@ JSON
 
 The extension checks up to 16 steps locally, refreshing each target and returning only the final requested content. Ambiguity, an unverified result or a takeover stops the plan. Earlier actions can already have taken effect. Check the page before continuing.
 
+## Settings and background activity
+
+<img src="docs/images/settings-dark.png" width="840" alt="Settings for automatic tasks, notifications and blocked sites alongside local host metrics and extension activity">
+
+- **One-time access.** Automatic tasks are specific to this paired Chrome profile. Routine tasks can start across HTTPS sites without further prompts. Each task retains its own origin, scope and two-hour lifetime. Start a new `--interact` task to switch from reading to interacting. Turning automatic tasks off stops the active task, keeps the page and requests removal of the broad grant. Review any remaining permissions in Chrome’s extension details.
+- **Blocked sites.** Enter a domain or URL. Only the domain is stored. The policy covers subdomains and only affects tasks. Blocking the current task’s site stops that task. Blocked sign-in destinations also remain unavailable in the task tab. Settings lists only domains you add.
+- **Takeover.** Sign-in, verification, a sensitive path or an interrupted task can require your help. Generic notifications omit task and site details. Chrome and macOS control delivery. If you close the standby window or restart the browser, you may need to prepare it again. Your preferences persist.
+- **Background activity.** CPU and resident memory cover the native messaging host alone. Settings samples it every three seconds while the tab is active and visible. The page also shows extension storage, task state, managed tabs, CLI connections, pending waits, successful page commands in the current worker and the latest duration. There is no historical log.
+
+## What if the task window is still there?
+
+If you restored the standby window, click **Minimize & resume** or minimize it manually. DriveMyTab rechecks its original tab before reusing it. Keep it separate, with one unpinned, ungrouped standby tab.
+
+Chrome can replace the standby page with a regular New Tab during an update. Choose **Already have an empty window?** in the popup. Open the local address shown there in the only tab of that empty window, then click **Minimize & resume**. DriveMyTab leaves regular tabs untouched. Prepare a new window only if the old one is gone.
+
 ## Can a task continue with the screen locked?
 
-Pair, prepare the window and approve the task before [locking your screen](https://support.apple.com/guide/mac-help/lock-the-screen-of-your-mac-mchl8e8b6a34/mac). Approved actions can continue while the Mac is awake, Chrome and the agent keep running and the task page remains available. A login, a new permission or a required human action will have to wait until you unlock.
+Pair, choose access and prepare the window before [locking your screen](https://support.apple.com/guide/mac-help/lock-the-screen-of-your-mac-mchl8e8b6a34/mac). Approved actions can continue while the Mac is awake, Chrome and the agent keep running and the task page remains available. A login, a new permission or a required human action will have to wait until you unlock. Our [local tests](perf/报告.md) cover read-only access in regular Chrome and batch interactions in an isolated Chrome for Testing profile.
 
 [System sleep](https://support.apple.com/guide/mac-help/set-sleep-and-wake-settings-mchle41a6ccd/mac), a frozen tab or a lost connection can pause work or cause a timeout. Run `drivemytab status TASK` and check the last result before repeating any action. DriveMyTab never unlocks the Mac or changes power settings.
 

@@ -1,6 +1,7 @@
 import { lang, pattern, type Box, type PopupState, type Preview } from './protocol.js'
 import { strings, type Words } from './words.js'
 import { PreviewPlayer } from './preview.js'
+import { openSettings } from './settings-tab.js'
 
 const port = chrome.runtime.connect({ name: 'task-card' })
 let words = strings(lang(chrome.i18n.getUILanguage()))
@@ -10,13 +11,20 @@ const main = byId('body'),
   actions = byId('actions'),
   preview = byId('preview'),
   hint = byId('hint')
-const settings = byId('settings')
-const notify = byId<HTMLInputElement>('notify')
 const error = byId('error')
 const waiting = byId('waiting')
 function prepare(s: PopupState) {
-  hint.textContent = words.standbyHint
-  button('prepare', s.preparing ? words.preparing : words.prepare)
+  hint.textContent = s.windowVisible ? words.minimizeHint : words.standbyHint
+  if (!s.windowVisible && !s.preparing) {
+    const help = element('details')
+    help.append(
+      element('summary', words.recover),
+      element('p', words.reuse),
+      element('code', chrome.runtime.getURL('idle.html')),
+    )
+    hint.append(help)
+  }
+  button('prepare', s.preparing ? words.preparing : s.windowVisible ? words.minimize : words.prepare)
   byId<HTMLButtonElement>('prepare').disabled = s.preparing
 }
 let lastSeq = -1,
@@ -33,7 +41,6 @@ function resetPreview() {
 function updatePreview(s: PopupState) {
   if (
     document.hidden ||
-    !settings.hidden ||
     s.connection !== 'connected' ||
     !s.task ||
     !['running', 'verify'].includes(s.task.phase)
@@ -172,7 +179,7 @@ function render(s: PopupState) {
     byId('connection').dataset.live = String(online)
     byId('prefs').title = w.preferences
     byId('prefs').setAttribute('aria-label', w.preferences)
-    byId('settings-title').textContent = w.preferences
+    byId('prefsLabel').textContent = w.preferences
   }
   const phase = online ? (task?.phase ?? 'idle') : c
   document.body.dataset.phase = phase
@@ -184,7 +191,7 @@ function render(s: PopupState) {
     task &&
     previous.task?.id === task.id &&
     previous.task.round === task.round &&
-    previous.notify === s.notify &&
+    previous.automatic === s.automatic &&
     ['running', 'verify'].includes(phase) &&
     ['running', 'verify'].includes(previous.task.phase) &&
     previous.language === s.language
@@ -201,14 +208,6 @@ function render(s: PopupState) {
   site.hidden = !task || !online
   site.querySelector('bdi')!.textContent =
     (task?.origin.replace(/^https:\/\//, '') ?? '') + (s.path && s.path !== '/' ? s.path : '')
-  byId('profile').textContent = s.profile ? w.profile + ' · ' + s.profile : ''
-  byId('notify-label').textContent = w.notifications
-  notify.checked = s.notify
-  byId('disconnect').textContent = w.disconnect
-  byId('disconnect').hidden = Boolean(task) || c === 'offline'
-  byId('release').textContent = w.release
-  byId('release').hidden = !s.prepared || !!task || s.preparing
-  if (!settings.hidden) void sites()
   main.replaceChildren()
   actions.replaceChildren()
   hint.textContent = ''
@@ -239,11 +238,17 @@ function render(s: PopupState) {
     }
     if (task) button('stop', w.stop, true)
   } else if (!task && !s.prepared) {
-    heading.textContent = w.standby
+    heading.textContent = s.windowVisible ? w.restored : w.standby
     prepare(s)
   } else if (!task) {
     heading.textContent = w.prepared
-    main.append(element('p', w.readyHint))
+    main.append(element('p', s.automatic ? w.autoReady : w.readyHint))
+    if (!s.automatic) {
+      const setup = element('button', w.setupAutomatic)
+      setup.id = 'setupAutomatic'
+      setup.addEventListener('click', showSettings)
+      actions.append(setup)
+    }
     command(
       w.example,
       s.language === 'zh'
@@ -289,57 +294,26 @@ function render(s: PopupState) {
     document.getElementById(focus)?.focus({ preventScroll: true })
 }
 
-async function sites() {
-  const list = byId('sites')
-  const permissions = await chrome.permissions.getAll()
-  list.replaceChildren()
-  byId('access').textContent = permissions.origins?.length ? words.remove : words.noSites
-  for (const origin of permissions.origins ?? []) {
-    const item = element('div', '', 'site')
-    const revoke = element('button', words.clear, 'secondary')
-    revoke.addEventListener('click', async (e) => {
-      if (!e.isTrusted) return
-      try {
-        await chrome.permissions.remove({ origins: [origin] })
-        await sites()
-      } catch {
-        error.textContent = words.error
-      }
-    })
-    item.append(element('span', origin), revoke)
-    list.append(item)
+let openingSettings = false
+async function showSettings(e: MouseEvent) {
+  if (!e.isTrusted || !current || openingSettings) return
+  openingSettings = true
+  try {
+    await openSettings(current.reserved)
+    window.close()
+  } catch {
+    error.textContent = words.openSettingsManually
+    error.append(element('code', chrome.runtime.getURL('options.html')))
+  } finally {
+    openingSettings = false
   }
 }
-notify.addEventListener('change', async (e) => {
-  if (!e.isTrusted) return
-  try {
-    const p: chrome.permissions.Permissions = { permissions: ['notifications'] }
-    if (notify.checked) notify.checked = await chrome.permissions.request(p)
-    else await chrome.permissions.remove(p)
-    port.postMessage({ op: 'permissions' })
-  } catch {
-    notify.checked = Boolean(current?.notify)
-    error.textContent = words.error
-  }
-})
-byId('prefs').addEventListener('click', () => {
-  settings.hidden = !settings.hidden
-  byId('panel').hidden = !settings.hidden
-  byId('prefs').setAttribute('aria-expanded', String(!settings.hidden))
-  if (!settings.hidden) void sites()
-  if (current) updatePreview(current)
-})
+byId('prefs').addEventListener('click', showSettings)
 document.addEventListener('visibilitychange', () => {
   if (current) updatePreview(current)
 })
 motion.addEventListener('change', () => {
   if (current) updatePreview(current)
-})
-byId('disconnect').addEventListener('click', (e) => {
-  if (e.isTrusted) port.postMessage({ op: 'disconnect' })
-})
-byId('release').addEventListener('click', (e) => {
-  if (e.isTrusted) port.postMessage({ op: 'release' })
 })
 port.onMessage.addListener((msg) => {
   if (msg.type === 'state') render(msg.value)

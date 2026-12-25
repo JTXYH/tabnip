@@ -25,7 +25,7 @@ const sample = {
   truncated: false,
 }
 
-function setup(t) {
+function setup(t, access) {
   const calls = []
   let persisted, savedFailure
   const pages = {
@@ -55,6 +55,7 @@ function setup(t) {
     },
   }
   const hooks = {
+    access,
     async save(value) {
       if (savedFailure) throw new Error('storage full')
       persisted = structuredClone(value)
@@ -132,7 +133,7 @@ test('no page before approval, no arbitrary host, grant required, read-only enfo
   assert.equal((await f.start(false)).state, 'approval')
   assert.equal((await f.cmd('read', { offset: 0 })).code, 'approval')
   assert.equal((await f.start()).code, 'busy')
-  assert.deepEqual(f.calls, ['notify approval'])
+  assert.deepEqual(f.calls, [])
   const approval = f.wait()
   await f.click('approve')
   assert.equal((await approval).state, 'running')
@@ -144,7 +145,7 @@ test('no page before approval, no arbitrary host, grant required, read-only enfo
     'scope',
   )
   assert.equal((await f.cmd('finish')).ok, true)
-  assert.deepEqual(f.calls, ['notify approval', 'create', 'read', 'close'])
+  assert.deepEqual(f.calls, ['create', 'read', 'close'])
   assert.equal(f.saved(), undefined)
 })
 
@@ -472,6 +473,73 @@ test('load completion for the task tab wakes a read without waiting for the time
   await new Promise(setImmediate)
   assert.equal(reads, 2)
   assert.equal((await result).text, sample.text)
+})
+
+test('one approved profile starts ordinary tasks without prompts and keeps each task scoped', async (t) => {
+  const f = setup(t, () => 'auto')
+  const first = await f.start(false)
+  assert.equal(first.state, 'running')
+  assert.equal((await f.cmd('click', { ref: 'r1', action: 'one' })).code, 'scope')
+  assert.equal((await f.wait()).state, 'running')
+  assert.ok((await f.cmd('finish')).ok)
+  const next = await f.start()
+  assert.equal(next.state, 'running')
+  assert.deepEqual(f.calls, ['create', 'close', 'create'])
+  assert.equal((await f.cmd('read', { offset: 0 }, { grant: random(32) })).code, 'task')
+  const waiting = f.cmd('handoff', { reason: 'login', seconds: 3 })
+  await delay(5)
+  assert.equal(f.worker.task.phase, 'manual')
+  assert.equal(f.calls.at(-1), 'notify manual')
+  await f.click('take')
+  assert.equal((await f.cmd('read', { offset: 0 })).code, 'manual')
+  await f.click('stop')
+  assert.equal((await waiting).code, 'ended')
+})
+
+test('a blocked origin cannot create a task or be approved by a stale popup', async (t) => {
+  let mode = 'blocked'
+  const f = setup(t, () => mode)
+  assert.equal((await f.start()).code, 'site_blocked')
+  assert.equal(f.worker.task, undefined)
+  assert.deepEqual(f.calls, [])
+  mode = 'attention'
+  assert.equal((await f.start()).state, 'approval')
+  assert.deepEqual(f.calls, ['notify approval'])
+  mode = 'blocked'
+  assert.equal((await f.click('approve')).ok, false)
+  assert.ok(!f.calls.includes('create'))
+})
+
+test('permission change during automatic startup prevents page creation', async (t) => {
+  let times = 0
+  const f = setup(t, () => (++times === 1 ? 'auto' : 'ask'))
+  assert.equal((await f.start()).code, 'permission')
+  assert.ok(!f.calls.includes('create'))
+  assert.equal(f.worker.task, undefined)
+  assert.equal(f.saved(), undefined)
+})
+
+test('failed automatic start does not claim success or trap the user in a task', async (t) => {
+  const f = setup(t, () => 'auto')
+  f.pages.begin = async () => {
+    throw new Unsafe('window')
+  }
+  const result = await f.start()
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'window')
+  assert.equal(f.worker.task, undefined)
+  assert.equal(f.saved(), undefined)
+})
+
+test('untrusted request fields cannot turn on automatic access', async (t) => {
+  const f = setup(t)
+  const r = await f.cmd(
+    'start',
+    { url: 'https://example.test/', summary: 'Read', interact: false, automatic: true },
+    { automatic: true },
+  )
+  assert.equal(r.state, 'approval')
+  assert.deepEqual(f.calls, [])
 })
 
 test('stop during approval cannot open a tab or report control to a waiter', async (t) => {

@@ -1,5 +1,6 @@
 import { execute, type PageInput, type PageOutput } from './page.js'
 import { pattern, random, type Slot, type Identity, type Reason } from './protocol.js'
+import { sites } from './sites.js'
 
 export class Unsafe extends Error {
   constructor(public readonly reason: Reason) {
@@ -43,6 +44,8 @@ async function identity(page: Slot | Identity, minimized = true) {
     win.type !== 'normal' ||
     win.incognito ||
     !anchor ||
+    (anchor.pendingUrl && anchor.pendingUrl !== page.url) ||
+    anchor.discarded ||
     !tab ||
     win.tabs?.length !== ('tab' in page ? 2 : 1) ||
     !tab.active ||
@@ -58,22 +61,74 @@ async function ownAnchor(slot: Slot) {
   if (!contexts.some((c) => c.documentUrl === slot.url && c.frameId === 0)) throw new Unsafe('moved')
 }
 
+// An owned standby window can be visible without being available for a
+// background task. Focus and size changes must not erase its identity.
 let slot: Slot | undefined
-export const prepared = () => slot
-async function park(next?: Slot) {
+let ready = false
+let revision = 0
+export const standby = () => slot
+export const prepared = () => (ready ? slot : undefined)
+async function park(next?: Slot, minimized = true) {
+  revision++
   slot = next
+  ready = !!next && minimized
   if (next) await chrome.storage.session.set({ slot: next })
   else await chrome.storage.session.remove('slot')
 }
-export async function restoreSlot(value?: Slot) {
-  if (!value) return
-  try {
-    await identity(value)
-    await ownAnchor(value)
-    slot = value
-  } catch {
-    await park()
+
+// Chrome clears session storage on extension reload. Look only at our own
+// top-level standby documents, never a URL or title from regular web tabs.
+export function idleAddress(url?: string): url is string {
+  const prefix = chrome.runtime.getURL('idle.html') + '?slot='
+  return !!url && url.startsWith(prefix) && /^[a-f0-9]{24}$/.test(url.slice(prefix.length))
+}
+async function idleWindows(): Promise<Slot[]> {
+  const own = await chrome.runtime.getContexts({ contextTypes: ['TAB'], frameIds: [0] })
+  const candidates: Slot[] = []
+  for (const c of own) {
+    const url = c.documentUrl
+    if (c.incognito || c.frameId !== 0 || c.windowId < 0 || c.tabId < 0 || !idleAddress(url)) continue
+    candidates.push({ win: c.windowId, anchor: c.tabId, url })
   }
+  return candidates
+}
+
+async function minimized(s: Slot) {
+  const [available] = await Promise.all([
+    identity(s).then(
+      () => true,
+      (e) => {
+        if (e instanceof Unsafe && e.reason === 'window') return false
+        throw e
+      },
+    ),
+    ownAnchor(s),
+  ])
+  return available
+}
+
+export async function restoreSlot(value = slot, discover = false) {
+  const ticket = ++revision
+  const candidates = value ? [value] : discover ? await idleWindows() : []
+  let visible: Slot | undefined
+  for (const candidate of candidates) {
+    let background
+    try {
+      background = await minimized(candidate)
+    } catch {
+      continue
+    }
+    if (ticket !== revision) return
+    if (background) {
+      if (slot !== candidate) await park(candidate)
+      else ready = true
+      return
+    }
+    visible ??= candidate
+  }
+  if (ticket !== revision) return
+  if (visible !== slot || (!visible && value)) await park(visible, false)
+  else ready = false
 }
 export async function invalidateSlot(win: number) {
   if (win === slot?.win) await park()
@@ -88,10 +143,33 @@ export async function releaseSlot() {
   await chrome.tabs.remove(s.anchor)
 }
 
-// The popup's explicit Prepare button is the ONLY caller. CLI commands cannot
+// Only an explicit setup action can prepare a window. CLI commands cannot
 // create a window. Reuse this inert extension tab after each successful finish.
-export async function prepareSlot() {
-  if (slot) throw new Unsafe('window')
+export async function prepareSlot(selected?: Slot) {
+  if (selected) {
+    // A recovery click can only minimize the exact local document clicked.
+    if (
+      !idleAddress(selected.url) ||
+      (slot && (slot.win !== selected.win || slot.anchor !== selected.anchor))
+    )
+      throw new Unsafe('moved')
+    await restoreSlot(selected)
+    if (slot !== selected) throw new Unsafe('moved')
+  } else await restoreSlot()
+  if (!slot) await restoreSlot(undefined, true)
+  if (slot) {
+    if (ready) return
+    // Only a user clicking "Minimize & resume" can minimize this window.
+    const s = slot
+    await Promise.all([ownAnchor(s), identity(s, false)])
+    if (slot !== s) throw new Unsafe('moved')
+    await chrome.windows.update(s.win, { state: 'minimized' })
+    await waitMinimized(s)
+    await ownAnchor(s)
+    if (slot !== s) throw new Unsafe('moved')
+    ready = true
+    return
+  }
   const before = await chrome.windows.getLastFocused()
   const url = chrome.runtime.getURL('idle.html') + '?slot=' + random(12)
   const win = await chrome.windows.create({ type: 'normal', url, state: 'minimized', focused: false })
@@ -114,7 +192,7 @@ export async function prepareSlot() {
   }
   await waitMinimized(fresh)
   const after = await chrome.windows.getLastFocused()
-  if (after.id !== before.id || after.id === fresh.win) throw new Unsafe('window')
+  if (after.focused && (after.id !== before.id || after.id === fresh.win)) throw new Unsafe('window')
   for (let i = 0; i < 20; i++) {
     try {
       await ownAnchor(fresh)
@@ -128,6 +206,7 @@ export async function prepareSlot() {
   await park(fresh)
 }
 async function access(origin: string) {
+  if (sites.denies(new URL(origin).hostname)) throw new Unsafe('site_blocked')
   if (!(await chrome.permissions.contains({ origins: [pattern(origin)] })))
     throw new Unsafe('permission')
 }
@@ -166,7 +245,7 @@ async function withinDeadline<T>(work: Promise<T>): Promise<T> {
 
 export const browser: PageBridge = {
   async begin(url, guard) {
-    const s = slot
+    const s = prepared()
     if (!s) throw new Unsafe('window')
     const origin = new URL(url).origin
     const [before] = await Promise.all([
@@ -176,7 +255,7 @@ export const browser: PageBridge = {
       identity(s),
     ])
     guard()
-    if (slot !== s) throw new Unsafe('moved')
+    if (prepared() !== s) throw new Unsafe('moved')
     await park()
     guard()
     const tab = await chrome.tabs.create({ windowId: s.win, url: 'about:blank', active: true })
@@ -186,8 +265,9 @@ export const browser: PageBridge = {
     await waitMinimized(page)
     const after = await chrome.windows.getLastFocused()
     if (after.id !== before.id || (after.id === page.win && after.focused)) throw new Unsafe('window')
-    await Promise.all([access(origin), ownAnchor(page), identity(page)])
+    await Promise.all([sites.bind(page.tab), access(origin), ownAnchor(page), identity(page)])
     guard()
+    if (sites.denies(new URL(origin).hostname)) throw new Unsafe('site_blocked')
     await chrome.tabs.update(page.tab, { url })
     return page
   },
@@ -211,7 +291,6 @@ export const browser: PageBridge = {
     await chrome.tabs.remove(page.tab)
     const s = { win: page.win, anchor: page.anchor, url: page.url }
     await restoreSlot(s)
-    if (slot) await park(s)
   },
   async execute(page, input, guard, documentId, url) {
     // The isolated reader checks top-level origin before it touches the DOM.

@@ -2,6 +2,7 @@ import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { environment } from './native.mjs'
 import { popup } from './popup.mjs'
+import { inspectSettings, muteNotifications, checkStandby, checkReload } from './settings.mjs'
 import { cp, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -15,13 +16,14 @@ assert.ok(Number.isInteger(count) && count >= 1 && count <= 100)
 const idleSeconds = Number(process.env.DMT_BACKGROUND_SECONDS || 0)
 assert.ok(Number.isInteger(idleSeconds) && idleSeconds >= 0 && idleSeconds <= 600)
 const smoke = process.env.DMT_MANIFEST_ONLY === '1'
+const automatic = process.env.DMT_AUTO_TEST === '1'
+assert.ok(!smoke || !automatic)
 assert.ok(!smoke || !idleSeconds, 'The idle check needs an approved fixture task')
 const e = await environment()
 let ctx
 try {
   const chromeDir = join(e.dir, 'Library/Application Support/Google/Chrome')
-  // Test the exact unpacked path for registration. Only the full fixture
-  // uses a separate copy, because it adds the reserved test origin.
+  // Use the exact unpacked distribution for registration in the smoke test.
   const extensionPath = smoke ? resolve('dist/extension') : join(e.dir, 'extension')
   if (!smoke) await cp(resolve('dist/extension'), extensionPath, { recursive: true })
   const out = resolve('dist/test-results')
@@ -29,10 +31,10 @@ try {
   const manifest = JSON.parse(await readFile(join(extensionPath, 'manifest.json')))
   assert.equal(manifest.host_permissions, undefined)
   assert.deepEqual(manifest.optional_host_permissions, ['https://*/*'])
-  // A native permission sheet cannot be tested unattended. Only the copied
-  // manifest gets the one reserved fixture host in the full test.
+  // Only the temporary copy gets test grants. Native permission sheets
+  // remain a manual check. The fixture profile never reaches the network.
   if (!smoke) {
-    manifest.host_permissions = ['https://catalog.test/*']
+    manifest.host_permissions = [automatic ? 'https://*/*' : 'https://catalog.test/*']
     await writeFile(join(extensionPath, 'manifest.json'), JSON.stringify(manifest))
   }
   const env = { ...e.env }
@@ -43,6 +45,7 @@ try {
     env,
     headless: true,
     executablePath: cft,
+    colorScheme: process.env.DMT_DARK ? 'dark' : 'light',
     viewport: null,
     timeout: 20000,
     args: [
@@ -64,6 +67,7 @@ try {
   const daily = ctx.pages()[0]
   const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker', { timeout: 8000 }))
   const id = new URL(worker.url()).host
+  await muteNotifications(worker)
   assert.match(id, /^[a-p]{32}$/)
   if (smoke) await writeFile(join(out, 'unpacked-id.txt'), id + '\n')
   console.log('chrome', ctx.browser()?.version(), 'worker loaded', !!id)
@@ -86,7 +90,9 @@ try {
     </script></body></html>`
   await ctx.route('**/*', (route) => {
     if (route.request().url().startsWith('chrome-extension://')) return route.continue()
-    if (route.request().url().startsWith('https://catalog.test/'))
+    if (route.request().url().startsWith('https://blocked.test/'))
+      return route.fulfill({ contentType: 'text/plain', body: 'fixture' })
+    if (['catalog.test', 'mirror.test'].includes(new URL(route.request().url()).hostname))
       return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture })
     return route.abort()
   })
@@ -95,7 +101,7 @@ try {
   await daily.bringToFront()
 
   const grants = await worker.evaluate(() => chrome.permissions.getAll())
-  assert.deepEqual(grants.origins ?? [], smoke ? [] : ['https://catalog.test/*'])
+  assert.deepEqual(grants.origins ?? [], smoke ? [] : manifest.host_permissions)
   const { open: popupOpen, read, click, until, buttons, shot } = await popup(ctx, worker, out)
   await popupOpen()
   await until('!!document.getElementById("connect")')
@@ -112,6 +118,7 @@ try {
   await click('prepare')
   await until('document.body.dataset.phase==="idle"&&!document.getElementById("prepare")')
   await shot('standby')
+  await checkStandby({ ctx, worker, daily, e, popupOpen, click, read, until, shot })
   const initial = await daily.evaluate(() => [
     document.head.innerHTML,
     location.href,
@@ -123,6 +130,8 @@ try {
     env.DRIVEMYTAB_LANG === 'en' ? 'Browse the catalog' : '查看商品目录',
     '--interact',
   ])
+  const notices = () => worker.evaluate(() => globalThis.notices)
+  assert.deepEqual(await notices(), [])
   await until('!!document.getElementById("approve")')
   await worker.evaluate(() => {
     globalThis.windowsLog = []
@@ -155,10 +164,7 @@ try {
     await sleep(150)
     assert.equal((await e.cli(['status'])).state, 'idle')
     assert.ok(!ctx.pages().some((p) => p.url().includes('/query')))
-    await click('prefs')
-    await sleep(100)
-    await click('release')
-    await sleep(200)
+    await inspectSettings({ ctx, worker, popupOpen, click, out, daily, e, automatic, smoke })
     assert.equal(ctx.pages().length, 1)
     console.log('Unmodified extension smoke test passed')
   } else {
@@ -205,6 +211,8 @@ try {
     assert.equal((await cli('click', ignored.ref, 'query2')).code, 'dispatched')
     const required = await cli('expect', 'Manual result', '1')
     assert.equal(required.code, 'manual')
+    assert.equal((await notices()).length, 1)
+    assert.doesNotMatch((await notices())[0], /catalog|https:|Alpha|Manual result|\.test/i)
     assert.equal(await active.evaluate(() => window.attempts), 2)
     const waiting = cli('wait', '15')
     await until('!!document.querySelector("#waiting i")')
@@ -317,6 +325,7 @@ try {
       const handoff = e.cli(['handoff', task, 'confirm', '10'])
       await until('!!document.querySelector("#waiting i")&&!!document.getElementById("take")')
       assert.equal((await e.cli(['status', task])).state, 'manual')
+      assert.equal((await notices()).length, i + 2)
       assert.equal((await brief()).list[1][1], 'minimized')
       await click('take')
       for (let k = 0; k < 40 && (await brief()).list[1][1] !== 'normal'; k++) await sleep(30)
@@ -378,14 +387,11 @@ try {
     assert.equal((await e.cli(['finish', example.task])).kept, false)
     await until('document.body.dataset.phase==="idle"')
     console.log('Read-only quick start passed')
-    await click('prefs')
-    await sleep(250)
-    await shot('settings')
-    await click('release')
-    await sleep(300)
+    assert.equal((await notices()).length, count + 1)
+    await inspectSettings({ ctx, worker, popupOpen, click, out, daily, e, automatic, smoke })
     assert.equal((await brief()).list.length, 1)
     assert.equal(ctx.pages().length, 1)
-    await click('prefs')
+    await popupOpen(slotInfo.list[0][0])
     const declined = await e.cli(['start', 'https://catalog.test/query', 'Only a request'])
     assert.equal(declined.state, 'approval')
     await until('!!document.getElementById("prepare")')
@@ -395,6 +401,7 @@ try {
     await click('stop')
     await sleep(120)
     assert.equal((await e.cli(['status'])).state, 'idle')
+    if (automatic) await checkReload({ ctx, worker, e, click })
   }
   assert.deepEqual(errors, [])
   console.log('ALL PASSED')

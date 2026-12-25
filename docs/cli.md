@@ -11,7 +11,7 @@
 | `drivemytab install EXTENSION_ID` | 核对 32 位扩展 ID，把本机程序和 Native Messaging 登记文件安装在当前用户下。不会安装扩展或启动 Chrome。 |
 | `drivemytab profiles` | 列出在线配置编号。有多个时，使用 `drivemytab --profile ID doctor` 等形式。 |
 | `drivemytab pair` | 在终端输入插件显示的 8 位码，输入时不回显。120 秒过期，最多尝试 5 次。 |
-| `drivemytab doctor` | 检查主机、扩展、协议、版本和当前阶段。 |
+| `drivemytab doctor` | 检查主机、扩展、协议、版本和阶段。`automatic` 表示自动执行，`prepared` 表示有空闲待命窗口，`notifications` 表示提醒偏好。 |
 | `drivemytab forget PROFILE` | 断开对应配置后清除本地配对和任务凭据。 |
 | `drivemytab uninstall` | 先断开所有配置，移除已登记的本机程序及其已识别文件。 |
 
@@ -26,9 +26,10 @@ drivemytab snapshot TASK text
 drivemytab finish TASK
 ```
 
-- `start URL SUMMARY [--interact]` 生成 12 位任务号并等待用户在扩展里批准。一个配置同时一个任务，最长 2 小时。默认只读。摘要最多 96 个 UTF-16 单元，请避免网址、个人信息和机密。
+- `start URL SUMMARY [--interact]` 生成 12 位任务号。自动执行已开启、路径适合自动访问且窗口就绪时直接返回 `running`，跳过示例中的 `wait`。`approval` 时只运行一个 `wait`，由用户在插件中处理。一个配置同时一个任务，最长 2 小时。默认只读。摘要最多 96 个 UTF-16 单元，请避免网址、个人信息和机密。
+- 自动执行、提醒和禁止名单只能由用户在插件设置里修改。CLI 不能修改这些设置或读取禁止名单。对已禁止的域名和子域名，`start` 会返回 `site_blocked`，不得重试。
 - 使用 https 的完整地址，不传用户信息、查询串或片段。插件按来源检查协议、主机和端口。Chrome 的权限弹窗可能只显示主机。确认目标路径和摘要后再授权。
-- `status [TASK]` 查询状态。`wait TASK [SECONDS]` 等待批准或交还，超时范围为 1 至 600 秒，默认 600 秒。一次只保留一个等待命令，直接等原进程即可。
+- `status [TASK]` 查询状态。不带任务号时，`windowVisible: true` 表示原待命窗口已经展开。请本人点「收起并待命」，无需创建新窗口。`wait TASK [SECONDS]` 等待批准或交还，超时范围为 1 至 600 秒，默认 600 秒。一次只保留一个等待命令，直接等原进程即可。
 - `handoff TASK login [SECONDS]` 暂停并等待用户。原因可选 `login`、`confirm`、`blocked`、`other`。任务本身不会弹到前台。点「接管并显示」才能在原窗口操作。需要跨站登录时，完成后先回到原标签和批准的来源。
 - 点「交还给 Agent」后窗口最小化。扩展将事件交给等待命令。CLI 用单次回执确认，扩展复核后才能继续。没有等待进程时保持 `returned`。重新运行 `wait` 即可，不能在后台绕过用户。
 - `finish TASK` 只关闭仍通过身份和权限核对的任务页。`stop TASK` 结束授权并保留页面，必要时由用户自行关窗。任务结束、拒绝或过期后不能自动重建。
@@ -84,6 +85,7 @@ JSON
 | 状态 | 下一步 |
 | --- | --- |
 | `approval` | 打开工具栏扩展核对任务。必要时先准备独立窗口。 |
+| `site_blocked` | 站点在禁止访问的范围内，停止任务。 |
 | `running` | 可以执行已批准的操作。首次载入返回 loading 时稍后只重试读。 |
 | `verify` | 用 expect 核对结果，不再点击。 |
 | `manual` / `paused` | 先读 reason。需要人工时运行 wait，用户点「接管并显示」。权限、窗口身份异常时可以 stop。 |

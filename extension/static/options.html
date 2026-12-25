@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title id="pageTitle">DriveMyTab</title>
+    <link rel="icon" href="icons/32.png" />
+    <link rel="stylesheet" href="options.css" />
+    <script type="module" src="options.js"></script>
+  </head>
+  <body>
+    <header>
+      <img src="icons/48.png" width="30" height="30" alt="" />
+      <strong>DriveMyTab</strong>
+      <span id="version"></span>
+      <span id="connection" role="status"></span>
+    </header>
+    <main hidden>
+      <h1 id="title"></h1>
+      <div class="layout">
+        <div class="controls">
+          <section aria-labelledby="autoTitle">
+            <label class="row" for="automatic">
+              <span><strong id="autoTitle"></strong><small id="autoHint"></small></span>
+              <input type="checkbox" role="switch" id="automatic" aria-describedby="autoHint" />
+            </label>
+            <label class="row" for="notify">
+              <span><strong id="notifyTitle"></strong><small id="notifyHint"></small></span>
+              <input type="checkbox" role="switch" id="notify" aria-describedby="notifyHint" />
+            </label>
+            <div class="row">
+              <div>
+                <h2 id="windowTitle"></h2>
+                <small id="windowHint"></small>
+              </div>
+              <button id="window" class="light"></button>
+            </div>
+          </section>
+          <section id="policy" aria-labelledby="blockTitle">
+            <h2 id="blockTitle"></h2>
+            <small id="blockHint"></small>
+            <form id="addSite" autocomplete="off">
+              <input
+                id="site"
+                type="text"
+                inputmode="url"
+                maxlength="2048"
+                spellcheck="false"
+                autocapitalize="none"
+                placeholder="example.com"
+                aria-labelledby="blockTitle"
+                aria-describedby="blockHint"
+              />
+              <button id="add" type="submit"></button>
+            </form>
+            <p id="feedback" role="status"></p>
+            <ul id="blocked"></ul>
+          </section>
+        </div>
+        <aside>
+          <section aria-labelledby="runtimeTitle">
+            <h2 id="runtimeTitle"></h2>
+            <div class="metrics">
+              <div><small>CPU</small><strong id="cpu">—</strong></div>
+              <div><small id="memory"></small><strong id="rss">—</strong></div>
+            </div>
+            <small id="scope"></small>
+            <dl>
+              <div>
+                <dt id="stateTitle"></dt>
+                <dd id="state"></dd>
+              </div>
+              <div>
+                <dt id="tabsTitle"></dt>
+                <dd id="tabs"></dd>
+              </div>
+              <div>
+                <dt id="clientTitle"></dt>
+                <dd id="clients">—</dd>
+              </div>
+              <div>
+                <dt id="waitingTitle"></dt>
+                <dd id="waiting"></dd>
+              </div>
+              <div>
+                <dt id="commandsTitle"></dt>
+                <dd id="commands">—</dd>
+              </div>
+              <div>
+                <dt id="latencyTitle"></dt>
+                <dd id="latency">—</dd>
+              </div>
+              <div>
+                <dt id="storageTitle"></dt>
+                <dd id="storage">—</dd>
+              </div>
+            </dl>
+          </section>
+          <div class="profile">
+            <span id="profile"></span>
+            <button class="quiet" id="disconnect"></button>
+          </div>
+        </aside>
+      </div>
+      <p role="alert" id="error"></p>
+    </main>
+  </body>
+</html>

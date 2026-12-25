@@ -38,21 +38,23 @@ The script checks the CLI version, code signature, ZIP structure and absence of 
 
 Only run with the operator’s permission to start a **headless Chrome for Testing** instance. The test uses a temporary macOS home and profile with a local Playwright pipe. It never attaches to your normal browser. The default tests and CI skip this step. Obtain the corresponding test browser with `npx playwright install chromium` if it is missing. The CLI and extension themselves have no Playwright dependency.
 
-Build the package first. Keep the same extension build for the two tests below.
+Build the package first. Keep the same extension build for the tests below.
 
 ```sh
 DMT_PACKAGE=1 DMT_ISOLATED_TEST=1 DMT_MANIFEST_ONLY=1 npm run test:chrome
 DMT_PACKAGE=1 DMT_ISOLATED_TEST=1 DMT_LOOPS=30 npm run test:chrome
-DMT_PACKAGE=1 DMT_ISOLATED_TEST=1 DMT_LANGUAGE=en DMT_DARK=1 npm run test:chrome
-DMT_PACKAGE=1 DMT_ISOLATED_TEST=1 DMT_BACKGROUND_SECONDS=120 npm run test:chrome
+DMT_PACKAGE=1 DMT_ISOLATED_TEST=1 DMT_LANGUAGE=en DMT_DARK=1 DMT_AUTO_TEST=1 npm run test:chrome
+DMT_PACKAGE=1 DMT_ISOLATED_TEST=1 DMT_BACKGROUND_SECONDS=120 DMT_AUTO_TEST=1 DMT_LOOPS=30 npm run test:chrome
 ```
 
 1. The smoke test loads `dist/extension` with the unchanged manifest. It checks empty host grants, matching package versions, real pairing, explicit window preparation and declining a task before navigation. The path-specific extension ID is recorded in `dist/test-results/unpacked-id.txt`. Registration in this test uses a temporary home.
-2. The full test adds **only** `https://catalog.test/*` to the temporary copy’s host permissions, simulating a previously approved site. All web content is intercepted locally. The production manifest stays unchanged. This cannot validate the operating system’s permission prompt.
+2. Without `DMT_AUTO_TEST`, the full test adds only `https://catalog.test/*` to the temporary copy’s host permissions, simulating a previously approved site. All web content is intercepted locally. The production manifest stays unchanged. This cannot validate the operating system’s permission prompt.
 3. A second tab creates a synthetic sign-in using localStorage. Tests verify that an approved page sees it, that page headers are unchanged, that the daily page keeps its URL and scroll position and that waiting for manual input does not restore the task window.
 4. The test exercises an ignored DOM click requiring trusted input, manual takeover, acknowledgment, compact batches, duplicate detection, return to the same standby window and explicit release. It rejects background creation or focus on the task window during the repeated automated phase.
 5. The README read-only flow runs against the reserved site, after interactive tasks. The test starts a wait before approval, checks that an early read is refused and verifies that the previous task’s write access cannot carry over.
-6. Screenshots, synthetic CLI output and timing samples go under `dist/test-results`. The latest run replaces the token sample. Results vary across systems. Repeated runs use the nearest-rank percentile. The handoff clock starts before dispatching the popup click and ends when the CLI returns running. It excludes any external agent or model.
+6. Each run restores the actual standby window and opens Settings in the regular window. Test both minimization paths, unchanged tab and window IDs, opening Settings again without a duplicate, live CPU and memory samples, pausing metrics in another tab and retaining a muted preference. Notification delivery is stubbed to avoid real desktop alerts.
+7. With `DMT_AUTO_TEST=1`, a temporary copy receives an HTTPS wildcard grant. DNS resolution is blocked and fixture requests are served locally. Two reserved hosts must start without prompts. Verify that blocked requests fail only in the task tab, personal tabs still work and a sensitive path waits for a human. Reload from Chrome’s extension manager with Developer mode enabled **in this disposable profile only**. Check stored preferences, blocked domains and reuse of the original empty window. This does not exercise a real user’s permission sheet.
+8. Screenshots, synthetic CLI output and timing samples go under `dist/test-results`. The latest run replaces the token sample. Results vary across systems. Repeated runs use the nearest-rank percentile. The handoff clock starts before dispatching the popup click and ends when the CLI returns running. It excludes any external agent or model.
 
 The last command closes the popup after approval and leaves the minimized task idle for two minutes before running a five-step batch and reading the controls. It asserts that the popup stays closed and that the task window stays minimized. The test itself never locks or unlocks the Mac. To check screen lock separately, lock the Mac during this interval and record the actual lock state at the time the batch runs. Keep sleep and screen lock distinct.
 
@@ -86,6 +88,6 @@ Review the actual archive, permissions and state transitions even if every check
 
 ## 中文验证要点
 
-常规测试不打开浏览器。仅在获准运行独立测试浏览器时，才执行上面的可选实测。第一轮使用原始权限，第二轮只给临时副本预授模拟站点。实测不接触日常浏览器。每次运行前先检查工作目录和构建产物，确认扩展没有调试、历史、Cookie 或全局注入权限。
+常规测试不打开浏览器。仅在获准运行独立测试浏览器时，才执行上面的可选实测。原始权限清单单独测试。普通回归只给临时副本预授模拟站点，自动模式在临时副本中模拟已批准全部 HTTPS 网站的状态。重新加载测试只在临时配置打开开发者模式，所有测试站点由本地模拟。实测不接触日常浏览器。每次运行前先检查工作目录和构建产物，确认扩展没有调试、历史、Cookie 或全局注入权限。
 
 检查人工接管时应确认网页读取立即停止，交还后原来的等待命令收到回执，重发过的写动作不会再次执行。测试窗口里加入无关标签后，关闭命令必须失败。正式发布前还要在独立设备上核对系统授权弹窗、真实桌面焦点和 Intel 运行效果。

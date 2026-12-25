@@ -38,8 +38,8 @@ fn help() {
         ),
         (
             "start URL SUMMARY [--interact]",
-            "Request approval, read-only by default",
-            "申请本次授权，默认只读",
+            "Start a task within granted access, read-only by default",
+            "在已授权范围内启动任务，默认只读",
         ),
         ("status [TASK]", "Check task state", "查看任务状态"),
         (
@@ -202,6 +202,10 @@ fn message(code: &str, locale: &str) -> &'static str {
             "请重新读取页面以更新控件。",
         ),
         "scope" => ("Outside the approved scope.", "超出已授权的操作范围。"),
+        "site_blocked" => (
+            "This site is blocked in DriveMyTab settings.",
+            "此网站已在 DriveMyTab 设置中禁止访问。",
+        ),
         "stopped" => ("Task stopped. Page kept.", "任务已停止，页面已保留。"),
         "version" => (
             "Update the CLI and extension together.",
@@ -416,6 +420,11 @@ fn request(dir: &Path, p: &str, parts: &[&str]) -> Result<Value> {
             ping["cliVersion"] = json!(VERSION);
             ping["state"] = pong["state"].clone();
             ping["extensionVersion"] = pong["extensionVersion"].clone();
+            for name in ["automatic", "prepared", "notifications"] {
+                if let Some(value) = pong[name].as_bool() {
+                    ping[name] = json!(value);
+                }
+            }
         }
         return Ok(ping);
     }

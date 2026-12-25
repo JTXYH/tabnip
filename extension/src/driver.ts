@@ -23,6 +23,7 @@ import {
 } from './protocol.js'
 
 interface Hooks {
+  access?(target: URL): 'auto' | 'ask' | 'attention' | 'blocked'
   save(task: Task | undefined): Promise<void>
   changed(): void
   notify(kind: 'manual' | 'approval'): void
@@ -227,6 +228,19 @@ export class Driver {
     if (t.page) this.hooks.notify('manual')
   }
 
+  private async begin(t: Task, guard: Guard) {
+    guard()
+    if (!this.startUrl) throw new Unsafe('interrupted')
+    t.page = await this.pages.begin(this.startUrl, guard)
+    this.startUrl = undefined
+    guard()
+    t.phase = 'running'
+    t.round++
+    await this.save()
+    guard()
+    this.wake(this.status())
+  }
+
   interrupt(reason: Reason, closed = false) {
     const t = this.task
     if (!t) return Promise.resolve()
@@ -262,14 +276,8 @@ export class Driver {
       try {
         guard()
         if (intent.op === 'approve' && t.phase === 'approval' && this.startUrl) {
-          t.page = await this.pages.begin(this.startUrl, guard)
-          this.startUrl = undefined
-          guard()
-          t.phase = 'running'
-          t.round++
-          await this.save()
-          guard()
-          this.wake(this.status())
+          if (this.hooks.access?.(new URL(this.startUrl)) === 'blocked') return
+          await this.begin(t, guard)
         } else if (
           intent.op === 'take' &&
           t.page &&
@@ -398,6 +406,8 @@ export class Driver {
           const dest = validUrl(url)
           if (!dest) return answer(fail('url'))
           if (!safeSummary(summary) || typeof interact !== 'boolean') return answer(fail('request'))
+          const mode = this.hooks.access?.(dest) ?? 'ask'
+          if (mode === 'blocked') return answer(fail('site_blocked'))
           const t: Task = {
             id: raw.task!,
             grant: raw.grant!,
@@ -412,8 +422,25 @@ export class Driver {
           this.startUrl = dest.href
           this.task = t
           this.expireAt(t)
-          await this.save()
-          this.hooks.notify('approval')
+          await this.save(mode !== 'auto')
+          if (mode === 'auto') {
+            const guard = this.guard(t, generation)
+            try {
+              guard()
+              if (this.hooks.access?.(dest) !== 'auto') throw new Unsafe('permission')
+              await this.begin(t, guard)
+              return answer(this.status())
+            } catch (e) {
+              if (this.task !== t || this.fence !== generation) return answer(fail('stale'))
+              if (!t.page) {
+                await this.end(fail('ended'))
+                return answer(fail(why(e)))
+              }
+              await this.pause(t, why(e))
+              return answer(this.status())
+            }
+          }
+          if (mode === 'attention') this.hooks.notify('approval')
           return answer({ ...this.status(), code: 'approval' })
         }
         const t = this.task

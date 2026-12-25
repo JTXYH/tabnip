@@ -8,6 +8,7 @@
     <link rel="modulepreload" href="protocol.js" />
     <link rel="modulepreload" href="words.js" />
     <link rel="modulepreload" href="preview.js" />
+    <link rel="modulepreload" href="settings-tab.js" />
     <script type="module" src="popup.js"></script>
   </head>
   <body class="md-typescale-body-medium">
@@ -15,8 +16,9 @@
       <img width="26" height="26" src="icons/32.png" alt="" />
       <strong class="md-typescale-title-medium">DriveMyTab</strong>
       <span id="connection" role="status" class="md-typescale-label-medium"></span>
-      <button id="prefs" aria-expanded="false" aria-controls="settings">
+      <button id="prefs">
         <i class="icon" aria-hidden="true"></i>
+        <span id="prefsLabel"></span>
       </button>
     </header>
     <main id="panel">
@@ -33,21 +35,10 @@
       <h1 class="md-typescale-title-large" aria-live="polite" id="heading">DriveMyTab</h1>
       <div id="body"></div>
       <div id="preview" inert></div>
-      <p id="hint"></p>
+      <div id="hint"></div>
       <div id="waiting"></div>
       <div id="actions"></div>
     </main>
-    <section id="settings" hidden>
-      <h1 class="md-typescale-title-large" id="settings-title"></h1>
-      <div id="options">
-        <label><span id="notify-label"></span><input type="checkbox" role="switch" id="notify" /></label>
-        <p id="profile"></p>
-        <p id="access"></p>
-        <div id="sites"></div>
-        <button id="release" class="secondary" hidden></button>
-        <button id="disconnect" class="secondary"></button>
-      </div>
-    </section>
     <p id="error" role="alert"></p>
   </body>
 </html>

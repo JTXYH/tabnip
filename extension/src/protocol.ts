@@ -7,6 +7,7 @@ export type Reason =
   | 'login'
   | 'confirm'
   | 'blocked'
+  | 'site_blocked'
   | 'other'
   | 'unknown'
   | 'scope'
@@ -109,6 +110,9 @@ export interface Request {
   args: Record<string, unknown>
 }
 export interface PopupState {
+  automatic: boolean
+  reserved?: number
+  windowVisible: boolean
   path?: string
   prepared: boolean
   preparing: boolean
@@ -121,7 +125,22 @@ export interface PopupState {
   }
   preview?: Preview
   waiting: boolean
+}
+export interface SettingsState {
+  language: Language
+  connection: PopupState['connection']
+  automatic: boolean
   notify: boolean
+  windowVisible: boolean
+  prepared: boolean
+  preparing: boolean
+  busy: boolean
+  phase: Phase | 'idle'
+  waiting: boolean
+  metrics: boolean
+  tabs: number
+  blocked: readonly string[]
+  profile: string
 }
 export interface Intent {
   op: 'approve' | 'take' | 'give' | 'stop'

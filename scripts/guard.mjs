@@ -22,8 +22,15 @@ assert.equal(manifest.version, pkg.version)
 assert.equal(manifest.version, read('Cargo.toml').match(/^version = "([^"]+)"/m)[1])
 assert.equal(manifest.manifest_version, 3)
 assert.equal(manifest.incognito, 'not_allowed')
-assert.deepEqual(manifest.permissions.sort(), ['nativeMessaging', 'scripting', 'storage'])
-assert.deepEqual(manifest.optional_permissions, ['notifications'])
+assert.deepEqual(manifest.options_ui, { page: 'options.html', open_in_tab: true })
+assert.deepEqual(manifest.permissions.sort(), [
+  'declarativeNetRequest',
+  'nativeMessaging',
+  'notifications',
+  'scripting',
+  'storage',
+])
+assert.equal(manifest.optional_permissions, undefined)
 assert.deepEqual(manifest.optional_host_permissions, ['https://*/*'])
 for (const key of [
   'key',
@@ -102,6 +109,9 @@ for (const file of files('.')) {
     if (path.endsWith('.svg')) assert.doesNotMatch(text, /<script|href=|onload|foreignObject|<!DOCTYPE/i)
     if (path.endsWith('.ts') && !path.endsWith('browser.ts'))
       assert.doesNotMatch(text, /chrome\.windows\.(?:create|update)\s*\(/)
+    if (path.endsWith('.ts') && !path.endsWith('/sites.ts'))
+      assert.doesNotMatch(text, /\bdeclarativeNetRequest\b/)
+    assert.doesNotMatch(text, /\b(?:updateDynamicRules|updateEnabledRulesets)\b/)
   }
   examined++
 }

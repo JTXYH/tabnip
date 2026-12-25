@@ -20,6 +20,29 @@ test('automatic fallback and both CLI locales', () => {
   }
 })
 
+test('settings receives current-host resource samples only after pairing', async (t) => {
+  const e = await environment()
+  t.after(e.close)
+  assert.ok((await e.cli(['install', extensionId])).ok)
+  const host = await e.start()
+  assert.equal((await host.receive()).metrics, true)
+  host.send({ op: 'metrics', v: 1 })
+  assert.ok((await e.cli(['pair'], host.code)).ok)
+  assert.equal((await host.receive()).event, 'paired')
+  const sample = () => {
+    host.send({ op: 'metrics', v: 1 })
+    return host.receive()
+  }
+  const a = await sample()
+  const b = await sample()
+  assert.equal(a.event, 'metrics')
+  assert.ok(b.elapsedMs >= a.elapsedMs && b.cpuUs >= a.cpuUs)
+  if (process.platform === 'darwin') assert.ok(b.rss > 0 && b.cpuUs > 0)
+  assert.deepEqual(Object.keys(b).sort(), ['clients', 'cpuUs', 'elapsedMs', 'event', 'rss', 'v'])
+  assert.equal((await e.cli(['metrics'])).ok, false)
+  await host.stop()
+})
+
 test('install is origin-pinned and refuses conflicting registrations', async (t) => {
   const e = await environment()
   t.after(e.close)

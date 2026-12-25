@@ -1,0 +1,60 @@
+/* Material 3 system roles and local typography, tuned for a small Chrome popup. */
+:root {
+  color-scheme: light dark;
+  --md-ref-typeface-plain: Roboto, -apple-system, 'PingFang SC', 'Helvetica Neue', system-ui, sans-serif;
+  --md-ref-typeface-brand: var(--md-ref-typeface-plain);
+  --md-sys-color-primary: #0b57d0;
+  --md-sys-color-on-primary: #fff;
+  --md-sys-color-primary-container: #d3e3fd;
+  --md-sys-color-surface: #fff;
+  --md-sys-color-on-surface: #1f1f1f;
+  --md-sys-color-on-surface-variant: #444746;
+  --md-sys-color-surface-container: #f0f4f9;
+  --md-sys-color-outline: #747775;
+  --md-sys-color-outline-variant: #d1d6de;
+  --md-sys-color-error: #b3261e;
+  --md-sys-shape-corner-full: 999px;
+  --brand: var(--md-sys-color-primary);
+  --on: var(--md-sys-color-on-primary);
+  --paper: var(--md-sys-color-surface);
+  --ink: var(--md-sys-color-on-surface);
+  --muted: var(--md-sys-color-on-surface-variant);
+  --line: var(--md-sys-color-outline-variant);
+  --outline: var(--md-sys-color-outline);
+  --soft: var(--md-sys-color-primary-container);
+  --on-soft: var(--brand);
+  --wash: var(--md-sys-color-surface-container);
+  --signal: var(--brand);
+  --warn: var(--md-sys-color-error);
+  --card: var(--paper);
+  --blue-light: #eaf2ff;
+  --blue-mid: #d4e5ff;
+  --canvas: #ffffff;
+  --wire: #e8f0fe;
+  --wire-line: #adc6ef;
+  --accent: #1967d2;
+  background: var(--paper);
+  color: var(--ink);
+  font: 16px/1.45 var(--md-ref-typeface-plain);
+  accent-color: var(--brand);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --md-sys-color-surface: #1e1f20;
+    --md-sys-color-on-surface: #e3e3e3;
+    --md-sys-color-on-surface-variant: #c4c7c5;
+    --md-sys-color-primary: #a8c7fa;
+    --md-sys-color-on-primary: #062e6f;
+    --md-sys-color-primary-container: #253f68;
+    --md-sys-color-surface-container: #2b2c2f;
+    --md-sys-color-outline: #8e918f;
+    --md-sys-color-outline-variant: #474a50;
+    --md-sys-color-error: #f2b8b5;
+    --blue-light: #27344b;
+    --blue-mid: #344b70;
+    --canvas: #202a3a;
+    --wire: #3a5277;
+    --wire-line: #6380ad;
+    --accent: #8ab4f8;
+  }
+}

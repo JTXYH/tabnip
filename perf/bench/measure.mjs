@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { environment, timed } from '../../tests/native.mjs'
 import { popup } from '../../tests/popup.mjs'
+import { muteNotifications } from '../../tests/settings.mjs'
 
 // Desktop adapter for the default huashu-flash protocol. A throwaway
 // persistent context is required for MV3, the popup and Native Messaging.
@@ -116,6 +117,7 @@ async function measure(index) {
       )
       await route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture })
     })
+    await muteNotifications(worker)
     const ui = await popup(ctx, worker, output)
     await ui.open()
     await ui.until('window.meter?.ready')

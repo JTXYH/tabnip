@@ -4,6 +4,7 @@ import {
   browser,
   prepareSlot,
   prepared,
+  standby,
   restoreSlot,
   releaseSlot,
   invalidateSlot,
@@ -73,6 +74,7 @@ function fakeBrowser(t) {
     runtime: {
       getURL: (name) => 'chrome-extension://fixture/' + name,
       getContexts: async (opts) => {
+        if (opts.contextTypes) return [{ ...context, tabId: slot.anchor, windowId: slot.win }]
         assert.deepEqual(opts, { tabIds: [slot.anchor], windowIds: [slot.win] })
         return [context]
       },
@@ -132,7 +134,8 @@ test('preparation only creates a minimized, unfocused extension page', async (t)
     ['create', { type: 'normal', focused: false, state: 'minimized', url: prepared().url }],
     ['window', { state: 'minimized' }],
   ])
-  await assert.rejects(prepareSlot())
+  await prepareSlot()
+  assert.equal(f.calls.filter(([op]) => op === 'create').length, 1)
   await releaseSlot()
   assert.equal(prepared(), undefined)
   assert.deepEqual(f.calls.at(-1), ['remove', 12])
@@ -146,6 +149,92 @@ test('session reuse cannot navigate a substituted or foreground window', async (
   f.context.documentUrl += '-changed'
   await assert.rejects(browser.begin(url, guard), { reason: 'moved' })
   await assert.rejects(releaseSlot(), { reason: 'moved' })
+  assert.deepEqual(f.calls, [])
+})
+test('restoring and minimizing an idle window preserves its identity, without another window', async (t) => {
+  const f = fakeBrowser(t)
+  await restoreSlot(f.slot)
+  f.live.state = 'normal'
+  f.live.focused = true
+  await restoreSlot()
+  assert.deepEqual(standby(), f.slot)
+  assert.equal(prepared(), undefined)
+  await assert.rejects(browser.begin(url, guard), { reason: 'window' })
+  assert.deepEqual(f.calls, [])
+  f.live.state = 'minimized'
+  f.live.focused = false
+  await restoreSlot()
+  assert.deepEqual(prepared(), f.slot)
+  assert.deepEqual(f.calls, [])
+  f.live.state = 'normal'
+  await prepareSlot()
+  assert.deepEqual(f.calls, [['window', { state: 'minimized' }]])
+  assert.deepEqual(prepared(), f.slot)
+})
+test('a surviving extension standby page is rediscovered after a lost session', async (t) => {
+  const f = fakeBrowser(t)
+  const address = 'chrome-extension://fixture/idle.html?slot=' + 'ab'.repeat(12)
+  f.context.documentUrl = address
+  await restoreSlot(undefined, true)
+  assert.deepEqual(prepared(), { ...f.slot, url: address })
+  await invalidateSlot(f.slot.win)
+  f.live.state = 'normal'
+  await prepareSlot()
+  assert.deepEqual(f.calls, [['window', { state: 'minimized' }]])
+  assert.equal(prepared().url, address)
+})
+test('a recovery click never replaces a different window or hides a shared window', async (t) => {
+  const f = fakeBrowser(t)
+  const s = { ...f.slot, url: 'chrome-extension://fixture/idle.html?slot=' + 'cd'.repeat(12) }
+  f.context.documentUrl = s.url
+  f.live.state = 'normal'
+  f.live.tabs.push({ ...f.live.tabs[0], id: 14, active: false })
+  await assert.rejects(prepareSlot(s), { reason: 'moved' })
+  assert.equal(standby(), undefined)
+  f.live.tabs.pop()
+  await assert.rejects(prepareSlot({ ...s, url: 'chrome://new-tab-page/' }), { reason: 'moved' })
+  await restoreSlot(s)
+  await assert.rejects(prepareSlot({ ...s, win: 8 }), { reason: 'moved' })
+  assert.deepEqual(f.calls, [])
+  await prepareSlot(s)
+  assert.deepEqual(prepared(), s)
+  assert.deepEqual(f.calls, [['window', { state: 'minimized' }]])
+})
+test('a late browser reply cannot restore a closed standby window', async (t) => {
+  const f = fakeBrowser(t)
+  await restoreSlot(f.slot)
+  const delayed = Promise.withResolvers()
+  chrome.windows.get = () => delayed.promise
+  const refreshing = restoreSlot()
+  await invalidateSlot(f.slot.win)
+  delayed.resolve(f.live)
+  await refreshing
+  assert.equal(prepared(), undefined)
+  assert.equal(standby(), undefined)
+  assert.equal(f.storage.slot, undefined)
+  assert.deepEqual(f.calls, [])
+})
+test('a personal tab, invalid standby marker or incognito window is never adopted', async (t) => {
+  const f = fakeBrowser(t)
+  const token = 'ab'.repeat(12)
+  for (const candidate of [
+    'chrome-extension://other/idle.html?slot=' + token,
+    'chrome-extension://fixture/idle.html?slot=' + token + '&x',
+    'chrome-extension://fixture/idle.html?slot=x',
+    'https://catalog.test/idle.html?slot=' + token,
+  ]) {
+    f.context.documentUrl = candidate
+    await restoreSlot(undefined, true)
+    assert.equal(standby(), undefined)
+  }
+  f.context.documentUrl = 'chrome-extension://fixture/idle.html?slot=' + token
+  f.live.incognito = true
+  await restoreSlot(undefined, true)
+  assert.equal(standby(), undefined)
+  f.live.incognito = false
+  f.live.tabs.push({ ...f.live.tabs[0], id: 15, active: false })
+  await restoreSlot(undefined, true)
+  assert.equal(standby(), undefined)
   assert.deepEqual(f.calls, [])
 })
 test('a focus change stops a task before an external URL opens', async (t) => {

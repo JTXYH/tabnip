@@ -18,9 +18,12 @@ rmSync(out, { recursive: true, force: true })
 mkdirSync(out, { recursive: true })
 execFileSync(process.execPath, [resolve('node_modules/typescript/bin/tsc')], { stdio: 'inherit' })
 const css = readFileSync('extension/static/popup.css', 'utf8')
+const theme = readFileSync('extension/static/theme.css', 'utf8')
+const options = readFileSync('extension/static/options.css', 'utf8')
 cpSync('extension/static', out, {
   recursive: true,
-  filter: (p) => !p.endsWith('.svg') || css.includes(p.split('/').at(-1)),
+  filter: (p) =>
+    !p.endsWith('theme.css') && (!p.endsWith('.svg') || (css + options).includes(p.split('/').at(-1))),
 })
 copyFileSync('LICENSE', out + '/LICENSE')
 // Only include typography used by the packaged UI. Fail on upstream format changes.
@@ -36,8 +39,10 @@ writeFileSync(
   '/*! Material Web typography subset, Apache-2.0 */\n@layer{' +
     rules.map(([rule]) => rule).join('') +
     '}\n' +
+    theme +
     css,
 )
+writeFileSync(out + '/options.css', theme + options)
 copyFileSync('node_modules/@material/web/LICENSE', out + '/LICENSE-Material.txt')
 
 // Keep each module separate. The page entry point must serialize into an

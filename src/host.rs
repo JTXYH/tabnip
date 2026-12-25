@@ -270,6 +270,44 @@ impl Bridge {
     }
 }
 
+// The settings page samples only this host. Never accept a caller-supplied
+// process identifier or enumerate other processes.
+#[cfg(target_os = "macos")]
+fn usage() -> Option<(u64, i64)> {
+    let mut task = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let size = size_of::<libc::proc_taskinfo>() as libc::c_int;
+    // SAFETY: proc_pidinfo receives space for exactly one proc_taskinfo.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            std::process::id() as libc::pid_t,
+            libc::PROC_PIDTASKINFO,
+            0,
+            task.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if n != size {
+        return None;
+    }
+    let mut times = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: the pointer is valid for one rusage, initialized on success.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, times.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: both calls above verified that the full structures were written.
+    let (task, times) = unsafe { (task.assume_init(), times.assume_init()) };
+    let micros = |time: libc::timeval| time.tv_sec * 1_000_000 + i64::from(time.tv_usec);
+    Some((
+        task.pti_resident_size,
+        micros(times.ru_utime) + micros(times.ru_stime),
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn usage() -> Option<(u64, i64)> {
+    None
+}
+
 struct SocketFile(PathBuf);
 impl Drop for SocketFile {
     fn drop(&mut self) {
@@ -313,11 +351,24 @@ pub fn run(client: &str) -> Result<()> {
     });
     let server = state.clone();
     thread::spawn(move || server.listen(listener));
+    let started = Instant::now();
     emit(
-        &json!({"event":"ready","v":PROTOCOL,"version":VERSION,"paired":paired,"language":language()}),
+        &json!({"event":"ready","v":PROTOCOL,"version":VERSION,"paired":paired,"language":language(),"metrics":true}),
     )?;
     loop {
         let msg = wire::receive(&mut input, wire::LIMIT)?;
+        if msg["v"] == PROTOCOL && msg["op"] == "metrics" {
+            if state.auth.lock().map_err(|_| "lock")?.paired {
+                let sample = usage();
+                emit(&json!({
+                    "event":"metrics", "v":PROTOCOL,
+                    "rss":sample.map(|v| v.0), "cpuUs":sample.map(|v| v.1),
+                    "elapsedMs":started.elapsed().as_millis() as u64,
+                    "clients":state.clients.load(Ordering::Relaxed),
+                }))?;
+            }
+            continue;
+        }
         let id = msg["id"].as_str().ok_or("request")?;
         if msg["v"] != PROTOCOL || !wire::is_hex(id, 24) || !msg["result"]["ok"].is_boolean() {
             return Err("request");
