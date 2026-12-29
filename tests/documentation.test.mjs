@@ -99,19 +99,24 @@ test('setup saves the same daily instructions and card service across projects i
   }
 })
 
-test('each README links its own animated preview to the matching full demo before setup', () => {
+test('each README embeds a distinct GitHub video with local MP4 and GIF links before setup', () => {
+  const videos = new Set()
   for (const [file, locale] of [
     ['README.md', 'en'],
     ['README.zh-CN.md', 'zh'],
   ]) {
     const intro = read(file).split(/^## /m)[0]
     const path = 'docs/media/tabnip-' + locale
-    const link = intro.match(/<a href="([^"]+\.mp4[^"]*)">([\s\S]*?)<\/a>/)
-    assert.ok(link, file)
-    assert.equal(link[1].split('?')[0], path + '.mp4')
-    assert.ok(link[2].includes('src="' + path + '.gif"'))
-    assert.ok(link[2].includes('24'))
+    // GitHub renders an attachment as a player when its URL occupies a paragraph.
+    const players = intro
+      .split('\n\n')
+      .filter((p) => /^https:\/\/github\.com\/user-attachments\/assets\/[\da-f-]{36}$/.test(p))
+    assert.equal(players.length, 1, file)
+    videos.add(players[0])
+    assert.ok(intro.includes('href="' + path + '.mp4?raw=true"'))
+    assert.ok(intro.includes('href="' + path + '.gif"'))
   }
+  assert.equal(videos.size, 2)
 })
 
 test('each setup guide is self-contained for a read-only check and keeps the card before the wait', () => {

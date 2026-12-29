@@ -14,7 +14,7 @@ A minimal example, a clearer error message or a correction to the setup guide is
 
 ### Make and verify a change
 
-Work in a clean checkout on macOS, separate from any extension directory loaded by Chrome. Use Xcode, Node.js 22.14+ and Rust 1.88+ with rustfmt and Clippy. CI uses Node 24. From the project root, run the [local checks](#local-checks).
+Work in a clean checkout on macOS, separate from any extension directory loaded by Chrome. Use Xcode, Node.js 22.14+ and Rust 1.88+ with rustfmt and Clippy. Run the [local checks](#local-checks) from the project root before submitting a pull request. The [optional CI workflow](docs/testing.md#standard-checks) runs manually with Node 24.
 
 | Area | Start with |
 | --- | --- |
@@ -57,7 +57,7 @@ These checks use local fixtures and do not start Chrome. Browser tests are [sepa
 
 ### 修改与验证
 
-在 macOS 上使用独立的源码副本，避开 Chrome 实际加载的扩展目录。需要 Xcode、Node.js 22.14+、Rust 1.88+、rustfmt 和 Clippy。持续集成使用 Node 24。在仓库根目录执行上面的[本地检查](#local-checks)。
+在 macOS 上使用独立的源码副本，避开 Chrome 实际加载的扩展目录。需要 Xcode、Node.js 22.14+、Rust 1.88+、rustfmt 和 Clippy。提交合并请求前，在仓库根目录执行上面的[本地检查](#local-checks)。[可选的远端检查](docs/testing.md#中文验证要点)使用 Node 24，仅在手动启动时运行。
 
 | 内容 | 从这里看起 |
 | --- | --- |

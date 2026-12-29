@@ -16,12 +16,11 @@
   <a href="#参与贡献">参与贡献</a>
 </p>
 
+https://github.com/user-attachments/assets/bc7ffd79-a73b-43c3-9038-9436f9f9b2c0
+
 <p align="center">
-  <a href="docs/media/tabnip-zh.mp4?raw=true">
-    <img src="docs/media/tabnip-zh.gif" width="672" alt="Tabnip 在 Chrome 里同时运行两个任务，用户接管其中一页，完成操作后交还给 AI">
-    <br>
-    观看完整演示（24 秒 · MP4）
-  </a>
+  <a href="docs/media/tabnip-zh.mp4?raw=true">下载 MP4（24 秒）</a> ·
+  <a href="docs/media/tabnip-zh.gif">动图预览</a>
 </p>
 
 比如，你让助手同时查一份文档和一张商品清单。商品页要求重新登录时，你可以只接管这一页，查文档的任务继续。登录后在 Chrome 点「交还」，助手核对结果后接着做。

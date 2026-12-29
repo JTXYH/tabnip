@@ -28,7 +28,7 @@ TABNIP_PACKAGE=1 node --test tests/*.integration.mjs
 
 Check `BUILD.json` for the architecture, distribution mode and Chrome ZIP hash. Verification compares the extracted ZIP byte for byte with the extension build and both bundled copies. The ZIP itself contains no local signing identity.
 
-Run CI in a clean environment without publisher credentials. The default local build uses an ad hoc macOS signature. It does not identify a publisher.
+Run local checks in a clean environment without publisher credentials. The default local build uses an ad hoc macOS signature. It does not identify a publisher.
 
 ## Public distribution
 
