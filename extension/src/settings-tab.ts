@@ -1,11 +1,12 @@
 // A toolbar popup can hold focus independently of its browser window.
 // Prefer the window containing this click. Never restore a minimized
 // window or insert a settings tab into the agent's window.
-export async function openSettings(reserved?: number) {
+export async function openSettings(reserved?: number | number[]) {
   const url = chrome.runtime.getURL('options.html')
+  const excluded = new Set(Array.isArray(reserved) ? reserved : [reserved])
   const usable = (win?: chrome.windows.Window) =>
     win?.id !== undefined &&
-    win.id !== reserved &&
+    !excluded.has(win.id) &&
     win.type === 'normal' &&
     win.state !== 'minimized' &&
     !win.incognito

@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tabnip · 对话相册</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --paper: #fff;
+        --ink: #20232a;
+        --muted: #626975;
+        --line: #e1e4e9;
+        --wash: #f3f5f8;
+        --blue: #0b57d0;
+        --on-blue: white;
+        --live: #16815a;
+        font:
+          14px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          'PingFang SC',
+          system-ui,
+          sans-serif;
+        color: var(--ink);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --paper: #202123;
+          --ink: #f6f7fa;
+          --muted: #b2b8c2;
+          --line: #3c4045;
+          --wash: #2b2d31;
+          --blue: #a8c7fa;
+          --on-blue: #092956;
+          --live: #7dd8ae;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        margin: 0;
+      }
+      main {
+        margin: auto;
+        max-width: 580px;
+        padding: 12px;
+        border-radius: 22px;
+        border: 1px solid var(--line);
+        background: var(--paper);
+      }
+      header,
+      footer,
+      #status,
+      button {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      header {
+        padding: 1px 5px 12px;
+      }
+      header strong {
+        font-size: 16px;
+        letter-spacing: -0.4px;
+      }
+      #status {
+        margin-left: auto;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      #status::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        background: currentColor;
+        border-radius: 50%;
+      }
+      [data-phase='running'] #status {
+        color: var(--live);
+      }
+      [data-phase='human'] #status,
+      [data-phase='manual'] #status {
+        color: var(--blue);
+      }
+      section {
+        display: grid;
+        place-items: center;
+        background: var(--wash);
+        border-radius: 13px;
+        overflow: hidden;
+        aspect-ratio: 16/9;
+        min-height: 136px;
+        text-align: center;
+      }
+      #frame {
+        width: 100%;
+        display: block;
+      }
+      #notice {
+        padding: 12px;
+        text-wrap: balance;
+      }
+      #notice strong {
+        font-size: 16px;
+      }
+      #hint {
+        margin: 5px 0 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      footer {
+        padding: 12px 2px 1px;
+        flex-wrap: wrap;
+      }
+      #title {
+        margin-right: auto;
+        font-weight: 600;
+      }
+      #page {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+      }
+      #page:not(:empty) {
+        margin-right: 8px;
+      }
+      button {
+        justify-content: center;
+        border: 1px solid var(--line);
+        background: var(--paper);
+        color: var(--ink);
+        font: inherit;
+        font-weight: 550;
+        padding: 8px 15px;
+        min-height: 38px;
+        border-radius: 99px;
+        cursor: pointer;
+      }
+      #request {
+        border-color: transparent;
+        background: var(--blue);
+        color: var(--on-blue);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: 2px;
+      }
+      button:hover:enabled {
+        filter: brightness(0.94);
+      }
+      button:disabled {
+        opacity: 0.62;
+        cursor: wait;
+      }
+      #retry {
+        margin: 10px auto 0;
+      }
+      @media (max-width: 390px) {
+        main {
+          padding: 9px;
+          border-radius: 18px;
+        }
+        header {
+          padding-bottom: 9px;
+        }
+        footer {
+          padding-top: 10px;
+        }
+        #title {
+          flex-basis: 100%;
+        }
+        footer button {
+          flex: 1;
+          padding-inline: 8px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main aria-label="Tabnip 对话相册">
+      <header>
+        <svg width="30" height="30" viewBox="0 0 128 128" aria-hidden="true">
+          <g id="cat-half" transform="translate(64)">
+            <path
+              fill="#0041d1"
+              d="M0 27.6C8 27.6 11 27 15.4 22.7S26 12.7 33 12.7C47 12.7 52 30.5 53.2 46.2C60 55 64 64.5 64 74.6C64 89 55 101 43 107.7S16 115.3 0 115.3Z"
+            />
+            <path
+              fill="white"
+              d="M0 32.9C9 32.9 14 32 19 26.5S28.6 18.1 33 18.1C43 18.1 47 35 47.7 48.1C54 56 58.6 65 58.6 74.6S51 98 40 103.2S17 110.3 0 110.3Z"
+            />
+            <path fill="#ffb0a1" d="M24 31C25 30 31 24 34 24S41 34 41 39S31 34 24 31" />
+            <rect fill="#0041d1" x="8.8" y="54.4" width="11.5" height="26.4" rx="5.75" />
+          </g>
+          <use href="#cat-half" transform="translate(128) scale(-1 1)" />
+        </svg>
+        <strong>Tabnip</strong>
+        <span id="status" role="status">正在连接</span>
+      </header>
+      <section>
+        <img id="frame" alt="" hidden />
+        <div id="notice" aria-live="polite">
+          <strong id="lead">正在连接本机</strong>
+          <p id="hint">等待 Chrome 返回画面</p>
+          <button id="retry" type="button" hidden>重新检查</button>
+        </div>
+      </section>
+      <footer hidden>
+        <div id="title" aria-live="polite"><span id="page"></span><span id="scene"></span></div>
+        <button id="next" type="button">下一页</button>
+        <button id="request" type="button">请求接管</button>
+      </footer>
+    </main>
+    <!--transport-->
+    <script>
+      ;(() => {
+        const find = (selector) => document.querySelector(selector)
+        const frame = find('#frame')
+        const request = find('#request')
+        const next = find('#next')
+        const retry = find('#retry')
+        const scenes = ['富士山', '托斯卡纳', '罗弗敦群岛']
+        const labels = {
+          loading: ['等待画面', '正在连接本机', '等待 Chrome 返回画面'],
+          running: ['Chrome · 实时相册', '正在接收相册画面', ''],
+          requesting: ['正在暂停', '正在请求接管', '等待 Tabnip 暂停操作'],
+          approval: ['等待授权', '请在 Chrome 中批准', '打开 Tabnip，核对「对话相册」的访问请求。'],
+          manual: ['等待接管', '请在 Chrome 中接管', '打开 Tabnip 弹窗，找到「对话相册」，点「接管」。'],
+          paused: ['任务暂停', '画面已暂停', '打开 Chrome 的 Tabnip 弹窗，查看「对话相册」。'],
+          human: ['你正在操作', '画面已暂停', '完成后，在 Chrome 的相册页底部点「交还」。'],
+          returned: ['交还中', '正在确认交还', '确认后，画面会自动恢复。'],
+          ended: ['已结束', '相册任务已结束', '此卡片已停止更新。'],
+          offline: ['未连接', '尚未连接到相册', '请检查本机演示服务和 Tabnip 连接。'],
+          changed: ['任务已变化', '已停止更新', '请打开当前任务的新卡片。'],
+          error: ['更新失败', '暂时无法读取状态', '请检查本机连接。'],
+        }
+        let identity = null
+        let timer
+        let busy = false
+        let queued = null
+        let lastSeq = null
+        let frameRound = null
+        let phase = 'loading'
+
+        function label(selector, text) {
+          const node = find(selector)
+          if (node.textContent !== text) node.textContent = text
+        }
+
+        function render(state) {
+          phase = state.phase
+          const [status, lead, hint] = labels[phase]
+          const running = phase === 'running'
+          const show = running && state.image && Number.isInteger(state.page) && scenes[state.page]
+          // A click can be acknowledged before Chrome publishes its next frame.
+          // Keep the previous picture for one refresh, only in the same running round.
+          if (
+            running &&
+            state.image === null &&
+            state.page === null &&
+            frameRound === state.round &&
+            lastSeq !== null
+          ) {
+            lastSeq = null
+            next.disabled = true
+            request.disabled = false
+            return
+          }
+          find('main').dataset.phase = phase
+          label('#status', running && !show ? '等待画面' : status)
+          find('#notice').hidden = !!show
+          label('#lead', lead)
+          label('#hint', hint)
+          retry.hidden = phase !== 'error' && phase !== 'offline'
+          find('footer').hidden = !running
+          next.disabled = !show
+          request.disabled = !running
+          label('#page', show ? '0' + (state.page + 1) + ' / 03' : '')
+          label('#scene', show ? scenes[state.page] : '对话相册')
+          frame.hidden = !show
+          if (!show) {
+            frame.removeAttribute('src')
+            frame.alt = ''
+            lastSeq = null
+            frameRound = null
+          } else if (state.seq !== lastSeq || frameRound !== state.round) {
+            if (!state.image.startsWith('data:image/jpeg;base64,')) throw new Error()
+            frame.alt = scenes[state.page] + ' · Chrome 相册'
+            frame.src = state.image
+            lastSeq = state.seq
+            frameRound = state.round
+          }
+        }
+
+        async function sync(op = 'state') {
+          clearTimeout(timer)
+          busy = true
+          try {
+            const state = await window.tabnipDemo(op, identity)
+            if (!state.session && state.phase === 'offline') return render(state)
+            if (identity && state.session !== identity.session) return render({ phase: 'changed' })
+            if (
+              typeof state.session !== 'string' ||
+              !state.session ||
+              !Number.isSafeInteger(state.round) ||
+              state.round < 0 ||
+              !Object.hasOwn(labels, state.phase)
+            )
+              throw new Error()
+            if (identity && state.round < identity.round) throw new Error()
+            const action = queued
+            queued = null
+            if (action && state.phase === 'running' && state.round === identity.round) {
+              return await sync(action)
+            }
+            identity = { session: state.session, round: state.round }
+            render(state)
+            if (state.phase === 'ended' || state.phase === 'offline') return
+            if (!Number.isSafeInteger(state.intervalMs) || state.intervalMs <= 0) throw new Error()
+            timer = setTimeout(sync, state.intervalMs)
+          } catch {
+            render({ phase: 'error' })
+          } finally {
+            busy = false
+            queued = null
+            retry.disabled = false
+          }
+        }
+
+        function act(op) {
+          if (!identity || phase !== 'running' || request.disabled) return
+          if (op === 'request') render({ phase: 'requesting' })
+          request.disabled = next.disabled = true
+          if (busy) queued = op
+          else sync(op)
+        }
+
+        request.onclick = () => act('request')
+        next.onclick = () => act('next')
+        retry.onclick = () => {
+          if (busy || retry.hidden) return
+          retry.disabled = true
+          sync()
+        }
+        frame.onerror = () => {
+          if (phase === 'running' && frame.hasAttribute('src')) {
+            clearTimeout(timer)
+            render({ phase: 'error' })
+          }
+        }
+        sync()
+      })()
+    </script>
+  </body>
+</html>

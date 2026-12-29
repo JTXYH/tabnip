@@ -2,29 +2,85 @@
 
 ## 简体中文
 
-DriveMyTab 的 CLI 和扩展在本机工作，没有自有云服务、广告、分析 SDK 或遥测。网页仍会正常连接它的服务器。使用什么 Agent、它收到的内容是否发往远端，取决于你选择的服务和配置。
+Mac 应用把程序坞和菜单栏的图标开关、连接状态刷新间隔保存在当前用户的本机偏好设置中。应用内卸载会移除这些设置。它们不传给 Chrome 或 Agent。
 
-- 默认逐次确认任务。只有你在设置中开启「自动执行任务」并授予所有 HTTPS 网站访问权后，已配对的 Agent 才能在新任务里直接读取已登录页面，或用 `--interact` 操作网页。插件仍会核对任务、精确来源、窗口、标签和当前文档。它不会向日常标签注入脚本。关闭自动执行会停止当前任务并请求撤销整批权限。可在 Chrome 扩展详情里检查其他授权。
+首次配对时，请在 Chrome 弹窗中确认当前连接。只有本轮连接能确认该请求。请求两分钟后过期，配对信息留在本机。无需输入密码或使用剪贴板。更换扩展 ID 时，本机保留原配对，新扩展不会继承旧扩展的记录、禁止名单或自动执行授权。「重置配对」会删除所选配置的本机配对和任务凭据。
+
+Tabnip 的 CLI 和扩展在本机工作，没有自有云服务、广告、分析 SDK 或遥测。网页仍会正常连接它的服务器。使用什么 Agent、它收到的内容是否发往远端，取决于你选择的服务和配置。
+
+- 扩展只声明 HTTP 和 HTTPS 网站访问权限。文件网址访问可保持关闭。Chrome 可以在安装或更新时提示确认。Tabnip 默认逐次审批。开启「自动执行任务」并保存后，持有配对凭据的程序可以在所选范围内直接发起任务、读取已登录页面，带 `--interact` 时还能提交表单、上传文件、发送和发布内容。初始范围为「HTTP + HTTPS」，也可只选一种协议。旧配置沿用原范围。插件不会在首次访问时申请新的网站权限。关闭自动执行会停止所有任务并保留页面。需要限制扩展本身的访问权限时，请在 Chrome 的扩展详情中管理。
+- 只有已批准的任务标签会运行页面脚本，插件核对任务、精确来源、窗口、标签和当前文档。HTTP 明文传输，请勿处理敏感信息。运行时区分端口，已结束任务的历史只保留主机名，不保留协议和端口。
 - 「禁止访问的网站」只保存你添加的域名，网址中的路径和参数不会写入。限制涵盖子域名。插件拒绝为这些网站启动任务，且只对指定任务标签设置临时拦截规则。名单不发送给 CLI，尝试访问时会返回禁止状态。它不能隔离由其他标签、网站后台或第三方服务器发出的请求。
-- `read` 会向调用方返回限长可见文本、控件名称、选项、临时编号及状态。`snapshot` 和 `batch` 可以减少返回内容。输入框现有值、密码框和隐藏表单默认不采集。脱敏规则有局限，正文、选项、地址路径和任务摘要仍可能包含个人或商业信息。请勿批准敏感页面或传入机密。已登录窗口会共享同一 Chrome 配置的站点状态。
-- 预览只显示大致位置、动作类别和状态。人工接管后暂停页面读写。插件不录屏、不采集系统鼠标、不记录人工输入。通知默认开启，可随时关闭。提醒不含任务名、网址或输入值。
-- 设置页可见时，每 3 秒读取本机通信进程自己的 CPU 时间、常驻内存和 CLI 连接数。扩展另显示自身存储大小、任务状态、受管标签数、成功处理的页面命令数和最近耗时。没有历史性能日志，也不读取其他进程。
-- Chrome 本地存储保存随机配置标识、配对凭据、连接偏好、语言、自动执行授权、通知偏好和禁止访问的域名。Chrome 会话存储保存当前任务授权、摘要、站点、控制轮次、动作编号和待命窗口标识。它们不经 Chrome 同步。页面片段和预览只保留在运行时内存中。主动结束或超时后清除当前任务状态。
-- 本机程序在 `~/Library/Application Support/DriveMyTab` 保存程序、锁、通信套接字、配对文件和每任务的短期凭据。成功收尾后 CLI 删除凭据。异常中断的残留凭据会在下次启动任务时过期清理。卸载会删除本工具的登记和已识别状态。Chrome 插件数据通过移除插件清除。终端历史、Agent 对话记录和浏览器历史不属于本工具的清理范围。
+- `read` 会向调用方返回可见文本、控件名称、选项、临时编号及状态。`snapshot`、`batch`、`find` 和 `refs` 可以减少返回内容。搜索词会传给本机程序和扩展，不写入任务历史。普通列表省略输入框现有值和密码框。显式使用 `field` 时会回传当前引用对应的可读内容，包括文本、选项、已提交标签或开关状态。文件控件最多提供数量，网址类型的输入框只报告是否有值。普通文本框中仍可能包含网址或私人数据。可见正文、选项、地址路径和任务摘要仍可能包含个人或商业信息。已登录窗口会共享同一 Chrome 配置的站点状态。
+- `expect` 超时会附带一次当前页面摘要。标签提交只回传本次请求中已核实的标签。`links` 单独提取当前页上符合规则的公开作品地址，包括可见的只读分享框，移除分享参数，不跟随链接。`media` 返回播放读数和视频尺寸，不返回媒体源地址。以上结果不写入历史。
+- 显式执行 `pin` 可集中回读 Pinterest 当前 Pin 创建或编辑表单中可识别的标题、描述、替代文本、图板和两个 AI 开关，也可读取正式页展示的标题、描述和图板或收藏位置。普通控件列表可返回可操作开关的名称、字段标识和勾选状态。目标链接只报告是否有值。敏感字段会被隐藏，普通文字仍可能包含个人信息。回执不写入历史。富文本输入只使用本次提供的内容，不访问系统剪贴板。
+- `upload` 由本机命令行读取指定文件，按块发送给扩展。任务网页的文件框收到文件名、类型、修改时间和内容。扩展不接收本机目录路径。网站可能在选中文件后立即上传。文件路径仍可能出现在终端历史或助手的命令记录里。
+- 弹窗只使用已打开、通过同源校验的任务标签页标题。标题经过过滤和限长，仅保留在内存中，仍可能包含个人信息。等待你登录或由你接管时，插件会隐藏网页标题。弹窗不加载网站图标。管理页使用 `favicon` 权限，只把站点来源（协议、主机和端口）传给 Chrome 内置的 `_favicon`，不向外部网站请求图标。
+- 弹窗中的小猫图标和空闲时的插画都来自扩展本地资源。网页底部的小猫根据动作类别和任务状态播放本地动画。两处都不截图、不记录网页正文。蓝色边光只在任务运行时显示。底部控制条只在已授权来源的当前可见任务页显示。它在封闭的 Shadow DOM 中展示助手名、动作类别和批次进度，不含网页正文和输入值。未指定助手名时，控制条可显示标签组短名。控制条无需新增权限或轮询。人工接管后跳到其他网站时，插件不会在该站注入控制条。
+- 底部控制条默认旁观，切换标签不会暂停助手的读写。点「接管」后，插件清空当前任务的预览，暂停助手对该页的读写，其他组仍可在后台运行。点「交还」后，由等待中的命令确认交还。没有等待命令时，已配对的本机程序会核对该任务的本地凭据并确认。普通接管不会采集画面或人工输入。通知默认开启，可随时关闭。提醒不含任务名、网址或输入值。
+- 设置页可见时，默认每 3 秒读取本机通信进程自己的 CPU 时间、常驻内存和 CLI 连接数。扩展另显示自身存储大小、任务状态、受管标签数、成功处理的页面命令数和最近耗时。最近一分钟的性能曲线仅在当前页面内存中生成。切走时停止采样并清除曲线，不读取其他进程。
+- 操作历史默认在当前 Chrome 配置的本地存储保留 7 天。进入管理页右上角「设置」的「常用设置」，可选择不记录、保留 1–365 天或清空，点「保存设置」生效。关闭记录或清空会同时丢弃运行中任务已积累的步骤。缩短期限后，超期记录会被删除。
+- 任务结束后保存域名、可选的组名和助手名、结束时间、动作总数、最近若干步的动作类别与时间，以及一枚独立的记录标识。默认最多保存 200 条，每条最近 48 步。「高级设置」支持 1–1,000 条、每条 1–100 步和 1–30 秒的采样间隔。历史不收集网页标题、正文、输入值、完整网址、任务摘要、任务授权或命令参数。域名和自定义名称可能暴露工作内容，不要写入敏感信息。此功能不会读取 Chrome 浏览记录。
+- 用于历史记录的运行中步骤只放在后台脚本内存中。异常退出可能导致步骤缺失。按任务结束时间计算期限，到期后不再列出。后台脚本休眠或浏览器关闭时，清理可能推迟至下次启动。历史不会发给 CLI，也不写入同步存储。
+- Chrome 标签组优先显示 `--name` 指定的短名。省略时使用 `--agent` 指定的助手名，两者都省略时使用网站域名。两个名称都只供辨认，不能用来验证身份或授权。浏览历史和标签组是否在其他设备上可见取决于 Chrome 的设置，请勿在名称中写入敏感信息。
+- Chrome 本地存储保存随机配置标识、配对凭据、连接偏好、语言、自动执行授权、通知偏好和禁止访问的域名。Chrome 会话存储按任务保存授权、摘要、可选的助手名和标签组短名、站点、控制轮次、动作编号、窗口、标签和组编号。扩展不把这些记录写入同步存储。页面片段和预览只保留在运行时内存中。会话存储还记录最近操作的类型、状态、步骤位置和待核验的上传或提交标记，核对条件和字段值只在核对期间保留在内存中。单次等待超时不清除授权。任务结束或到期后清除授权。为核对重复的 `finish`，会话存储最多保留最近 1,024 个确认关闭的随机任务号，不含授权和标签信息。选择保留页面时，若同一窗口还有任务，暂存已停用页的窗口、待命页、标签和组标识，用来核对窗口成员，直到该页被移除或任务全部结束。
+- 本机程序在 `~/Library/Application Support/Tabnip` 保存程序、锁、通信套接字、配对文件和每个任务的凭据。成功收尾后 CLI 删除凭据。任务默认 2 小时到期。选择「不限制」后，在任务结束或授权被撤销前凭据可能一直有效。启动新任务时核对活动列表，只清理已失效的旧凭据。Mac 应用可在 `~/.local/bin` 创建命令链接，卸载时只移除指向本机程序的链接。卸载会删除本工具的登记和已识别状态。Chrome 插件数据通过移除插件清除。终端历史、Agent 对话记录和浏览器历史不属于本工具的清理范围。
 - 同一系统账号下的其他进程可能拥有同样的文件访问权。只在可信账号中使用。首次授权前，请确认发起请求的 Agent 和目标站点。
+
+### 对话进度卡片
+
+使用 AI 安装提示词时，助手会在当前客户端的用户级配置中保存卡片服务的启动路径和日常浏览指令。其他项目也可以使用这些设置。设置里无需保存任务号、配对信息或网页内容。Mac 应用卸载后，客户端设置会保留。
+
+在已连接卡片服务的兼容客户端中，遵循 Tabnip 指南的助手默认每项任务显示一张卡片。你可要求助手只用文字。调用工具时，助手传入任务号和 Chrome 配置编号。卡片只查询这项任务的状态、动作类型、步数、批次进度和交接提示。卡片使用临时标识区分任务和交接轮次。客户端可能保存调用参数和返回结果。
+
+卡片通过本机标准输入输出通信，不监听网络端口，不接收网页画面、网址、正文、控件或表单输入。需要你操作时，点「接管」会打开对应的 Chrome 标签页。在 Chrome 中填写或确认后，点 Tabnip 的「交还」。接管期间助手不得查看或操作这个页面。
 
 ## English
 
-The extension and CLI run locally, with no DriveMyTab cloud service, analytics, advertising or telemetry. Sites still use their own networks. Your selected agent may retain or transmit returned data according to its settings.
+The Mac app saves Dock and menu bar visibility and the connection refresh interval in local user preferences. The in-app uninstaller removes these preferences. Neither Chrome nor the agent receives them.
 
-By default, you review each task. If you enable automatic tasks and grant access to all HTTPS sites, your paired agent can read signed-in pages and interact with them using `--interact`. Only approved task tabs may run packaged, isolated scripts. The driver checks the exact origin, task, window, tab and document. Turning automatic tasks off stops the task and requests removal of the broad permission. Review any remaining host grants in Chrome’s extension details.
+Confirm a new connection in the Chrome popup. The request is bound to this connection and expires after two minutes. Pairing stays on this Mac and needs no password or clipboard. Changing the extension ID preserves existing local pairings. The new extension starts with separate history, blocked sites and automatic access settings. **Reset Pairing** deletes the selected profile’s local pairing and task credentials.
 
-Settings stores only the domains you add, including their subdomains in the policy. Paths and queries are discarded. Blocked destinations cannot start tasks. A temporary network rule covers requests attributed to the task tab. This does not isolate other tabs, independent site workers or server-side requests. The CLI can receive a refusal for a specific destination. It cannot retrieve the list.
+The extension and CLI run locally, with no Tabnip cloud service, analytics, advertising or telemetry. Sites still use their own networks. Your selected agent may retain or transmit returned data according to its settings.
 
-Results can include bounded visible text, control labels, options, temporary references and status. Existing input values, password fields and hidden forms are excluded by default. Redaction is best effort. Text, options, summaries and paths can still contain sensitive information. Never submit secrets or approve sensitive sites. The preview uses control geometry and action types. Manual control suspends automated reads and writes. There is no screen recording, system input capture or logging of manual text. Generic reminders are on by default and can be disabled.
+The extension declares site access for HTTP and HTTPS only. Leave file URL access off. Chrome may ask for confirmation during installation or updates. Tabnip defaults to individual task review. When you enable automatic tasks and save, any program with the local pairing credentials can start tasks on signed-in sites within the selected scope. Interactive tasks can submit forms, upload files, send messages and publish content. The initial scope covers HTTP and HTTPS. You may select one protocol. Upgrades preserve the existing automation choice. Tabnip makes no first-visit site permission requests. Turning off automation stops tasks and keeps their tabs. Manage the extension’s site access separately in Chrome.
 
-While visible, Settings requests the native host’s own CPU time, resident memory and CLI connection count every three seconds. Extension activity includes its storage size, task state, managed tabs, successful page command count and most recent duration. No resource history is stored or other process inspected.
+Only approved task tabs run the packaged page scripts. The driver checks the task, exact origin, window, tab and document. Interactive operations require `--interact`. Avoid sensitive data on unencrypted HTTP. Live tasks distinguish ports. History stores hostnames without schemes or ports.
 
-Chrome local storage holds a random profile ID, pairing proof, language, connection preference, automatic access choice, notification preference and blocked domains. Session storage holds current grants, task summary, site, action IDs, ownership state and standby identity. There is no Chrome sync. Page fragments and previews are transient. Finish, stop and expiry clear task state.
+The blocklist stores only the domains you add, including their subdomains in the policy. Paths and queries are discarded. Blocked destinations cannot start tasks. A temporary network rule covers requests attributed to active task tabs. This does not isolate other tabs, independent site workers or server-side requests. The CLI can receive a refusal for a specific destination. It cannot retrieve the list.
 
-The local program stores the executable, locks, sockets, pairing files and short-lived grants under `~/Library/Application Support/DriveMyTab`. Completed tasks remove their CLI grants. Stale credentials from interrupted clients are pruned on a later start. Uninstall removes known files. Remove the extension separately to clear its local data. Chrome history, shell history and agent transcripts are under your control. Other programs running under the same OS account may be able to access your files.
+Results can include visible text, control labels, options, temporary references and status. The `find` and `refs` filters go to the local program and extension and stay out of task history. Ordinary reads omit existing input values and password fields. An explicit `field` read can return permitted text, a selected option, committed chips or a switch state. It reports at most the count for files and presence for URL inputs. A regular text input can contain a URL or personal data. Visible text, options, summaries and paths can still contain sensitive information.
+
+A timed-out check can return a fresh page summary. Tag receipts include only requested values verified as chips. The explicit `links` command extracts supported post and video links from the authorized page, including visible read-only sharing fields. It removes sharing parameters and never follows the links. The `media` command returns playback details and video dimensions without source URLs. These values stay out of task history.
+
+The explicit `pin` command can read the displayed Pinterest title, description, board or save location, or recognized fields in the current creation or edit form, including alt text, board and two AI disclosure states. It reports only whether a destination is present. Ordinary control listings can identify enabled disclosure switches and their checked state. Sensitive fields are withheld. Ordinary text can still contain personal information. Receipts stay out of history. Rich-text input uses the supplied text without accessing the system clipboard.
+
+For `upload`, the local CLI reads the specified files and sends their data in chunks to the extension. The page’s file input receives the filenames, types, modification times and contents. The extension does not receive the local directory paths. A site can transfer the files as soon as they are selected. Local paths may still appear in shell history or agent transcripts.
+
+The popup uses titles only from open task tabs that match the approved origin. It filters and limits titles and keeps them in memory only. They may still contain personal information. The popup hides page titles while waiting for you to sign in and during manual control. The popup does not load site icons. The dashboard uses the `favicon` permission to pass only the origin (scheme, host and port) to Chrome’s built-in `_favicon` endpoint. It makes no external icon requests.
+
+The popup’s cat icon and idle illustration are bundled with the extension. The bottom bar plays local animations based on task actions and status. Neither takes screenshots or logs page text. The blue glow appears only while a task runs. The bottom bar appears only on the visible task tab at the approved origin. It uses a closed shadow root to display the agent name, action type and batch progress without page text or input values. If the agent name is omitted, the bar can show the short group name. The bar adds no permissions or polling. During manual control, the extension does not inject the bar on other origins.
+
+The bottom bar defaults to watching. Switching tabs leaves agent access unchanged. Clicking **Take over** clears the selected task’s preview and suspends the agent’s reads and writes on its page. Other groups can continue in the background. After you click **Return**, a waiting CLI acknowledges the return. If no command is waiting, the paired host checks the local task grant and sends the receipt. Ordinary handoff captures neither images nor manual input. Generic reminders are on by default and can be disabled.
+
+While visible, Settings requests the native host’s own CPU time, resident memory and CLI connection count every three seconds by default. The interval is adjustable from 1 to 30 seconds. Extension activity includes its storage size, task state, managed tabs, successful page command count and most recent duration. The last minute of performance samples lives in memory only. Hiding the page stops sampling and clears the graph. No other process is inspected.
+
+The dashboard keeps activity history in local storage for this Chrome profile for seven days by default. In **Settings → General**, select **Off**, choose 1–365 days or clear the history, then save. Clearing or disabling recording also discards accumulated steps for live tasks. Shortening retention removes expired records.
+
+An ended task can contribute a domain, optional task and agent names, end time, step count, recent action types and timestamps, and a separate random record identifier. The defaults are 200 tasks and 48 steps per task. In Advanced you can keep 1–1,000 tasks and 1–100 steps each. The log omits page titles and content, typed values, full URLs, summaries, task grants and command arguments. Domains and caller-supplied names can reveal private activity. Keep secrets out of names.
+
+Live activity log steps only exist in worker memory and may be lost on interruption. Records expire by task end time. Expired entries are filtered from results. If Chrome or the worker is asleep, physical cleanup can wait until the next startup. The extension neither reads browser history nor sends the task log to the CLI or sync storage.
+
+Chrome tab groups display the short name from `--name`, falling back to the agent name from `--agent` and then the site’s hostname. Neither name verifies identity or grants access. Chrome settings govern the visibility of history and groups on other devices. Keep sensitive information out of both names.
+
+Chrome local storage holds a random profile ID, pairing proof, language, connection preference, automatic access choice, notification preference and blocked domains. Session storage holds each task’s grant, summary, optional agent and group names, site, action IDs, ownership state and window, tab and group identity. The extension does not write these records to sync storage. Page fragments and previews are transient. Session storage also retains the last operation type, phase, progress and pending upload or submission flags. Comparison values stay in memory for the active check and its possible resumption. A wait timeout preserves the grant. Finish, stop and expiry clear task authorization. Session storage may keep up to 1,024 recent closed task IDs to verify a repeat finish, without grants or tab information. When a stopped page stays beside other tasks, the extension keeps only its window, standby tab, page tab and group identifiers until that page leaves or all tasks end.
+
+The local program stores the executable, locks, sockets, pairing files and task grants under `~/Library/Application Support/Tabnip`. Completed tasks remove their CLI grants. Tasks expire after two hours by default. Selecting No limit can leave a grant valid until the task ends or access is revoked. Later starts check the active list before reclaiming stale files. The Mac app can create a link in `~/.local/bin`. Uninstall removes the link only if it still points to this installation. Uninstall removes known files. Remove the extension separately to clear its local data. Chrome history, shell history and agent transcripts are under your control. Other programs running under the same OS account may be able to access your files.
+
+### Task progress in chat
+
+The AI setup prompt asks your assistant to save the card service paths and daily browsing instructions in the client's user-level settings across projects. These settings need no task IDs, pairing data or page content. They remain in the client after the Mac app is uninstalled.
+
+In a compatible client connected to the card service, assistants following the Tabnip guide show one card per task by default. You can request text-only updates. The assistant passes the task and Chrome profile IDs. The card queries status, action types, step counts, batch progress and handoff prompts for that task. Temporary identifiers distinguish card sessions and handoffs. The client may retain tool arguments and results.
+
+The card uses local standard input and output. It opens no listening port and receives no page images, URLs, page text, controls or form values. Clicking **Take over** brings the matching Chrome tab forward. Complete the step there and click **Return** in Tabnip. The assistant must leave that page alone while you have control.

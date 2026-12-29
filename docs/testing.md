@@ -1,6 +1,8 @@
 # Build and test
 
-Run commands from the project root on macOS. Use Xcode Command Line Tools, Node.js 22.14 or newer and Rust 1.88 or newer with rustfmt and clippy. Node 24 is used in CI. Rust and npm dependencies are locked. The extension ships local CSS and SVGs, with no JS framework or browser test runner in the runtime.
+Run commands from the project root on macOS. Use Xcode with the macOS SDK and Swift, Node.js 22.14 or newer and Rust 1.88 or newer with rustfmt and clippy. Node 24 is used in CI. Rust and npm dependencies are locked. The extension ships local CSS and SVGs, with no JS framework or browser test runner in the runtime.
+
+Every real bug starts with a regression that fails on the old build. Run that case first, keep it in the suite, then run the related tests and all standard checks. The [stability matrix](stability.md) lists the purpose and evidence for each group.
 
 ## Standard checks
 
@@ -13,11 +15,28 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 npm test
 npm run test:bridge
-npm run package
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npm run package -- --universal
+npm run verify:package -- --universal
 (cd dist && shasum -a 256 -c SHA256SUMS)
+TABNIP_PACKAGE=1 node --test tests/*.integration.mjs
 ```
 
 The standard suite uses a mock Chrome API, local DOM fixtures and a real host process with a synthetic native messaging peer in a disposable home directory. It never starts Chrome. Keep the temporary paths short for Darwin sockets. The CLI test needs local Unix socket permissions.
+
+Use local fixtures to check publishing and uploads. Include a page that renders after an empty first read, a multiline editor, an initially hidden file input, a dialog with a **Publish** button and a same-origin link with site-specific parameters. Verify file names, bytes, event order and write accounting with sample files. Check that a click can be followed by another action without `expect`. If a button is covered, verify the task stays running and no action repeats.
+
+Simulate an account switch that still shows the old account for the first read. Check that a batch without `expect` reports `dispatched`, even with a final `read`. Wait for a new active-account label and verify that `ready` survives the final read. Repeat with a creation form whose title field appears late. Check that hidden, disabled, offscreen, duplicate and wrong-role controls cannot satisfy the wait. A pre-existing match must stop the action with `stale`. On `timeout`, verify `at`, `done`, `dispatched`, `unmatched`, a fresh snapshot or `readError`, a running task, one click and no subsequent writes.
+
+The isolated browser suite runs `tests/publishing.mjs` alongside another active task. It checks ordinary text, comma and Enter chip commits, a visible post link, hidden query parameters, missing media, a positive expectation and an absent result. A separate chip list records each keydown. Check that an ignored tag stops the batch before the click, that the receipt separates verified, uncertain and untouched values, and that resuming skips existing chips. During a second wait, inspect the page, reject another write and cancel. Finish during a third wait and verify the neighboring page. For screen-lock testing, independently check the macOS lock flag throughout this part of the run. Do not infer lock state from tab visibility.
+
+For Pinterest, run the rich editor, receipt and driver tests. With a local controlled Draft.js editor, compare the model after blur against the requested multiline value, including blank lines and replacement of existing text. Count paste events and verify that a rollback stops a publish batch. On an authorized existing Pin, compare `links TASK` and `pin TASK` with the visible detail. In an authorized interactive task, reopen **Edit Pin** and expand **More options** to check the same URL, the actual fields and both disclosure states. Record unavailable fields separately from empty ones. Do not save, toggle or publish to obtain a receipt.
+
+For slow Pin details, start a fresh read-only task and run `pin TASK --timing` immediately. Record each attempt separately. Compare the first complete receipt with a later one for the same URL after `links` succeeds. Compare navigation milestones within the same document. Worker wait time overlaps page load. Keep ordinary `pin` output free of timing data. In simulations, vary when the fields appear independently of parser completion and change the document or revoke ownership between samples.
+
+The [receipt integration tests](../tests/receipts.integration.mjs) use the built CLI, native host, driver and injected script with a simulated document. They cover Studio links, canonical YouTube starts, scope cleanup, Pin detail and editor values, and selecting a disclosure switch. The [receipt unit tests](../tests/receipt.test.mjs) also simulate saving and reopening a dialog, disabled children, stale labels, overlays and rollbacks. These tests cannot establish server persistence.
+
+For a connection limit check, set `maxClients` to one with `maxTasks` at zero. Keep a `wait` pending on a task that needs approval. Verify that a second ordinary command cannot start, while `status` and `stop` still work. Once the wait exits, check that a new ordinary command succeeds. Also check that a saved task limit survives an upgrade and that lowering either limit leaves existing work intact.
 
 For a universal ZIP use the two Apple target libraries. Rust’s local documentation supplies the standard library notices in the archive.
 
@@ -25,14 +44,48 @@ For a universal ZIP use the two Apple target libraries. Rust’s local documenta
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 rustup component add rust-docs
 npm run package -- --universal
-lipo -archs dist/drivemytab
-codesign --verify --strict --all-architectures dist/drivemytab
+npm run verify:package -- --universal
+lipo -archs dist/tabnip
+codesign --verify --strict --all-architectures dist/tabnip
 (cd dist && shasum -a 256 -c SHA256SUMS)
 ```
+
+For both local and public builds, verify that the two ZIPs in `SHA256SUMS` match the downloads. Extract the standalone Chrome ZIP, check for `manifest.json` at the root and compare all its files with `dist/extension/`. See [packaging and distribution](release.md) for public release checks.
 
 The script requests reproducible linking, remaps local paths and normalizes archive timestamps. Use the same Xcode, Rust toolchain, SDK, npm lock and build options for comparisons. Rebuild in another directory and compare the ZIPs with `cmp`. Byte identity across different toolchains is not guaranteed.
 
 The script checks the CLI version, code signature, ZIP structure and absence of local build paths. Ad hoc signing does not identify the developer. Verify checksums against a trusted channel. Do not distribute local test results, browser profiles or the entire dist directory. Publish only reviewed archives and their matching checksums.
+
+## Mac app setup
+
+Use a disposable Mac account and Chrome profile for manual checks. Get permission before starting Chrome.
+
+1. Export the extension to a fresh folder and verify that exporting again preserves it. Load the verified folder in Chrome. Check the ID in **Connection** against the popup. Test both selecting a folder and pasting an ID.
+2. Register the extension, click **Connect** in the popup and verify the Mac app shows a pending confirmation. Test cancellation, expiration and a stale response, then click **Confirm pairing** on a fresh request in Chrome. Check that a reconnect needs no confirmation and that individual approval remains in place.
+3. With a profile online, verify that changing the registration fails. Disconnect all profiles. Cancel a change and confirm nothing changed. Check a stale original ID and a foreign registration. Then switch to a verified second copy and confirm that only its ID can connect. Check that it needs pairing and starts without the previous automatic grant. Switch back and verify the original pairing still works.
+4. Verify that **Reset Pairing** refuses a connected profile. After disconnecting, confirm that resetting one test profile leaves the other profile’s credentials intact.
+
+## Mac app visibility
+
+The icon tests exercise all four combinations in a temporary preferences domain. They also verify the two template image sizes, symmetry and transparent eyes. On a Mac, check these behaviors in the packaged app.
+
+1. Toggle **Show in Dock** with the window open. The window must stay reachable. Turn **Show in menu bar** on. Click the cat once with the window open, minimized and closed. Expect a single manager window each time, without an intermediate menu.
+2. Verify **Quit Tabnip** at the bottom right of both **Connection** and **Settings**, including ⌘Q. Quit, reopen and verify the saved combination. Hide both icons and close the window. Confirm that the manager exits. Launch it from Applications and restore the original choices.
+3. Verify that changing visibility, closing and relaunching the manager leave existing Chrome sessions and tasks intact. Check that the manager never polls while the window is closed.
+
+## Chat card
+
+`npm test` covers the MCP protocol, task binding, action labels, progress counts, visibility changes, connection recovery and stale handoffs. Check that the client receives no URLs, page text, images, input values or native credentials.
+
+`npm run test:bridge` runs the [start-to-card tests](../tests/card.integration.mjs) with an actual CLI, host and card server, a simulated Chrome peer and no command shortcut. Check that `progressCard.arguments` selects the original task even when a second profile comes online. Failed starts, mismatched IDs and unrelated replies must never suggest a card. Repeat with `TABNIP_PACKAGE=1` after packaging.
+
+With permission to run isolated Chrome for Testing, build the extension and native helper. Run `TABNIP_ISOLATED_TEST=1 TABNIP_LANGUAGE=zh node tests/card.e2e.mjs` and repeat with `TABNIP_LANGUAGE=en`. Set `TABNIP_PACKAGE=1` to use the packaged helper and card. The fixture uses a temporary profile, local test page and local MCP Apps host. Only the fixture host saves screenshots for documentation.
+
+1. Cancel and then confirm pairing. Show one card while approval is pending. Verify there is no takeover button yet. Approve the task and verify step 2 of a three-step batch on that same card. Scroll the conversation and check that the task remains minimized and unfocused.
+2. Request sign-in and confirmation in separate rounds. Reject synthetic clicks. An explicit **Take over** must bring the correct tab to the foreground. Return in the Chrome popup and verify the original task resumes and the window minimizes.
+3. Keep a second task running in the English test. Verify that only the final finish closes the window. Test disconnect confirmation, saved preferences, concurrent tasks and preserving unrelated tabs.
+
+Report the real chat client separately. Follow the [card guide](tabnip-card.md#english) with an approved disposable task. Ask for a read without mentioning cards. Check that one card appears in this conversation before the first read, that scrolling leaves the task alone and that only a pending handoff offers a button. Test the Chrome handoff when required. Wait for **Return** and `running` before checking the result.
 
 ## Optional browser fixture
 
@@ -41,32 +94,54 @@ Only run with the operator’s permission to start a **headless Chrome for Testi
 Build the package first. Keep the same extension build for the tests below.
 
 ```sh
-DMT_PACKAGE=1 DMT_ISOLATED_TEST=1 DMT_MANIFEST_ONLY=1 npm run test:chrome
-DMT_PACKAGE=1 DMT_ISOLATED_TEST=1 DMT_LOOPS=30 npm run test:chrome
-DMT_PACKAGE=1 DMT_ISOLATED_TEST=1 DMT_LANGUAGE=en DMT_DARK=1 DMT_AUTO_TEST=1 npm run test:chrome
-DMT_PACKAGE=1 DMT_ISOLATED_TEST=1 DMT_BACKGROUND_SECONDS=120 DMT_AUTO_TEST=1 DMT_LOOPS=30 npm run test:chrome
+TABNIP_PACKAGE=1 TABNIP_ISOLATED_TEST=1 TABNIP_MANIFEST_ONLY=1 npm run test:chrome
+TABNIP_PACKAGE=1 TABNIP_ISOLATED_TEST=1 TABNIP_LOOPS=30 npm run test:chrome
+TABNIP_PACKAGE=1 TABNIP_ISOLATED_TEST=1 TABNIP_LANGUAGE=en TABNIP_DARK=1 TABNIP_AUTO_TEST=1 npm run test:chrome
+TABNIP_PACKAGE=1 TABNIP_ISOLATED_TEST=1 TABNIP_BACKGROUND_SECONDS=120 TABNIP_AUTO_TEST=1 TABNIP_LOOPS=30 npm run test:chrome
 ```
 
-1. The smoke test loads `dist/extension` with the unchanged manifest. It checks empty host grants, matching package versions, real pairing, explicit window preparation and declining a task before navigation. The path-specific extension ID is recorded in `dist/test-results/unpacked-id.txt`. Registration in this test uses a temporary home.
-2. Without `DMT_AUTO_TEST`, the full test adds only `https://catalog.test/*` to the temporary copy’s host permissions, simulating a previously approved site. All web content is intercepted locally. The production manifest stays unchanged. This cannot validate the operating system’s permission prompt.
+1. The smoke test loads `dist/extension` with the unchanged manifest. It checks the declared HTTP and HTTPS host permissions, matching package versions, real pairing and manual window preparation. It closes the window and verifies that only a new task recreates it, minimized and unfocused. The task can still be declined before navigation. Advanced settings must show 10 seconds for result checks and 1,000 for writes and approval waits. All three maxima are 1,000. The path-specific extension ID is recorded in `dist/test-results/unpacked-id.txt`. Registration in this test uses a temporary home.
+2. All browser fixtures keep the production host permissions and intercept site traffic locally. Without `TABNIP_AUTO_TEST`, Tabnip must still wait for individual task approval before opening a page.
 3. A second tab creates a synthetic sign-in using localStorage. Tests verify that an approved page sees it, that page headers are unchanged, that the daily page keeps its URL and scroll position and that waiting for manual input does not restore the task window.
 4. The test exercises an ignored DOM click requiring trusted input, manual takeover, acknowledgment, compact batches, duplicate detection, return to the same standby window and explicit release. It rejects background creation or focus on the task window during the repeated automated phase.
 5. The README read-only flow runs against the reserved site, after interactive tasks. The test starts a wait before approval, checks that an early read is refused and verifies that the previous task’s write access cannot carry over.
 6. Each run restores the actual standby window and opens Settings in the regular window. Test both minimization paths, unchanged tab and window IDs, opening Settings again without a duplicate, live CPU and memory samples, pausing metrics in another tab and retaining a muted preference. Notification delivery is stubbed to avoid real desktop alerts.
-7. With `DMT_AUTO_TEST=1`, a temporary copy receives an HTTPS wildcard grant. DNS resolution is blocked and fixture requests are served locally. Two reserved hosts must start without prompts. Verify that blocked requests fail only in the task tab, personal tabs still work and a sensitive path waits for a human. Reload from Chrome’s extension manager with Developer mode enabled **in this disposable profile only**. Check stored preferences, blocked domains and reuse of the original empty window. This does not exercise a real user’s permission sheet.
-8. Screenshots, synthetic CLI output and timing samples go under `dist/test-results`. The latest run replaces the token sample. Results vary across systems. Repeated runs use the nearest-rank percentile. The handoff clock starts before dispatching the popup click and ends when the CLI returns running. It excludes any external agent or model.
+7. With `TABNIP_AUTO_TEST=1`, enable automatic tasks once and verify the HTTP + HTTPS default, including explicit ports and repeated HTTP starts. DNS resolution is blocked and fixture requests are served locally. Two reserved hosts must start without prompts. Verify that blocked requests fail only in the task tab, personal tabs still work and path keywords do not trigger another approval prompt. Reload from Chrome’s extension manager with Developer mode enabled **in this disposable profile only**. Check stored preferences, blocked domains and reuse of the original empty window. This does not exercise a real user’s permission sheet.
+8. The automatic scenario also starts three groups concurrently without a prepared window, checks independent form edits, switches tabs while reusing a control reference, checks the animated and reduced-motion states, verifies click targets and layout, takes over two groups independently and tests finish and stop separately. Check that both concurrency limits default to `0` (no limit). Set the task limit to nine, fill all nine slots and verify the tenth start returns `busy`. Submit a same-origin GET search, follow a paginated link, finish the groups concurrently and restore the default task limit.
+9. Screenshots, synthetic CLI output and timing samples go under `dist/test-results`. The latest run replaces the token sample. Results vary across systems. Repeated runs use the nearest-rank percentile. The handoff clock starts before dispatching the popup click and ends when the CLI returns running. It excludes any external agent or model.
 
 The last command closes the popup after approval and leaves the minimized task idle for two minutes before running a five-step batch and reading the controls. It asserts that the popup stays closed and that the task window stays minimized. The test itself never locks or unlocks the Mac. To check screen lock separately, lock the Mac during this interval and record the actual lock state at the time the batch runs. Keep sleep and screen lock distinct.
 
-Headless verification has limits. Before a public release, manually check the first site permission sheet, desktop focus, Mission Control, reduced motion, VoiceOver and both processor architectures on devices you control. Use separate profiles and disposable pages. Do not assume browser-level prompts can be suppressed.
+Verify a same-origin form navigation with `click` followed by `expect`. Chrome can return a null result for a top-level verification script when the old document goes away. Check that the driver discards that result, checks permissions again and observes the new document without a second click. For a redirect to another origin, check that `status TASK` reports `paused` with reason `scope` and further reads fail.
+
+For a manual tab selection check, start two tasks in the minimized window. Verify that each new blank tab is selected before navigation and that alternating reads and writes select the right tab without raising the window. Repeat while watching or controlling a different task and confirm that its tab stays selected. Use a local page that renders only when visible. If it returns `hidden_page`, preview it once the window is free and read the same task again. Compare with a visible blank page (`empty_page`) and a document still loading (`loading`). Check that all three tasks remain running and no write repeats.
+
+Headless verification has limits. Before a public release, manually check installation and update warnings, restricted site access, desktop focus, Mission Control, reduced motion, VoiceOver and both processor architectures on devices you control. Use separate profiles and disposable pages. Do not assume browser-level prompts can be suppressed.
+
+### Repeated stability checks
+
+With the same isolated setup, run the [browser scenarios](../tests/stability.mjs) for multiple rounds. Sample output and the assertions behind it are in the [stability matrix](stability.md).
+
+```sh
+TABNIP_PACKAGE=1 TABNIP_ISOLATED_TEST=1 TABNIP_STABILITY_LOOPS=10 npm run test:chrome
+node perf/bench/stability.mjs
+```
+
+Each round holds one navigation open, closes it twice, verifies every other tab, fills and reopens an autosaved draft, rejects an upload and a rolled-back change, switches accounts in a single-page app and observes two synthetic submissions. One receipt arrives after timeout. Never retry the click. Check the exact number of accepted and rejected operations, the action counters and the active task count. Do not use live accounts, real uploads or test posts in these scenarios.
 
 ## Performance
+
+After `npm run build` and `cargo build --locked`, run `node perf/bench/focused.mjs` for [CLI response sizes](../perf/bench/README.md#focused-reads).
+
+After `npm run build`, run `node perf/bench/dashboard.mjs` for an offline worker benchmark. Add `--max` to measure the highest supported history capacity. It uses synthetic events, 10,000 blocked domains and 200 history records. It checks that closed views schedule no dashboard work, that read bursts use one visible flush and that recording steps performs no persistent write before a task ends. The timings include JavaScript execution and JSON serialization. They exclude browser rendering and disk I/O.
+
+The dashboard regression tests in `npm test` use the packaged modules with synthetic storage, ports and tabs. Verify the top-level options page in the installed extension as well. Scroll from eight live groups through 200 history rows and check that the sidebar stays fixed. Filter history without changing the live list. Switch settings tabs, check the dialog height, then scroll and search a long blocked list. Verify that selections survive scrolling and batch removals need confirmation on save. Check the empty state, preview without a control-round change, and pause sampling by switching away.
 
 The [local extension benchmark](../perf/bench/README.md) measures the popup and task workflow for a single packaged build. It requires the same explicit permission and isolation as the browser fixture.
 
 ```sh
 IDLE_SECONDS=600 npm run bench
-DMT_PACKAGE=1 IDLE_SECONDS=600 node tests/performance.mjs
+TABNIP_PACKAGE=1 IDLE_SECONDS=600 node tests/performance.mjs
 ```
 
 The two commands are alternatives for a release build or the packaged executable. They measure 100 synthetic return/acknowledge exchanges and the native host’s CPU time and resident memory when idle. Chrome and model time are excluded. This is not a measurement of battery power.
@@ -88,6 +163,22 @@ Review the actual archive, permissions and state transitions even if every check
 
 ## 中文验证要点
 
-常规测试不打开浏览器。仅在获准运行独立测试浏览器时，才执行上面的可选实测。原始权限清单单独测试。普通回归只给临时副本预授模拟站点，自动模式在临时副本中模拟已批准全部 HTTPS 网站的状态。重新加载测试只在临时配置打开开发者模式，所有测试站点由本地模拟。实测不接触日常浏览器。每次运行前先检查工作目录和构建产物，确认扩展没有调试、历史、Cookie 或全局注入权限。
+真实故障先用隔离用例复现失败，再修复和回归。用 `TABNIP_STABILITY_LOOPS` 控制每次浏览器测试的轮数，按[稳定性验收表](stability.md)检查动作次数、回读、清理、阶段耗时和错误码。真实网站只做获得授权且无副作用的检查，结果单独记录。
 
-检查人工接管时应确认网页读取立即停止，交还后原来的等待命令收到回执，重发过的写动作不会再次执行。测试窗口里加入无关标签后，关闭命令必须失败。正式发布前还要在独立设备上核对系统授权弹窗、真实桌面焦点和 Intel 运行效果。
+单元测试覆盖组件协议、任务绑定、步骤计数、隐藏和恢复、短暂掉线和过期按钮。确认组件不会收到网址、网页内容、输入值、图片或本机交接凭据。
+
+`npm run test:bridge` 用真实的命令行、本机程序和卡片服务连接模拟扩展。即使没有快捷命令，第二个配置在卡片显示前上线，`progressCard.arguments` 仍应指向原任务。启动失败、编号不匹配或其他命令的结果都不应触发卡片。打包后用 `TABNIP_PACKAGE=1 node --test tests/*.integration.mjs` 复验。
+
+常规测试不打开浏览器。仅在获准运行独立测试浏览器时，才执行上面的可选实测。各模式使用原始权限清单。先检查安装时仅声明的 HTTP 和 HTTPS 网站权限，再验证保存自动执行范围后多次访问带端口的测试页无需再次授权。重新加载测试只在临时配置打开开发者模式，所有测试站点由本地模拟。实测不接触日常浏览器。每次运行前先检查工作目录和构建产物，确认扩展没有调试、历史、Cookie 或全局注入权限。
+
+获准运行独立 Chrome for Testing 后，构建扩展和本机程序，运行 `TABNIP_ISOLATED_TEST=1 TABNIP_LANGUAGE=zh node tests/card.e2e.mjs`，再改成 `TABNIP_LANGUAGE=en`。加上 `TABNIP_PACKAGE=1` 可验证包内程序和组件。测试使用临时配置、本机示例页和模拟客户端。
+
+检查取消和确认配对。等待审批时先显示一张卡片，此时没有「接管」按钮。批准后用同一张卡核对三步批次的第二步。滚动对话时窗口应保持最小化。分别发起登录和确认交接。脚本触发的点击应被忽略。用户点击「接管」后，只有对应任务页切到前台。在 Chrome 交还后，原任务恢复 `running`，窗口重新最小化。英文用例保留另一个并行任务。核对最后一项完成后关窗、保存偏好、取消断开、拒绝过期确认、关闭多个任务窗口及保留普通窗口。
+
+实际对话显示需要单独验证。按[进度卡片指南](tabnip-card.md#简体中文)使用获准的临时任务，发起只读任务时不提卡片。核对首次读取前只显示一张卡片、滚动对话不影响网页、需要交接时才显示按钮。需要接管时验证切换到 Chrome 的行为。用户交还且原任务恢复 `running` 后，助手再核对结果。
+
+用 `click` 和 `expect` 检查同源表单跳转。旧文档销毁时，Chrome 有时会给顶层核对脚本返回空结果。确认程序丢弃该结果，重新检查权限并读取新文档，点击只发送一次。若页面跳到另一来源，`status TASK` 应显示 `paused` 和原因 `scope`，后续读取应失败。
+
+在最小化的任务窗口里依次启动两个任务，确认导航前分别选中各自的空标签。交替读写并核对结果，确认选中了目标标签，窗口仍在后台。用一个仅在页面可见时渲染的本地示例验证 `hidden_page`。等没有其他预览或接管时，点「预览」再读原任务。另用可见空白页验证 `empty_page`，用尚未就绪的文档验证 `loading`。三种结果都应保持任务运行，不重复写入。
+
+展开窗口并连续切换标签，确认已有控件引用仍可使用，当前运行页有蓝光，其他页面没有。开启减少动态效果，检查蓝边静止。接管一个组时，确认该页蓝光消失，任务拒绝读写和关闭，其他两组能继续写入并读回结果。此时新建和结束另一个任务，确认前台标签没有变化。交还后原来的等待命令应收到回执，重发过的写动作不会再次执行。测试窗口里加入无关标签后，关闭命令必须失败。正式发布前还要在独立设备上核对系统授权弹窗、真实桌面焦点和 Intel 运行效果。

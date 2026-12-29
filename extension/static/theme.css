@@ -38,6 +38,15 @@
   font: 16px/1.45 var(--md-ref-typeface-plain);
   accent-color: var(--brand);
 }
+:where(button, input, select, summary, [tabindex], [role='switch']):focus-visible {
+  outline: 1px solid var(--muted);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
 @media (prefers-color-scheme: dark) {
   :root {
     --md-sys-color-surface: #1e1f20;

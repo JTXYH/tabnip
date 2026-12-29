@@ -1,43 +1,116 @@
 import { Unsafe, type Guard, type PageBridge } from './browser.js'
-import { runBatch } from './batch.js'
+import { compact, runBatch } from './batch.js'
+import { checkpoint, conclude, lastActionStep, phaseOf, unverified } from './outcome.js'
+import type { PageInput } from './page.js'
+import { isUploadChunk } from './upload.js'
+import { motionFor, setMotion, type Motion } from './motion.js'
+import {
+  deadline,
+  defaults,
+  expired,
+  minute,
+  timerMax,
+  protocolLimits,
+  validLimit,
+  type Limits,
+} from './limits.js'
 import {
   allowsRole,
   boundedText,
+  displayValue,
+  evidence,
+  evidenceKind,
+  type Expectation,
+  type Operation,
+  type OperationStep,
   fail,
   integer,
+  isExpectation,
   isRequest,
-  lifetime,
+  matchingControls,
   random,
   safeNavigation,
   safeSummary,
   safeValue,
+  scrolled,
+  tagReceipt,
+  taskUrl,
   validUrl,
   type Action,
+  type BatchProgress,
+  type Box,
   type Intent,
+  type PinReceipt,
+  type PinTiming,
   type Preview,
   type Reason,
   type Reply,
   type Request,
   type Snapshot,
+  type Step,
   type Task,
 } from './protocol.js'
 
 interface Hooks {
+  limits?(): Limits
   access?(target: URL): 'auto' | 'ask' | 'attention' | 'blocked'
   save(task: Task | undefined): Promise<void>
-  changed(): void
+  record?(task: Task, step: Step): void
+  returnReceipt?(task: Task, ticket: string): void
+  finished?(task: Task): void
+  changed(kind?: 'activity'): void
   notify(kind: 'manual' | 'approval'): void
 }
 interface Observation {
   documentId: string
   page: Snapshot
   viewport: boolean
+  incompleteText?: boolean
+  upload?: { action: string; ref: string; next: number; count: number }
 }
 type Answer = (result: Reply) => void
 type Timer = ReturnType<typeof setTimeout>
 
+// Focused document reads use the same permission checks, freshness rules
+// and verification slots as read. Batch lookups keep their own exact labels.
+type ReadOptions = Pick<PageInput, 'filter' | 'refs' | 'textOnly' | 'textLimit' | 'controlsOnly'>
+function readOptions(args: Request['args']): ReadOptions | undefined {
+  const { focus, filter } = args
+  if (filter !== undefined && !boundedText(filter, 96)) return
+  if (focus === 'find' && (filter === undefined || args.offset !== 0)) return
+  if (focus !== undefined && focus !== 'refs' && focus !== 'find') return
+  return {
+    filter,
+    refs: focus === 'refs',
+    textOnly: focus === 'find' || args.textOnly === true,
+    textLimit: focus === 'find' ? protocolLimits.snapshotChars : undefined,
+    controlsOnly: focus === 'refs' || args.controlsOnly === true,
+  }
+}
+
+function inactive(t: Task): Reply {
+  if (t.phase === 'paused' && t.reason === 'scope')
+    return { ...fail('manual'), state: 'paused', reason: 'scope' }
+  return fail(t.phase === 'approval' ? 'approval' : t.phase === 'verify' ? 'verify' : 'manual')
+}
+
 function why(e: unknown): Reason {
   return e instanceof Unsafe ? e.reason : 'unknown'
+}
+
+export function safeAgentName(value: unknown): value is string {
+  // Keep the allowed character set in sync with Rust char::is_alphanumeric.
+  return (
+    boundedText(value, 32) &&
+    /^[\p{Alphabetic}\p{N}](?:[\p{Alphabetic}\p{N} ._-]*[\p{Alphabetic}\p{N}])?$/u.test(value)
+  )
+}
+
+function controlKind(role: string): Box['kind'] {
+  if (role === 'searchbox' || role === 'textbox' || role === 'file') return 'input'
+  if (role === 'radio' || role === 'checkbox') return 'check'
+  if (role === 'button' || role === 'link' || role === 'select') return role
+  return undefined
 }
 
 // The driver is the sole writer of ownership state. A human request invalidates
@@ -45,22 +118,36 @@ function why(e: unknown): Reason {
 export class Driver {
   task?: Task
   preview?: Preview
+  progress?: BatchProgress
   private observation?: Observation
   private startUrl?: string
-  private baseline?: string
-  private verifyViewport = false
+  private baseline?: {
+    text?: string
+    view?: string
+    documentId: string
+    viewport: boolean
+    condition?: Expectation
+  }
+  // One in-memory timing hint only. Never retain the viewer's board name
+  // or use it as evidence of the author's selection in the editor.
+  private pinPicker?: { documentId: string; currentUrl: string }
   private ticket?: string
-  private waiter?: { id: string; answer: Answer; timer: Timer }
+  private waiter?: { id: string; answer: Answer; timer: Timer; handoff: string }
+  // Display counters are per driver, never persisted or copied from the page.
+  private latest?: Step
+  private count = 0
   private deadline?: Timer
-  private verification?: Timer
+  private animation?: Timer
   private fence = 0
   private loads = 0
   private resume?: () => void
   private seq = 0
   private queue = Promise.resolve()
   private queued = 0
-  private checking?: string
+  private checking?: { id: string; until: number; abort: AbortController; reading?: boolean }
+  private pendingPlan?: Promise<void>
   private batching?: string
+  fillId?: string
 
   constructor(
     private pages: PageBridge,
@@ -68,20 +155,56 @@ export class Driver {
     private version: string,
   ) {}
 
+  private get limits() {
+    return this.hooks.limits?.() ?? defaults
+  }
+  private get pageBudget() {
+    return Math.min(this.limits.expectSeconds * 1000, protocolLimits.batchOverheadMs)
+  }
   get waiting() {
     return Boolean(this.waiter)
   }
 
-  // Only one batch/expect can be active. A completion just before the
+  // One animation tail per task. New work supersedes it immediately, without
+  // delaying the command, and a handoff cancels it with the rest of the view.
+  private show(t: Task, motion?: Motion) {
+    clearTimeout(this.animation)
+    setMotion(t, motion)
+    this.hooks.changed('activity')
+  }
+
+  private settle(t: Task, completed = false) {
+    clearTimeout(this.animation)
+    this.animation = setTimeout(
+      () => {
+        this.show(t, completed ? 'done' : undefined)
+        if (completed) this.settle(t)
+      },
+      completed ? 700 : 1800,
+    )
+  }
+
+  loading(tab: number) {
+    const t = this.task
+    if (t?.page?.tab === tab && (t.phase === 'running' || t.phase === 'verify')) this.show(t, 'loading')
+  }
+
+  // Only one read/check can be active. A completion just before the
   // timer is armed also counts, but a different tab cannot wake it.
   loaded(tab: number) {
     if (tab !== this.task?.page?.tab) return
+    if (motionFor(this.task) === 'loading') this.show(this.task)
     this.loads++
     this.resume?.()
   }
 
-  private invalidate() {
+  private invalidate(reason = 'interrupted') {
+    clearTimeout(this.animation)
+    if (this.task) setMotion(this.task)
     this.fence++
+    this.fillId = undefined
+    this.checking?.abort.abort(reason)
+    this.progress = undefined
     this.resume?.()
   }
 
@@ -98,13 +221,13 @@ export class Driver {
     })
   }
   get requestedPath() {
-    return this.task?.phase === 'approval' && this.startUrl ? new URL(this.startUrl).pathname : undefined
+    return this.task?.phase === 'approval' ? this.startUrl?.slice(this.task.origin.length) : undefined
   }
 
   // A lost waiter never changes human ownership. A running plan, on the
   // other hand, must stop before its next action when its caller exits.
   cancelWait(id: string) {
-    if (id === this.checking || id === this.batching) return this.interrupt('interrupted')
+    if (id === this.checking?.id || id === this.batching) return this.interrupt('interrupted')
     return this.serial(async () => {
       if (this.waiter?.id === id) this.wake(fail('disconnected'))
     })
@@ -119,20 +242,59 @@ export class Driver {
     return next
   }
 
-  private status(t = this.task): Reply {
+  private record(t: Task, step: Step) {
+    if (t !== this.task) return
+    if (!['pause', 'take', 'give', 'resume'].includes(step)) {
+      this.latest = step
+      this.count++
+    }
+    this.hooks.record?.(t, step)
+  }
+
+  // Bound to the live wait, not just the task or the page. A timed-out wait
+  // cannot authorize a click after its replacement has started.
+  get cardHandoff() {
+    const t = this.task
+    if (!t?.page || !this.waiter || expired(t)) return
+    if (
+      t.phase === 'manual' ||
+      (t.phase === 'paused' && (t.reason === 'blocked' || t.reason === 'interrupted'))
+    )
+      return this.waiter.handoff
+    return undefined
+  }
+
+  private status(t = this.task, card = false, includeLast = false): Reply {
     return t
       ? {
           ok: true,
           task: t.id,
+          expiresAt: t.until || null,
+          maxActions: t.maxActions ?? defaults.maxActions,
           state: t.phase,
+          ...(t.phase === 'verify' ? { expectUntil: this.checking?.until } : {}),
           round: t.round,
           reason: t.reason,
           extensionVersion: this.version,
+          ...(includeLast && !card && t.lastOperation ? { lastOperation: t.lastOperation } : {}),
+          ...(!card && t.pendingUpload ? { upload: 'unknown' as const } : {}),
+          ...(!card && t.pendingSubmission ? { submission: 'unknown' as const } : {}),
+          ...(card && {
+            card:
+              t.phase === 'running' || t.phase === 'verify'
+                ? {
+                    activity: motionFor(t),
+                    latest: this.latest,
+                    count: this.count,
+                    progress: this.progress,
+                  }
+                : { handoff: this.cardHandoff },
+          }),
         }
       : { ok: true, state: 'idle', extensionVersion: this.version }
   }
 
-  private async save(publish = true) {
+  private async save(publish = true, step?: Step) {
     try {
       await this.hooks.save(this.task)
     } catch {
@@ -153,45 +315,95 @@ export class Driver {
       this.hooks.changed()
       throw new Unsafe('interrupted')
     }
+    if (step && this.task?.page) this.record(this.task, step)
     if (publish) this.hooks.changed()
   }
 
   private clearView() {
     this.observation = undefined
     this.baseline = undefined
+    this.pinPicker = undefined
     this.preview = undefined
     this.ticket = undefined
-    clearTimeout(this.verification)
   }
 
   private guard(task: Task, generation = this.fence): Guard {
     return () => {
       if (this.fence !== generation || task !== this.task) throw new Unsafe('interrupted')
-      if (task.until <= Date.now()) throw new Unsafe('expired')
+      if (expired(task)) throw new Unsafe('expired')
     }
   }
 
   private expireAt(t: Task) {
     clearTimeout(this.deadline)
+    this.deadline = undefined
+    if (t.until === 0) return
+    // Browser timers use a signed 32-bit delay. Re-check wall time on each
+    // wakeup so a long timeout or a clock change cannot expire a task early.
     this.deadline = setTimeout(
       () => {
-        if (this.task === t) void this.interrupt('expired')
+        if (this.task !== t) return
+        if (expired(t)) void this.interrupt('expired')
+        else this.expireAt(t)
       },
-      Math.max(0, t.until - Date.now()),
+      Math.min(timerMax, Math.max(0, t.until - Date.now())),
     )
+  }
+
+  // Only the settings page can explicitly opt current tasks into a change.
+  // Re-check the old deadline inside the same queue as actions and handoff.
+  async setDuration(minutes: number) {
+    if (!validLimit('taskMinutes', minutes)) throw Error('settings')
+    const t = this.task
+    if (!t) return
+    await this.serial(async () => {
+      if (this.task !== t) return
+      if (expired(t) || !t.started) return this.end(fail('ended'))
+      const until = deadline(t.started, minutes)
+      if (until === t.until) return
+      if (expired({ until })) return this.end(fail('ended'))
+      const previous = t.until
+      t.until = until
+      this.expireAt(t)
+      try {
+        await this.save()
+      } catch (error) {
+        // A failed extension of the grant cannot extend it in memory.
+        if (this.task === t && previous && (!until || previous < until)) {
+          t.until = previous
+          this.expireAt(t)
+        }
+        throw error
+      }
+    })
   }
 
   async recover(saved?: Task) {
     if (!saved) return
-    if (!saved.page || saved.until <= Date.now() || !validUrl(saved.origin)) {
+    // Pre-settings sessions always used the original finite default.
+    if (saved.started === undefined && saved.until > 0)
+      saved.started = saved.until - defaults.taskMinutes * minute
+    if (
+      !saved.page ||
+      expired(saved) ||
+      validUrl(saved.origin)?.origin !== saved.origin ||
+      !saved.origin ||
+      !Number.isSafeInteger(saved.started) ||
+      !saved.started ||
+      saved.started < 0 ||
+      (saved.until && saved.until <= saved.started) ||
+      (saved.maxActions !== undefined && !validLimit('maxActions', saved.maxActions))
+    ) {
       await this.hooks.save(undefined)
       return
     }
     this.task = saved
     this.expireAt(saved)
     if (saved.phase !== 'human') {
+      // A service worker restart must not strand a scoped-out tab.
+      // Keep it paused. Disposal will still revalidate the live binding.
+      if (saved.phase !== 'paused' || saved.reason !== 'scope') saved.reason = 'interrupted'
       saved.phase = 'paused'
-      saved.reason = 'interrupted'
       saved.round++
     }
     await this.save()
@@ -223,7 +435,7 @@ export class Driver {
     t.phase = manual ? 'manual' : 'paused'
     t.reason = reason
     t.round++
-    await this.save()
+    await this.save(true, 'pause')
     this.wake({ ...this.status(), ok: false, code: 'manual' })
     if (t.page) this.hooks.notify('manual')
   }
@@ -231,12 +443,15 @@ export class Driver {
   private async begin(t: Task, guard: Guard) {
     guard()
     if (!this.startUrl) throw new Unsafe('interrupted')
-    t.page = await this.pages.begin(this.startUrl, guard)
+    const title = t.name ?? t.agent ?? new URL(t.origin).host
+    t.page = await this.pages.begin(this.startUrl, guard, title)
     this.startUrl = undefined
     guard()
     t.phase = 'running'
     t.round++
-    await this.save()
+    setMotion(t, 'open')
+    this.settle(t)
+    await this.save(true, 'open')
     guard()
     this.wake(this.status())
   }
@@ -260,15 +475,19 @@ export class Driver {
   }
 
   // A popup message must match the task and ownership round the user saw.
-  intent(intent: Intent): Promise<Reply> {
+  intent(intent: Intent, handoff?: string): Promise<Reply> {
     const t = this.task
     if (!t || t.id !== intent.task || t.round !== intent.round) return Promise.resolve(fail('stale'))
-    if (intent.op === 'take' || intent.op === 'stop') this.invalidate()
+    if (intent.op === 'take' || intent.op === 'stop')
+      this.invalidate(intent.op === 'stop' ? 'ending' : 'interrupted')
     const guard = this.guard(t)
     let response = fail('stale')
     return this.serial(async () => {
       if (t !== this.task || (intent.op !== 'stop' && t.round !== intent.round)) return
-      if (intent.op === 'stop' || t.until <= Date.now()) {
+      // A cancellation already in this queue may have retired the wait
+      // after Tasks checked it and before this turn can reveal a window.
+      if (handoff !== undefined && this.cardHandoff !== handoff) return
+      if (intent.op === 'stop' || expired(t)) {
         await this.end(fail('ended'))
         response = { ok: true, kept: !!t.page }
         return
@@ -286,7 +505,7 @@ export class Driver {
           this.clearView()
           t.phase = 'human'
           t.round++
-          await this.save()
+          await this.save(true, 'take')
           guard()
           await this.pages.show(t.page, guard)
         } else if (intent.op === 'give' && t.phase === 'human' && t.page) {
@@ -295,13 +514,19 @@ export class Driver {
           t.phase = 'returned'
           t.reason = undefined
           t.round++
-          await this.save()
+          await this.save(true, 'give')
           guard()
+          // Prefer the live CLI. For a spontaneous takeover there may be no
+          // waiting process. Only the paired host can confirm the saved grant.
           if (this.waiter) this.offer()
+          else if (this.hooks.returnReceipt) {
+            this.ticket = random(16)
+            this.hooks.returnReceipt(t, this.ticket)
+          }
         } else return
         response = this.status()
       } catch (e) {
-        if (this.task !== t || why(e) === 'interrupted') {
+        if (this.task !== t || (why(e) === 'interrupted' && intent.op !== 'take')) {
           response = fail('stale')
           return
         }
@@ -326,9 +551,11 @@ export class Driver {
   }
 
   private async wait(t: Task, m: Request, answer: Answer) {
-    const seconds = m.args.seconds
-    if (!integer(seconds, 1, 600)) return answer(fail('request'))
+    const seconds = m.args.useDefault === true ? this.limits.waitSeconds : m.args.seconds
+    if (!validLimit('waitSeconds', seconds)) return answer(fail('request'))
     if (this.waiter) return answer(fail('wait_busy'))
+    // Reject the retired streaming handoff, including from an older helper.
+    if (m.args.card !== undefined) return answer(fail('request'))
     if (m.op === 'handoff' && ['running', 'verify'].includes(t.phase)) {
       const reason = m.args.reason
       if (reason !== 'login' && reason !== 'confirm' && reason !== 'blocked' && reason !== 'other')
@@ -341,84 +568,584 @@ export class Driver {
     const timer = setTimeout(() => {
       if (this.waiter?.answer === answer) this.wake({ ...this.status(), ok: false, code: 'timeout' })
     }, seconds * 1000)
-    this.waiter = { id: m.id, answer, timer }
+    this.waiter = { id: m.id, answer, timer, handoff: random(16) }
     if (t.phase === 'returned') this.offer()
     else this.hooks.changed()
   }
 
   dispatch(raw: unknown): Promise<Reply> {
     if (!isRequest(raw)) return Promise.resolve(fail('request'))
-    if (raw.op === 'stop') {
+    const task = this.task
+    const writes = task?.actions.length
+    // Only the first frame reserves an action. Subsequent frames of that
+    // same transfer must still record rejection, loss or completion.
+    const seen = this.observation
+    const continuation =
+      raw.op === 'upload' &&
+      isUploadChunk(raw.args.chunk) &&
+      seen?.upload?.action === raw.args.action &&
+      seen?.upload?.ref === raw.args.ref &&
+      seen?.upload?.next === raw.args.chunk.sequence
+    const prior = raw.op === 'expect' ? task?.lastOperation : undefined
+    const pending = this.route(raw)
+    if (
+      !task ||
+      task.id !== raw.task ||
+      task.grant !== raw.grant ||
+      ![
+        'open',
+        'click',
+        'fill',
+        'select',
+        'upload',
+        'scroll',
+        'expect',
+        'batch',
+        'receipt',
+        'read',
+      ].includes(raw.op)
+    )
+      return pending
+    const waiting = this.checking?.id === raw.id
+    const completed = pending.then(async (reply) => {
+      const op: Operation =
+        raw.op === 'batch' ? (lastActionStep(reply.steps)?.op ?? 'read') : (raw.op as Operation)
+      const result = conclude(op, reply, reply.steps)
+      if (task.pendingSubmission) result.submission = 'unknown'
+      else if (result.outcome === 'submitted') result.submission = 'submitted'
+      if (
+        task.pendingSubmission &&
+        result.ok &&
+        raw.op !== 'read' &&
+        raw.op !== 'receipt' &&
+        (op === 'click' || op === 'expect' || reply.steps?.some((step) => step.op === 'click'))
+      ) {
+        result.outcome = 'unknown'
+        result.ok = false
+        result.code = 'unknown'
+      }
+      if (
+        this.task !== task ||
+        raw.op === 'read' ||
+        raw.op === 'receipt' ||
+        result.code === 'busy' ||
+        (raw.op === 'expect' && !waiting) ||
+        (raw.op === 'batch' && !reply.steps?.length) ||
+        (raw.op !== 'expect' && task.actions.length === writes && !continuation) ||
+        (raw.op === 'upload' && isUploadChunk(raw.args.chunk) && !raw.args.chunk.last && reply.ok)
+      )
+        return result
+      const count = task.actions.length
+      await this.serial(async () => {
+        if (this.task !== task || task.actions.length !== count) return
+        if (continuation && !reply.ok && this.observation === seen) this.observation = undefined
+        task.lastOperation = checkpoint(op, result, prior)
+        await this.save(false)
+      }).catch(() => {
+        result.ok = false
+        result.outcome = 'unknown'
+        result.code = 'unknown'
+      })
+      return result
+    })
+    if (
+      (raw.op === 'expect' || raw.op === 'batch' || raw.op === 'upload') &&
+      (this.batching === raw.id || this.checking?.id === raw.id)
+    )
+      this.pendingPlan = completed.then(
+        () => {},
+        () => {},
+      )
+    return completed
+  }
+
+  private protectedFinish(task: Task): Reply | undefined {
+    if (task.pendingSubmission || task.pendingUpload)
+      return { ...this.status(task), ...fail('unknown'), outcome: 'unknown', kept: true }
+    if (this.observation?.upload)
+      return { ...this.status(task), ...fail('busy'), outcome: 'transferring', kept: true }
+    return
+  }
+
+  private route(raw: Request): Promise<Reply> {
+    const check = this.checking
+    if (
+      raw.op === 'stop' ||
+      raw.op === 'cancel' ||
+      (raw.op === 'status' && raw.task) ||
+      (check && this.task?.phase === 'verify')
+    ) {
       const task = this.task
       if (!task || task.id !== raw.task) return Promise.resolve(fail('ended'))
       if (task.grant !== raw.grant) return Promise.resolve(fail('task'))
-      this.invalidate()
-      return this.single(raw)
+      // Read the same snapshot as global status without queueing behind page
+      // work. Expiry still goes through serialized cleanup.
+      if (raw.op === 'status')
+        return expired(task)
+          ? this.single(raw)
+          : Promise.resolve(this.status(task, raw.args.card === true, true))
+      if (raw.op === 'stop') {
+        this.invalidate('ending')
+        return this.single(raw)
+      }
+      if (!check || check.abort.signal.aborted || task.phase !== 'verify' || expired(task))
+        return Promise.resolve(fail('not_verifying'))
+      if (raw.op === 'finish') {
+        const blocked = this.protectedFinish(task)
+        if (blocked) return Promise.resolve(blocked)
+      }
+      if (raw.op === 'cancel' || raw.op === 'finish') {
+        // Invalidate the *whole* plan before making the task writable again.
+        // finish still runs the normal serialized ownership and tab checks.
+        this.invalidate(raw.op === 'finish' ? 'ending' : 'cancelled')
+        task.phase = 'running'
+        this.show(task)
+        if (raw.op === 'finish') return this.single(raw)
+        return Promise.resolve(this.pendingPlan).then(() =>
+          task === this.task && task.phase === 'running' ? this.status(task) : fail('stale'),
+        )
+      }
+      if (check.reading) return Promise.resolve(fail('busy'))
+      if (
+        raw.op === 'read' ||
+        raw.op === 'receipt' ||
+        (raw.op === 'batch' &&
+          Array.isArray(raw.args.steps) &&
+          raw.args.steps.length === 1 &&
+          raw.args.steps[0]?.[0] === 'read')
+      ) {
+        check.reading = true
+        const inspect = (args: Request['args']) =>
+          this.inspect(task, raw.op === 'receipt' ? 'receipt' : 'read', args, check.abort.signal)
+        const result =
+          raw.op === 'batch' ? runBatch(task, raw.args, (_, args) => inspect(args)) : inspect(raw.args)
+        return result.finally(() => {
+          check.reading = false
+        })
+      }
+      return Promise.resolve(fail('busy'))
     }
-    if (this.queued >= 8) return Promise.resolve(fail('busy'))
+    if (this.queued >= protocolLimits.queuedRequests) return Promise.resolve(fail('busy'))
     if (this.batching && raw.op !== 'status') return Promise.resolve(fail('busy'))
-    if (raw.op === 'batch') return this.batch(raw)
+    if (raw.op === 'upload' && raw.args.expected !== undefined) {
+      if (!evidence(raw.args.expected) || !('uploaded' in raw.args.expected))
+        return Promise.resolve(fail('request'))
+      if (isUploadChunk(raw.args.chunk) && raw.args.chunk.last) return this.checkedUpload(raw)
+    }
+    if (raw.op === 'batch' || raw.op === 'expect') {
+      if (this.checking) return Promise.resolve(fail('busy'))
+      return raw.op === 'batch' ? this.batch(raw) : this.expect(raw)
+    }
     return this.single(raw)
+  }
+
+  // Only observational scripts may race a deadline. Late results cannot write
+  // a view, resume a plan, or change task ownership.
+  private async probe(t: Task, input: PageInput, guard: Guard, signal: AbortSignal, until: number) {
+    guard()
+    if (!t.page || signal.aborted) throw new Unsafe('interrupted')
+    const deadline = Math.min(until, Date.now() + protocolLimits.injectionMs)
+    const valid = () => {
+      guard()
+      if (signal.aborted) throw new Unsafe('interrupted')
+      if (Date.now() > deadline) throw new Unsafe('loading')
+    }
+    let timer: Timer | undefined
+    let stop: () => void
+    const limit = new Promise<undefined>((resolve) => {
+      stop = () => resolve(undefined)
+      signal.addEventListener('abort', stop, { once: true })
+      timer = setTimeout(stop, Math.max(0, deadline - Date.now()))
+    })
+    try {
+      const result = await Promise.race([
+        this.pages.execute(
+          t.page,
+          { ...input, deadline },
+          valid,
+          input.detail === 'field' ? this.observation?.documentId : undefined,
+        ),
+        limit,
+      ])
+      guard()
+      if (signal.aborted) throw new Unsafe('interrupted')
+      return Date.now() > deadline ? undefined : result
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', stop!)
+    }
+  }
+
+  // Only a pre-dispatch 'loading' signal may be retried. The Chrome
+  // close path uses tab identity alone, so even a pending navigation
+  // never consumes this budget. Never retry an attempted mutation.
+  private async waitForNavigation<T>(t: Task, end: number, attempt: () => Promise<T>) {
+    const generation = this.fence
+    const guard = this.guard(t, generation)
+    let backoff: number = protocolLimits.readRetryMs
+    for (;;) {
+      const loads = this.loads
+      guard()
+      try {
+        return await attempt()
+      } catch (e) {
+        const left = end - Date.now()
+        if (why(e) !== 'loading' || t.phase !== 'running' || left <= 0) throw e
+        await this.delay(Math.min(left, backoff), loads, generation)
+        backoff = Math.min(backoff * 2, protocolLimits.readRetryMaxMs)
+      }
+    }
+  }
+
+  // A title can appear well before the description. Re-read only this
+  // document, never interact or merge fields from different observations.
+  private async inspectPin(t: Task, input: PageInput, signal: AbortSignal): Promise<Reply> {
+    const generation = this.fence
+    const guard = this.guard(t, generation)
+    input.view = random(8)
+    const started = Date.now()
+    const end = started + this.pageBudget
+    const timing: PinTiming | undefined = input.timing
+      ? { elapsedMs: 0, probes: 0, probeMs: 0 }
+      : undefined
+    const report = (reply: Reply) => {
+      if (timing) {
+        timing.elapsedMs = Math.max(0, Date.now() - started)
+        reply.timing = timing
+      }
+      return reply
+    }
+    const probe = async () => {
+      const before = Date.now()
+      if (before > end) throw new Unsafe('loading')
+      if (timing) timing.probes++
+      try {
+        // A late retry must not get another full injection window.
+        return await this.probe(t, input, guard, signal, end)
+      } finally {
+        if (timing) timing.probeMs += Math.max(0, Date.now() - before)
+      }
+    }
+    const fields = [
+      'title',
+      'description',
+      'altText',
+      'board',
+      'destination',
+      'aiDisclosure',
+      'syntheticPerformer',
+    ] as const
+    let first: { documentId: string; currentUrl?: string; view?: PinReceipt['view'] } | undefined
+    const initial = new Map<keyof PinReceipt, string>()
+    let parsingSample: string | undefined
+    let stableSince = Date.now()
+    let lastFields = ''
+    let backoff: number = protocolLimits.readRetryMs
+    for (;;) {
+      const loads = this.loads
+      let result
+      try {
+        result = first ? await probe() : await this.waitForNavigation(t, end, probe)
+      } catch (e) {
+        if (why(e) === 'loading' && !first) return report(fail('loading'))
+        throw e
+      }
+      if (!result) return report(fail('timeout'))
+      if (!result.ok && result.code !== 'pin_unavailable') return fail(result.code ?? 'pin_unavailable')
+      const { pin, currentUrl, documentId } = result
+      if (!first) {
+        first = { documentId, currentUrl, view: pin?.view }
+        for (const key of fields) initial.set(key, pin?.[key].status ?? 'unavailable')
+      } else {
+        if (
+          first.documentId !== documentId ||
+          first.currentUrl !== currentUrl ||
+          (first.view && first.view !== pin?.view)
+        )
+          return fail('pin_changed')
+        first.view ??= pin?.view
+      }
+      if (timing) {
+        timing.firstDocumentMs ??= Math.max(0, Date.now() - started)
+        if (result.navigation) timing.navigation = result.navigation
+      }
+      const left = end - Date.now()
+      // Inspections concurrent with expect must not consume its wake-up timer.
+      // A field's explicit loading signal can use the full wait. A
+      // stable blank link or an absent optional section is not a loader.
+      // Allow a brief hydration window for missing core fields and empty
+      // editors. Reset it on change without merging different observations.
+      const current = pin
+        ? fields
+            .map((key) => {
+              const field = pin[key]
+              return field.status === 'unavailable' ? field.reason : field.status
+            })
+            .join(',')
+        : ''
+      if (current !== lastFields) {
+        lastFields = current
+        stableSince = Date.now()
+      }
+      // A streamed text node can still grow while the parser is running.
+      // Require two matching observations before returning early. This
+      // temporary comparison never contributes a field to the next reply.
+      const sample = result.parsing && pin ? JSON.stringify(pin) : undefined
+      const confirming = sample !== undefined && sample !== parsingSample
+      parsingSample = sample
+      if (confirming) backoff = protocolLimits.readRetryMs
+      const loading =
+        confirming ||
+        !pin ||
+        fields.some((key) => {
+          const field = pin[key]
+          return field.status === 'unavailable' && field.reason === 'loading'
+        })
+      const settling =
+        pin &&
+        fields.some((key) => {
+          if (
+            key !== 'title' &&
+            key !== 'description' &&
+            key !== 'board' &&
+            !(pin.view !== 'detail' && key === 'destination') &&
+            !(key === 'altText' && (pin.view === 'create' || result.expanded))
+          )
+            return false
+          const field = pin[key]
+          if (field.status === 'empty') return key !== 'destination'
+          return (
+            field.status === 'unavailable' &&
+            (field.reason === 'not_visible' || field.reason === 'not_exposed')
+          )
+        })
+      // In the edit dialog the board picker mounts separately, even after
+      // the saved text and blank link have appeared. Allow one more retry
+      // interval for this case only. A rendered board never incurs a wait.
+      const latePicker =
+        pin?.view === 'edit' &&
+        pin.title.status === 'value' &&
+        pin.description.status === 'value' &&
+        pin.board.status === 'unavailable' &&
+        pin.board.reason === 'not_exposed'
+      const settleUntil = stableSince + protocolLimits.readRetryMaxMs * (latePicker ? 2 : 1)
+      // A previously observed picker on this exact Pin is a reason to
+      // wait for the first asynchronous mount, not to combine receipts.
+      const openingPicker =
+        latePicker &&
+        this.pinPicker?.documentId === documentId &&
+        this.pinPicker.currentUrl === currentUrl
+      const wait =
+        loading || openingPicker ? left : settling ? Math.min(left, settleUntil - Date.now()) : 0
+      // Reserve the last retry interval for the read itself. A timer
+      // that fires late must not start another multi-second injection.
+      const pause = Math.min(backoff, wait, left - protocolLimits.readRetryMs)
+      if (pause > 0 && t.phase !== 'verify') {
+        await this.delay(pause, loads, generation)
+        guard()
+        backoff = Math.min(backoff * 2, protocolLimits.readRetryMaxMs)
+        if (Date.now() <= end) continue
+      }
+      if (!pin || confirming) return report(fail(result.parsing ? 'loading' : 'pin_unavailable'))
+      if (t.phase !== 'verify')
+        this.pinPicker =
+          pin.view === 'detail' && pin.board.status === 'value' && currentUrl
+            ? { documentId, currentUrl }
+            : undefined
+      const renderedLater = fields.filter((key) => {
+        const status = pin[key].status
+        if (status === 'unavailable') return false
+        if (initial.get(key) === 'empty') return status !== 'empty'
+        return initial.get(key) === 'unavailable'
+      })
+      const required =
+        pin.view === 'detail'
+          ? [pin.title, pin.description]
+          : [pin.title, pin.description, pin.altText, pin.destination]
+      const incomplete = required.some((field) => field.status === 'unavailable')
+      return report({
+        ...this.status(),
+        ...(incomplete
+          ? fail(
+              required.some((field) => field.status === 'unavailable' && field.reason === 'loading')
+                ? 'loading'
+                : 'unknown',
+            )
+          : {}),
+        currentUrl,
+        pin: renderedLater.length ? { ...pin, renderedLater } : pin,
+      })
+    }
+  }
+
+  private async inspect(
+    t: Task,
+    mode: 'read' | 'receipt',
+    args: Request['args'],
+    signal: AbortSignal,
+    until = Infinity,
+  ): Promise<Reply> {
+    const { detail, offset } = args
+    const input: PageInput = { mode, view: '', origin: t.origin, inspect: true }
+    if (mode === 'receipt') {
+      if (detail !== 'links' && detail !== 'media' && detail !== 'pin' && detail !== 'field')
+        return fail('request')
+      if (detail === 'field') {
+        const seen = this.observation
+        if (!seen || typeof args.ref !== 'string' || !seen.page.controls.some((c) => c.ref === args.ref))
+          return fail('stale')
+        input.ref = args.ref
+        input.view = seen.page.view
+      }
+      input.detail = detail
+      if (args.timing !== undefined) {
+        if (detail !== 'pin' || args.timing !== true) return fail('request')
+        input.timing = true
+      }
+    } else {
+      if (!integer(offset, 0, Number.MAX_SAFE_INTEGER)) return fail('request')
+      const options = readOptions(args)
+      if (!options) return fail('request')
+      Object.assign(input, options, { offset, viewport: args.viewport === true })
+    }
+    try {
+      if (input.detail === 'pin') return await this.inspectPin(t, input, signal)
+      const result = await this.probe(t, input, this.guard(t), signal, until)
+      if (!result) return fail('timeout')
+      if (!result.ok) return fail(result.code ?? 'unknown')
+      if (mode === 'receipt') {
+        if (detail === 'field') {
+          const field = result.field
+          if (
+            !field ||
+            result.documentId !== this.observation?.documentId ||
+            input.view !== this.observation?.page.view
+          )
+            return fail('stale')
+          return {
+            ...this.status(),
+            field,
+            ...(field.status === 'unavailable'
+              ? fail(field.reason === 'loading' ? 'loading' : 'unknown')
+              : {}),
+          }
+        }
+        if (detail === 'links')
+          return result.urls?.length
+            ? { ...this.status(), urls: result.urls, currentUrl: result.currentUrl }
+            : fail('no_public_link')
+        return result.media?.length ? { ...this.status(), media: result.media } : fail('no_media')
+      }
+      const page = result.page
+      if (!page) return fail('unknown')
+      if (!offset && !result.filteredOut && !page.text && !page.controls.length && !page.truncated)
+        return fail(result.visibility === 'hidden' ? 'hidden_page' : 'empty_page')
+      // An inspection during verify exports no reusable action references.
+      return {
+        ...this.status(),
+        page: { ...page, view: '', controls: page.controls.map((c) => ({ ...c, ref: '' })) },
+      }
+    } catch (e) {
+      const reason = why(e)
+      return fail(reason === 'interrupted' ? 'stale' : reason)
+    }
   }
 
   private async batch(m: Request): Promise<Reply> {
     const t = this.task
     if (!t || t.id !== m.task || t.grant !== m.grant) return fail('task')
-    if (t.phase !== 'running')
-      return fail(t.phase === 'approval' ? 'approval' : t.phase === 'verify' ? 'verify' : 'manual')
+    if (t.phase !== 'running') return inactive(t)
     if (this.queued || this.checking || this.batching) return fail('busy')
     const generation = this.fence,
       round = t.round,
-      deadline = Date.now() + 32000
+      expectSeconds = this.limits.expectSeconds
     this.batching = m.id
+    const steps: OperationStep[] = []
+    const onStep = (progress: BatchProgress) => {
+      if (this.task !== t || this.fence !== generation || t.round !== round) return
+      // The first lookup or verification publishes the new step and motion together.
+      this.progress = progress
+    }
     try {
-      return await runBatch(t, m.args, async (op, args) => {
-        const backoff = [100, 200, 400, 800, 1000]
-        for (let i = 0; ; i++) {
+      const result = await runBatch(
+        t,
+        m.args,
+        async (op, args, latest) => {
           if (this.task !== t || this.fence !== generation || t.round !== round) return fail('stale')
-          if (Date.now() + (op === 'expect' ? Number(args.seconds) * 1000 : 0) > deadline)
-            return fail('timeout')
-          const loads = this.loads
-          const result = await this.single({ ...m, op, args })
-          const ms = backoff[i]
-          if (op !== 'read' || result.code !== 'loading' || !ms) return result
-          await this.delay(ms, loads, generation)
-        }
-      })
+          // A click that finished late has already run. Even a depleted
+          // verification budget must produce the normal timeout evidence.
+          if (op !== 'expect' && Date.now() > latest) return fail('timeout')
+          // A subsequent edit can change the active view but cannot prove
+          // that a previous account switch or navigation ever succeeded.
+          if (op === 'click' && unverified(steps)) args = { ...args, unresolved: true }
+          return this.single({ ...m, op, args }, latest)
+        },
+        onStep,
+        expectSeconds,
+        (op, reply) => steps.push({ op, phase: phaseOf(op, reply) }),
+      )
+      if (!result.ok && result.at && steps.length < result.at && this.progress)
+        steps.push({ op: this.progress.op, phase: phaseOf(this.progress.op, result) })
+      if (steps.some((step) => step.op !== 'read')) result.steps = steps
+      if (this.task === t && this.fence === generation) {
+        if (motionFor(t) === 'loading') this.settle(t)
+        else if (result.ok && this.progress && (!result.scroll || scrolled(result.scroll)))
+          this.settle(t, !t.pendingSubmission && !unverified(steps))
+      }
+      return result
     } finally {
       // A batch never exports live control references.
       this.observation = undefined
       this.batching = undefined
+      if (this.progress) {
+        this.progress = undefined
+        this.hooks.changed('activity')
+      }
     }
   }
 
-  private single(raw: Request): Promise<Reply> {
-    if (raw.op === 'expect') return this.expect(raw)
+  private single(raw: Request, latest = Infinity): Promise<Reply> {
+    if (raw.op === 'expect') return this.expect(raw, latest)
     const generation = this.fence
     const submittedRound = this.task?.round
-    return new Promise<Reply>((answer) => {
-      void this.serial(async () => {
+    return new Promise<Reply>((resolve) => {
+      // Release this command's queue slot before a caller can start its next
+      // batch. A wait may also answer later, after its slot is already free.
+      const answer = (reply: Reply) => {
+        void settled.then(() => resolve(reply))
+      }
+      const settled = this.serial(async () => {
         if (raw.op === 'status' && !raw.task) return answer(this.status())
         if (generation !== this.fence && raw.op !== 'stop') return answer(fail('stale'))
         if (raw.op === 'start') {
           if (this.task) return answer(fail('busy'))
-          const { url, summary, interact } = raw.args
-          const dest = validUrl(url)
+          const { url, summary, interact, agent, name } = raw.args
+          const dest = taskUrl(url)
           if (!dest) return answer(fail('url'))
           if (!safeSummary(summary) || typeof interact !== 'boolean') return answer(fail('request'))
+          if (agent !== undefined && !safeAgentName(agent)) return answer(fail('request'))
+          if (name !== undefined && !safeAgentName(name)) return answer(fail('request'))
           const mode = this.hooks.access?.(dest) ?? 'ask'
           if (mode === 'blocked') return answer(fail('site_blocked'))
+          const started = Date.now()
+          const options = this.limits
           const t: Task = {
             id: raw.task!,
             grant: raw.grant!,
             origin: dest.origin,
             summary,
+            ...(agent === undefined ? {} : { agent }),
+            ...(name === undefined ? {} : { name }),
             interact,
             phase: 'approval',
             round: 1,
-            until: Date.now() + lifetime,
+            started,
+            until: deadline(started, options.taskMinutes),
+            maxActions: options.maxActions,
             actions: [],
           }
+          this.count = 0
+          this.latest = undefined
           this.startUrl = dest.href
           this.task = t
           this.expireAt(t)
@@ -446,15 +1173,15 @@ export class Driver {
         const t = this.task
         if (!t || t.id !== raw.task) return answer(fail('ended'))
         if (t.grant !== raw.grant) return answer(fail('task'))
-        if (raw.op === 'status') return answer(this.status())
         if (raw.op === 'stop') {
           await this.end(fail('ended'))
           return answer({ ok: true, code: 'stopped', kept: !!t.page })
         }
-        if (t.until <= Date.now()) {
+        if (expired(t)) {
           await this.end(fail('ended'))
           return answer(fail('ended'))
         }
+        if (raw.op === 'status') return answer(this.status(t, false, true))
         if (raw.op === 'wait' || raw.op === 'handoff') return this.wait(t, raw, answer)
         if (t.round !== submittedRound) return answer(fail('stale'))
         const guard = this.guard(t, generation)
@@ -467,76 +1194,339 @@ export class Driver {
             guard()
             t.phase = 'running'
             t.round++
-            await this.save()
+            await this.save(true, 'resume')
             guard()
             return answer(this.status())
           }
-          if (t.phase !== 'running' || !t.page) {
-            return answer(
-              fail(t.phase === 'approval' ? 'approval' : t.phase === 'verify' ? 'verify' : 'manual'),
-            )
-          }
+          // A redirect revokes all document access. The authenticated
+          // owner may still discard its own verified task tab. Never apply
+          // this exception to a handoff, moved page or revoked permission.
+          const discard = raw.op === 'finish' && t.phase === 'paused' && t.reason === 'scope'
+          if ((!discard && t.phase !== 'running') || !t.page) return answer(inactive(t))
           guard()
+          if (raw.op === 'activity') {
+            const { kind } = raw.args
+            if (
+              Object.keys(raw.args).length !== 1 ||
+              (kind !== 'find' && kind !== 'think' && kind !== 'idle')
+            )
+              return answer(fail('request'))
+            if (motionFor(t) === 'loading') return answer(fail('loading'))
+            this.show(t, kind)
+            return answer(this.status())
+          }
           if (raw.op === 'finish') {
-            await this.pages.close(t.page, t.origin, guard)
+            const blocked = this.protectedFinish(t)
+            if (blocked) return answer(blocked)
+            const page = t.page
+            await this.waitForNavigation(t, Date.now() + this.pageBudget, () =>
+              this.pages.close(page, t.origin, guard, discard),
+            )
+            this.hooks.finished?.(t)
             await this.end(fail('ended'))
             return answer({ ok: true, kept: false })
+          }
+          if (raw.op === 'receipt') {
+            const receipt = await this.inspect(t, 'receipt', raw.args, new AbortController().signal)
+            guard()
+            if (receipt.ok || receipt.pin || receipt.field) this.record(t, 'read')
+            return answer(receipt)
           }
           if (raw.op === 'read') {
             this.observation = undefined
             const offset = raw.args.offset
-            if (!integer(offset, 0, 500)) return answer(fail('request'))
-            const result = await this.pages.execute(
-              t.page,
-              {
-                mode: 'read',
-                origin: t.origin,
-                view: random(8),
-                offset,
-                viewport: raw.args.viewport === true,
-                controlsOnly: raw.id === this.batching && raw.args.controlsOnly === true,
-              },
-              guard,
-            )
+            if (!integer(offset, 0, Number.MAX_SAFE_INTEGER)) return answer(fail('request'))
+            const options = readOptions(raw.args)
+            if (!options) return answer(fail('request'))
+            const motion =
+              raw.args.focus || (raw.id === this.batching && raw.args.find === true) ? 'find' : 'read'
+            this.show(t, motion)
+            const result = await this.readPage(t, raw, offset, options, guard, latest)
             guard()
+            if (typeof result === 'string') {
+              this.show(t)
+              return answer({ ...this.status(), ...fail(result) })
+            }
+            if (result.code === 'stale') {
+              this.show(t)
+              return answer(fail('stale'))
+            }
             if (!result.ok || !result.page) throw new Unsafe('scope')
             this.observation = {
               page: result.page,
               documentId: result.documentId,
               viewport: raw.args.viewport === true,
+              incompleteText: result.incompleteText,
             }
             this.preview = {
               action: 'read',
               aspect: result.page.aspect,
               lines: result.lines,
-              boxes: result.page.controls.flatMap((c) => (c.box ? [c.box] : [])),
+              boxes: result.page.controls.flatMap(({ box, role }) =>
+                box ? [{ ...box, kind: controlKind(role) }] : [],
+              ),
               sequence: ++this.seq,
               time: Date.now(),
             }
-            this.hooks.changed()
+            this.record(t, 'read')
+            setMotion(t, motion)
+            this.settle(t)
+            // A batch publishes its latest preview at the next step or at completion.
+            if (!this.progress) this.hooks.changed('activity')
             return answer({ ...this.status(), page: result.page })
           }
+          if (raw.op === 'upload') return answer(await this.upload(t, raw, guard))
           return answer(await this.act(t, raw, guard))
         } catch (e) {
           const reason = why(e)
-          if (reason === 'loading' && raw.op === 'read') return answer(fail('loading'))
+          if (generation !== this.fence && raw.op === 'read') return answer(fail('stale'))
+          if (reason === 'page_unavailable' && raw.op === 'read') {
+            this.show(t)
+            return answer({ ...this.status(), ...fail(reason) })
+          }
+          // The tab can start loading between lookup and dispatch. Loading is
+          // reported before browser mutation, and a reserved action stays spent.
+          if (reason === 'loading' && t.phase === 'running') {
+            if (generation === this.fence) {
+              this.show(t, 'loading')
+              // A batch may still be waiting for this document to finish.
+              if (!this.batching) this.settle(t)
+            }
+            return answer(fail('loading'))
+          }
+          if (
+            reason === 'unknown' &&
+            ['upload', 'click', 'fill', 'select', 'open', 'scroll', 'finish'].includes(raw.op)
+          ) {
+            this.show(t)
+            return answer({ ...this.status(), ...fail('unknown') })
+          }
           if (generation === this.fence) await this.pause(t, reason)
           return answer({ ...this.status(), ok: false, code: 'manual' })
         }
-      }).catch(() => answer(fail('unknown')))
+      }).catch(() => resolve(fail('unknown')))
     })
+  }
+
+  // A committed document can still be an empty app shell. Poll only the
+  // observation, never the action. Stop and takeover wake delay() immediately.
+  private async readPage(
+    t: Task,
+    raw: Request,
+    offset: number,
+    options: ReadOptions,
+    guard: Guard,
+    latest: number,
+  ) {
+    if (!t.page) throw new Unsafe('scope')
+    const generation = this.fence
+    const started = Date.now()
+    const end = Math.min(latest, started + this.pageBudget)
+    const forAction = raw.id === this.batching && raw.args.forAction === true
+    const expected = forAction && isExpectation(raw.args.expected) ? raw.args.expected : undefined
+    let controlsOnly = options.controlsOnly
+    let backoff: number = protocolLimits.readRetryMs
+    for (;;) {
+      const loads = this.loads
+      let empty: 'hidden_page' | 'empty_page' | undefined
+      try {
+        const result = await this.pages.execute(
+          t.page,
+          {
+            mode: 'read',
+            origin: t.origin,
+            view: random(8),
+            offset,
+            viewport: raw.args.viewport === true,
+            expected,
+            ...options,
+            controlsOnly,
+            matchLabel:
+              forAction && typeof raw.args.matchLabel === 'string' ? raw.args.matchLabel : undefined,
+            forAction,
+          },
+          guard,
+        )
+        guard()
+        const page = result.page
+        if (
+          !result.ok ||
+          !page ||
+          offset ||
+          page.text ||
+          page.controls.length ||
+          page.truncated ||
+          result.filteredOut ||
+          (forAction && !raw.args.find)
+        )
+          return result
+        // A successful observation means the main document is ready. Do
+        // not confuse a hidden or empty document with a pending navigation.
+        if (!forAction || (!controlsOnly && result.visibility))
+          empty = result.visibility === 'hidden' ? 'hidden_page' : 'empty_page'
+        if (forAction) controlsOnly = false
+      } catch (e) {
+        if (why(e) !== 'loading') throw e
+      }
+      const left = end - Date.now()
+      if (left <= 0) {
+        if (empty) return empty
+        throw new Unsafe('loading')
+      }
+      if (motionFor(t) !== 'loading') this.show(t, 'loading')
+      await this.delay(Math.min(backoff, left), loads, generation)
+      guard()
+      backoff = Math.min(backoff * 2, protocolLimits.readRetryMaxMs)
+    }
+  }
+
+  // Upload verification uses the same cancellable check and inspection
+  // slots as a batch. No transfer is retried after a lost response.
+  private async checkedUpload(m: Request): Promise<Reply> {
+    const t = this.task
+    if (!t || t.id !== m.task || t.grant !== m.grant) return fail('task')
+    if (t.phase !== 'running') return inactive(t)
+    if (this.queued || this.checking || this.batching) return fail('busy')
+    this.batching = m.id
+    const generation = this.fence
+    try {
+      const selected = await this.single(m)
+      if (!selected.ok || this.task !== t || this.fence !== generation)
+        return selected.ok ? fail('unknown') : selected
+      const checked = await this.expect({
+        ...m,
+        op: 'expect',
+        args: { expected: m.args.expected, useDefault: true },
+      })
+      return {
+        ...checked,
+        selected: selected.selected,
+        steps: [
+          { op: 'upload', phase: 'selected' },
+          { op: 'expect', phase: phaseOf('expect', checked) },
+        ],
+      }
+    } finally {
+      this.batching = undefined
+    }
+  }
+
+  // Reserve a single write for the entire file list. Only the next frame of
+  // that transfer can reuse the reservation, and only on the original view.
+  private async upload(t: Task, m: Request, guard: Guard): Promise<Reply> {
+    if (!t.interact || !t.page) return fail('scope')
+    if (t.pendingSubmission) return fail('unknown')
+    const { action, ref, chunk } = m.args
+    if (
+      typeof action !== 'string' ||
+      !/^[a-zA-Z0-9_-]{1,48}$/.test(action) ||
+      typeof ref !== 'string' ||
+      !isUploadChunk(chunk)
+    )
+      return fail('request')
+    const seen = this.observation
+    if (!chunk.sequence && t.actions.includes(action)) return fail('duplicate')
+    if (t.pendingUpload) return fail('unknown')
+    if (!seen || !seen.page.controls.some((c) => c.ref === ref && c.role === 'file'))
+      return fail('stale')
+    const expected =
+      evidence(m.args.expected) && 'uploaded' in m.args.expected ? m.args.expected : undefined
+    if (expected && chunk.last) {
+      if (
+        chunk.sequence &&
+        (seen.upload?.action !== action ||
+          seen.upload.ref !== ref ||
+          seen.upload.next !== chunk.sequence)
+      )
+        return fail('stale')
+      const before = await this.pages.execute(
+        t.page,
+        { mode: 'check', origin: t.origin, view: seen.page.view, ref, expected, inspect: true },
+        guard,
+        seen.documentId,
+      )
+      guard()
+      if (before.documentId !== seen.documentId || before.verified) return fail('stale')
+      if (!before.ok) return fail(before.code ?? 'unknown')
+    }
+    const count = (chunk.sequence ? (seen.upload?.count ?? 0) : 0) + (chunk.file ? 1 : 0)
+    if (chunk.sequence === 0) {
+      if (t.actions.length >= (t.maxActions ?? defaults.maxActions)) return fail('limit')
+      t.actions.push(action)
+      if (chunk.last) t.pendingUpload = true
+      t.lastOperation = { op: 'upload', phase: chunk.last ? 'unknown' : 'transferring', done: 0 }
+      this.baseline = undefined
+      await this.save(false)
+      guard()
+      this.show(t, 'select')
+    } else if (
+      seen.upload?.action !== action ||
+      seen.upload.ref !== ref ||
+      seen.upload.next !== chunk.sequence
+    ) {
+      return fail('stale')
+    }
+    if (chunk.sequence && chunk.last) {
+      t.pendingUpload = true
+      await this.save(false)
+      guard()
+    }
+    this.observation = undefined
+    try {
+      const result = await this.pages.execute(
+        t.page,
+        {
+          mode: 'upload',
+          origin: t.origin,
+          ref,
+          view: seen.page.view,
+          upload: chunk,
+        },
+        guard,
+        seen.documentId,
+      )
+      guard()
+      if (!result.ok) {
+        if (result.code === 'upload_failed' || result.code === 'blocked' || result.code === 'stale')
+          delete t.pendingUpload
+        return fail(result.code ?? 'unknown')
+      }
+      if (chunk.last) {
+        if (!expected) delete t.pendingUpload
+        t.lastOperation = { op: 'upload', phase: 'selected', done: 1 }
+        if (expected)
+          this.baseline = {
+            condition: expected,
+            view: seen.page.view,
+            documentId: seen.documentId,
+            viewport: false,
+          }
+        this.record(t, 'upload')
+        this.hooks.changed('activity')
+      } else {
+        seen.upload = { action, ref, next: chunk.sequence + 1, count }
+        this.observation = seen
+      }
+      return { ...this.status(), ...(chunk.last ? { selected: count } : {}) }
+    } finally {
+      if (this.task === t && t.phase === 'running') this.settle(t)
+    }
   }
 
   private async act(t: Task, m: Request, guard: Guard): Promise<Reply> {
     if (!t.interact || !t.page) return fail('scope')
     const op = m.op as Action
     if (!['click', 'fill', 'select', 'scroll', 'open'].includes(op)) return fail('request')
-    const { view, ref, value, action, direction, url } = m.args
+    const { view, ref, value, action, direction, url, commit } = m.args
+    if (commit !== undefined && (op !== 'fill' || (commit !== 'enter' && commit !== 'comma')))
+      return fail('request')
     if (typeof action !== 'string' || !/^[a-zA-Z0-9_-]{1,48}$/.test(action)) return fail('request')
     if (t.actions.includes(action)) return fail('duplicate')
-    if (t.actions.length >= 100) return fail('limit')
+    if (t.actions.length >= (t.maxActions ?? defaults.maxActions)) return fail('limit')
     const seen = this.observation
     if (!seen) return fail('stale')
+    let label: string | undefined
+    let submitter = false
     if (op === 'open' || op === 'scroll') {
       if (view !== seen.page.view) return fail('stale')
       if (op === 'open' && !safeNavigation(url, t.origin)) return fail('scope')
@@ -544,34 +1534,87 @@ export class Driver {
     } else {
       const control = seen.page.controls.find((c) => c.ref === ref)
       if (!control) return fail('stale')
+      label = control.label
+      submitter = control.submitter === true
       if (op !== 'click' && !safeValue(value)) return fail('scope')
       if (!allowsRole(op, control.role)) return fail('scope')
-      if (op === 'select' && !control.options?.includes(String(value))) return fail('scope')
+      if (op === 'select' && control.role !== 'select' && !control.options?.includes(String(value)))
+        return fail('scope')
     }
+    const expected = m.id === this.batching && evidence(m.args.expected) ? m.args.expected : undefined
+    const submission =
+      op === 'click' &&
+      ((expected && 'submitted' in expected) ||
+        (submitter && !expected) ||
+        // Exact action names are a conservative fallback for script-only
+        // buttons. A label can raise the guard, never prove success.
+        /^(?:(?:publish|post)(?: now| all| pin| video)?|submit|send|tweet|(?:立即)?(?:发布|發佈|發布)(?:\s*pin\s*[图圖]?)?|提交|发送|發送|發文|发帖|發帖)$/iu.test(
+          label ?? '',
+        ))
+    if (t.pendingSubmission || t.pendingUpload) return fail('unknown')
+    if (submission && m.id === this.batching && (this.baseline || m.args.unresolved))
+      return fail('unknown')
+    if (submission) t.pendingSubmission = true
+    t.lastOperation = { op, phase: 'unknown', done: (this.progress?.step ?? 1) - 1 }
     // Reserve the unique action before dispatch. On failure it stays spent.
     this.observation = undefined
+    this.baseline = undefined
     t.actions.push(action)
     await this.save(false)
     guard()
-    const result = await this.pages.execute(
-      t.page,
-      {
-        mode: op,
-        origin: t.origin,
-        view: seen.page.view,
-        ref: typeof ref === 'string' ? ref : undefined,
-        value: typeof value === 'string' ? value : undefined,
-        direction: direction === 'down' ? 'down' : 'up',
-      },
-      guard,
-      seen.documentId,
-      op === 'open' ? String(url) : undefined,
-    )
+    this.show(t, op === 'scroll' ? (direction === 'down' ? 'down' : 'up') : op)
+    if (op === 'fill') this.fillId = random(12)
+    const result = await this.pages
+      .execute(
+        t.page,
+        {
+          mode: op,
+          expected,
+          origin: t.origin,
+          view: seen.page.view,
+          ref: typeof ref === 'string' ? ref : undefined,
+          value: typeof value === 'string' ? value : undefined,
+          commit,
+          fillId: this.fillId,
+          direction: direction === 'down' ? 'down' : 'up',
+        },
+        guard,
+        seen.documentId,
+        op === 'open' ? String(url) : undefined,
+      )
+      .finally(() => {
+        this.fillId = undefined
+      })
     guard()
-    if (result.code === 'stale') return fail('stale')
-    if (!result.ok) throw new Unsafe(result.code === 'blocked' ? 'blocked' : 'unknown')
+    const receipt = op === 'fill' ? tagReceipt(value, result, commit, label) : undefined
+    const tags = receipt?.tags
+    // For clicks these rejections happen before el.click(). Never clear a
+    // reservation on a transport failure or on an ambiguous later response.
+    if (submission && (result.code === 'stale' || result.code === 'blocked')) delete t.pendingSubmission
+    if (result.code === 'stale') {
+      this.show(t)
+      return { ...fail('stale'), ...tags }
+    }
+    if (!result.ok || (receipt && !receipt.confirmed)) {
+      this.show(t)
+      return { ...this.status(), ...tags, ...fail(result.code ?? 'unconfirmed') }
+    }
+    if (op === 'scroll' && result.scroll && !scrolled(result.scroll)) {
+      this.show(t)
+      return { ...this.status(), scroll: result.scroll }
+    }
+    const index = this.progress?.step ?? 1
+    const dispatched = op === 'click' || op === 'open'
+    t.lastOperation = {
+      op,
+      phase: dispatched ? 'dispatched' : op === 'scroll' ? 'ready' : 'committed',
+      done: index,
+      ...(dispatched ? { dispatched: [index] } : {}),
+    }
+    this.settle(t)
     this.preview = {
       action: op,
+      direction: op === 'scroll' ? (direction === 'down' ? 'down' : 'up') : undefined,
       sequence: ++this.seq,
       time: Date.now(),
       boxes: this.preview?.boxes ?? [],
@@ -579,75 +1622,187 @@ export class Driver {
       target: result.target,
       lines: this.preview?.lines,
     }
-    if (op === 'click' || op === 'open') {
-      t.phase = 'verify'
-      this.baseline = seen.page.text
-      this.verifyViewport = seen.viewport
-      this.verification = setTimeout(() => {
-        if (this.task === t && t.phase === 'verify' && !this.checking) void this.interrupt('unknown')
-      }, 35000)
-      await this.save()
-      return { ...this.status(), code: 'dispatched' }
+    this.record(t, op === 'scroll' ? (direction === 'down' ? 'down' : 'up') : op)
+    if (!this.progress) this.hooks.changed('activity')
+    if (op === 'click' || op === 'open' || expected) {
+      // Keep only the evidence needed if the caller chooses to run expect.
+      this.baseline = {
+        text: seen.incompleteText ? undefined : seen.page.text,
+        condition: expected,
+        view: seen.page.view,
+        documentId: seen.documentId,
+        viewport: seen.viewport,
+      }
+      if (op === 'click' || op === 'open') return { ...this.status(), code: 'dispatched' }
     }
-    this.hooks.changed()
-    return this.status()
+    return result.scroll ? { ...this.status(), scroll: result.scroll } : { ...this.status(), ...tags }
   }
 
-  private async expect(m: Request): Promise<Reply> {
+  private async expect(m: Request, latest = Infinity): Promise<Reply> {
     const t = this.task
     if (!t || t.id !== m.task || t.grant !== m.grant || !t.page) return fail('task')
-    if (this.checking) return fail('busy')
-    if (t.phase !== 'verify' || this.baseline === undefined) return fail('stale')
-    const { text, seconds } = m.args
-    if (!boundedText(text, 128) || !integer(seconds, 1, 30)) return fail('request')
-    if (this.baseline.includes(text)) return fail('stale')
+    if (this.checking || this.queued) return fail('busy')
+    const baseline = this.baseline
+    if (t.phase !== 'running' || !baseline) return fail('stale')
+    // Only a batch can check a control. Its pre-action read knew the target
+    // before filtering the snapshot down to the clicked control.
+    const batch = m.id === this.batching
+    const resume = !batch && m.args.resume === true
+    if (resume && !baseline.condition) return fail('stale')
+    const expected = batch ? m.args.expected : resume ? baseline.condition : m.args.text
+    const seconds = m.args.useDefault === true ? this.limits.expectSeconds : m.args.seconds
+    if (!isExpectation(expected) || !validLimit('expectSeconds', seconds)) return fail('request')
+    const label = typeof expected === 'string' ? expected : 'control' in expected ? expected.control : ''
+    const unmatched = evidence(expected)
+      ? evidenceKind(expected)
+      : displayValue(label) && !/(?:https?:\/\/|www\.|@|[?#]\S*=)/iu.test(label)
+        ? expected
+        : '[redacted]'
+    // A standalone check did not know what to look for before dispatch.
+    // A truncated baseline cannot establish that the text is new.
+    if (!batch && !resume) {
+      if (evidence(baseline.condition)) return fail('stale')
+      if (typeof expected !== 'string') return fail('request')
+      if (baseline.text === undefined || baseline.text.includes(expected)) return fail('stale')
+    }
+    baseline.condition = expected
     const generation = this.fence,
-      end = Date.now() + seconds * 1000
+      end = Math.min(Date.now(), latest) + seconds * 1000
     const guard = this.guard(t, generation)
-    this.checking = m.id
+    const abort = new AbortController()
+    this.checking = { id: m.id, until: end, abort }
+    t.phase = 'verify'
+    this.show(t, 'verify')
     try {
+      // Save the dispatch count before the first potentially long wait.
+      // No labels, input values, conditions or page text leave memory.
+      if (batch)
+        await this.serial(async () => {
+          guard()
+          await this.save(false)
+        })
       // Only while an explicit expectation is pending. Yield between checks so
       // takeover and stop can cancel immediately without waiting for timeout.
-      let delay = 120
-      while (Date.now() < end) {
+      let delay: number = protocolLimits.readRetryMs
+      while (Date.now() <= end) {
         const loads = this.loads
         let found = false
+        let urls: string[] | undefined
+        let failure: Reply | undefined
         await this.serial(async () => {
           guard()
           if (t.phase !== 'verify' || !t.page) throw new Unsafe('interrupted')
           try {
-            const result = await this.pages.execute(
-              t.page,
+            const result = await this.probe(
+              t,
               {
                 origin: t.origin,
                 mode: 'check',
-                view: '',
-                viewport: this.verifyViewport,
-                expected: text,
+                view: baseline.view ?? '',
+                viewport: baseline.viewport,
+                expected,
               },
               guard,
+              abort.signal,
+              end,
             )
             guard()
-            if (Date.now() < end && result.ok && result.page?.text.includes(text)) {
-              this.baseline = undefined
-              clearTimeout(this.verification)
+            if (!result) return
+            if (result.code === 'upload_failed') {
+              delete t.pendingUpload
               t.phase = 'running'
-              await this.save()
+              this.baseline = undefined
+              this.show(t)
+              failure = { ...this.status(), ...fail(result.code) }
+              return
+            }
+            if (motionFor(t) === 'loading') this.show(t, 'verify')
+            // After a full navigation the destination heading may be outside
+            // the restored viewport. Offscreen text on the old page is not evidence.
+            const newDocument = result.documentId !== baseline.documentId
+            const page = result.page
+            const matches =
+              typeof expected === 'string'
+                ? page?.text.includes(expected) || (newDocument && result.outsideViewport)
+                : evidence(expected)
+                  ? (!newDocument || 'account' in expected) &&
+                    result.verified === evidenceKind(expected) &&
+                    (!('submitted' in expected) || result.urls?.length === 1)
+                  : page &&
+                    !page.next &&
+                    !page.incompleteControls &&
+                    matchingControls(page, expected).length === 1
+            if (result.ok && matches) {
+              if (t.pendingSubmission && !(evidence(expected) && 'submitted' in expected)) {
+                t.phase = 'running'
+                this.show(t)
+                failure = { ...this.status(), ...fail('unknown') }
+                return
+              }
+              if (evidence(expected) && 'uploaded' in expected) delete t.pendingUpload
+              if (evidence(expected) && 'submitted' in expected) {
+                urls = result.urls
+                delete t.pendingSubmission
+              }
+              this.baseline = undefined
+              t.phase = 'running'
+              setMotion(t, 'verify')
+              this.settle(t)
+              await this.save(true, 'expect')
               guard()
               found = true
             }
           } catch (e) {
-            if (why(e) !== 'loading') throw e
+            if (why(e) !== 'loading' && why(e) !== 'page_unavailable') throw e
+            if (generation === this.fence && motionFor(t) !== 'loading') this.show(t, 'loading')
           }
         })
-        if (found) return this.status()
-        await this.delay(Math.min(delay, end - Date.now()), loads, generation)
-        delay = Math.min(750, delay * 2)
+        guard()
+        if (failure) return failure
+        if (found) {
+          const kind = evidence(expected) ? evidenceKind(expected) : 'ready'
+          return {
+            ...this.status(),
+            code: 'ready',
+            outcome: kind === 'account' ? 'ready' : kind,
+            ...(urls ? { urls } : {}),
+          }
+        }
+        // Probe once at the end of the last backoff instead of sleeping
+        // through the entire tail of the configured expectation window.
+        const left = end - Date.now()
+        if (left <= 0) break
+        await this.delay(Math.min(delay, left), loads, generation)
+        guard()
+        delay = Math.min(protocolLimits.readRetryMaxMs, delay * 2)
       }
-      if (generation === this.fence) await this.interrupt('blocked')
+      guard()
+      // No retries, no actions, and no stale fallback to the pre-click page.
+      const snapshot = await this.inspect(
+        t,
+        'read',
+        { offset: 0, viewport: baseline.viewport },
+        abort.signal,
+        Date.now() + protocolLimits.timeoutSnapshotMs,
+      )
+      guard()
+      t.phase = 'running'
+      this.show(t)
+      return {
+        ...this.status(),
+        ...(snapshot.page ? compact(snapshot.page) : { readError: snapshot.code }),
+        ...fail('timeout'),
+        unmatched,
+        seconds,
+      }
     } catch (e) {
+      // Only the separate close/stop reply can say whether the task ended.
+      if (abort.signal.reason === 'ending') return { ...fail('cancelled'), unmatched, seconds }
+      if (abort.signal.reason === 'cancelled')
+        return { ...this.status(), ...fail('cancelled'), unmatched, seconds }
       if (generation === this.fence) await this.interrupt(why(e))
     } finally {
+      abort.abort()
       this.checking = undefined
     }
     return { ...this.status(), ok: false, code: 'manual' }

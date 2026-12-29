@@ -1,8 +1,10 @@
-//! DriveMyTab has two entry points. Chrome supplies its extension origin as argv[1].
+//! Tabnip has two entry points. Chrome supplies its extension origin as argv[1].
 //! No browser launch, HTTP listener, or runtime shell interpreter is needed.
 mod cli;
+mod evidence;
 mod files;
 mod host;
+mod upload;
 mod wire;
 
 use serde_json::{Value, json};
@@ -11,6 +13,46 @@ use std::{env, process::ExitCode, sync::OnceLock};
 type Result<T> = std::result::Result<T, &'static str>;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROTOCOL: u64 = 1;
+// Transport ceilings protect the local socket. User defaults live in Chrome.
+const REQUEST_SECONDS: u64 = 15;
+const WAIT_CEILING: u64 = 1_000;
+// Compatibility with deployed workers that predate the settings preference.
+const LEGACY_WAIT_SECONDS: u64 = 600;
+const LEGACY_EXPECT_SECONDS: u64 = 8;
+
+// The host and CLI add their own transport margins to the same budget.
+fn request_seconds(op: &str, args: &Value) -> u64 {
+    let bounded = |v: &Value| v.as_u64().unwrap_or(WAIT_CEILING).clamp(1, WAIT_CEILING);
+    match op {
+        "wait" | "handoff" | "expect" => {
+            // When useDefault is true, only Chrome knows the saved duration.
+            let seconds = if args["useDefault"] == true {
+                WAIT_CEILING
+            } else {
+                bounded(&args["seconds"])
+            };
+            // An expectation may start a final page check at its deadline.
+            if op == "expect" { seconds + 5 } else { seconds }
+        }
+        "upload" if args["expected"].is_object() && args["chunk"]["last"] == true => {
+            WAIT_CEILING + REQUEST_SECONDS
+        }
+        "batch" => {
+            // Include all explicit expectations in this frame.
+            let waits: u64 = args["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|step| step[0] == "expect")
+                .map(|step| bounded(&step[2]))
+                .sum();
+            // Allow the worker's 8s execution margin plus 8s for the last
+            // page operation. Keep the original budget for short batches.
+            (waits + 16).max(40)
+        }
+        _ => REQUEST_SECONDS,
+    }
+}
 
 #[cfg(any(target_os = "macos", test))]
 fn preferred_language(list: &str) -> Option<&'static str> {
@@ -34,7 +76,7 @@ fn preferred_language(list: &str) -> Option<&'static str> {
 }
 
 fn configured_language(hint: Option<&str>) -> Option<&'static str> {
-    [env::var("DRIVEMYTAB_LANG").ok().as_deref(), hint]
+    [env::var("TABNIP_LANG").ok().as_deref(), hint]
         .into_iter()
         .find_map(|tag| match tag {
             Some("en") => Some("en"),
@@ -85,7 +127,7 @@ fn main() -> ExitCode {
         return match host::run(origin) {
             Ok(()) | Err("disconnected") => ExitCode::SUCCESS,
             Err(code) => {
-                eprintln!("DriveMyTab: {code}");
+                eprintln!("Tabnip: {code}");
                 ExitCode::FAILURE
             }
         };
@@ -95,7 +137,39 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::preferred_language;
+    use super::{preferred_language, request_seconds};
+    use serde_json::json;
+
+    #[test]
+    fn transport_covers_each_expected_result() {
+        let batch = |steps| request_seconds("batch", &json!({ "steps": steps }));
+        assert_eq!(batch(json!([["read"]])), 40);
+        assert_eq!(batch(json!([["click", "A"], ["expect", "B", 5]])), 40);
+        let mixed = json!([
+            ["click", "A"],
+            ["expect", "B"],
+            ["click", "C"],
+            ["expect", "D", 1000]
+        ]);
+        assert_eq!(batch(mixed), 2016);
+        let malformed = vec![json!(["expect", "B", u64::MAX]); 16];
+        assert_eq!(batch(json!(malformed)), 16016);
+    }
+
+    #[test]
+    fn only_the_final_verified_upload_frame_extends_the_transport() {
+        let upload = |last| {
+            request_seconds(
+                "upload",
+                &json!({
+                    "chunk":{"last":last},"expected":{"uploaded":"Ready"}
+                }),
+            )
+        };
+        assert_eq!(upload(false), super::REQUEST_SECONDS);
+        assert_eq!(upload(true), super::WAIT_CEILING + super::REQUEST_SECONDS);
+    }
+
     #[test]
     fn first_apple_language_even_when_unquoted() {
         assert_eq!(preferred_language("(\n en, \"zh-Hans-CN\"\n)"), Some("en"));

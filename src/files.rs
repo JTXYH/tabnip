@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const HOST: &str = "com.drivemytab.host";
+pub const HOST: &str = "com.tabnip.host";
 
 pub fn uid() -> u32 {
     // SAFETY: geteuid has no arguments or preconditions.
@@ -35,7 +35,7 @@ fn support() -> Result<PathBuf> {
 }
 
 pub fn root() -> Result<PathBuf> {
-    let path = support()?.join("DriveMyTab");
+    let path = support()?.join("Tabnip");
     private_dir(&path)?;
     Ok(path)
 }
@@ -159,7 +159,7 @@ pub fn save_new(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
 }
 
 fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
-    let temp = path.with_file_name(format!(".dmt-{}.tmp", random_hex(8)?));
+    let temp = path.with_file_name(format!(".tabnip-{}.tmp", random_hex(8)?));
     save_new(&temp, bytes, mode)?;
     fs::rename(&temp, path).map_err(|_| {
         let _ = fs::remove_file(temp);
@@ -182,7 +182,7 @@ fn origin(id: &str) -> Result<String> {
 
 fn registration(exe: &Path, id: &str) -> Result<Value> {
     Ok(
-        json!({"name":HOST,"description":"DriveMyTab local bridge","path":exe.to_str().ok_or("home")?,
+        json!({"name":HOST,"description":"Tabnip local bridge","path":exe.to_str().ok_or("home")?,
         "type":"stdio","allowed_origins":[origin(id)?]}),
     )
 }
@@ -202,7 +202,7 @@ fn installed(exe: &Path) -> Result<String> {
 }
 
 pub fn verify_origin(dir: &Path, client: &str) -> Result<()> {
-    let exe = dir.join("drivemytab");
+    let exe = dir.join("tabnip");
     let actual = env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|_| "origin")?;
@@ -212,29 +212,130 @@ pub fn verify_origin(dir: &Path, client: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn install(id: &str) -> Result<Value> {
+// Only manage an exact symlink inside the user's own, non-writable-by-others
+// directories. An unrelated command, symlink or dotfiles setup stays intact.
+fn link_path(create: bool) -> Result<PathBuf> {
+    let mut path = home()?;
+    for name in [".local", "bin"] {
+        path.push(name);
+        if create {
+            match fs::DirBuilder::new().mode(0o755).create(&path) {
+                Ok(_) => (),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+                Err(_) => return Err("unsafe_dir"),
+            }
+        }
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.uid() == uid() && m.mode() & 0o022 == 0)
+        {
+            return Err("unsafe_dir");
+        }
+    }
+    Ok(path.join("tabnip"))
+}
+
+fn managed_link(exe: &Path) -> Option<PathBuf> {
+    let link = link_path(false).ok()?;
+    (fs::read_link(&link).ok()? == exe).then_some(link)
+}
+
+fn ensure_link(exe: &Path) -> bool {
+    if let Ok(link) = link_path(true) {
+        let _ = std::os::unix::fs::symlink(exe, link);
+    }
+    managed_link(exe).is_some()
+}
+
+fn safe_executable(exe: &Path) -> Result<bool> {
+    match exe.symlink_metadata() {
+        Ok(meta)
+            if meta.is_file()
+                && meta.nlink() == 1
+                && meta.uid() == uid()
+                && meta.mode() & 0o077 == 0 =>
+        {
+            Ok(true)
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        _ => Err("unsafe_file"),
+    }
+}
+
+pub fn installation() -> Result<Value> {
+    let dir = support()?.join("Tabnip");
+    let exe = dir.join("tabnip");
+    if !dir.try_exists().map_err(|_| "state_dir")?
+        && !manifest()?.try_exists().map_err(|_| "registration")?
+    {
+        return Ok(json!({"ok":true,"installed":false,"connectedProfiles":0}));
+    }
+    if !dir
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_dir() && m.uid() == uid() && m.mode() & 0o077 == 0)
+    {
+        return Err("unsafe_dir");
+    }
+    let present = safe_executable(&exe)?;
+    let linked = managed_link(&exe).is_some();
+    let connected = profiles(&dir)?.len();
+    let id = match installed(&exe) {
+        Ok(value) => Some(value),
+        Err("missing") if !present => None,
+        Err(_) => return Err("registration"),
+    };
+    Ok(
+        json!({"ok":true,"installed":present,"linked":linked,"connectedProfiles":connected,"extensionId":id}),
+    )
+}
+
+pub fn install(id: &str, link: bool) -> Result<Value> {
+    register(id, link, None)
+}
+
+pub fn switch_extension(old: &str, new: &str) -> Result<Value> {
+    origin(old)?;
+    if old == new {
+        return Err("extension_id");
+    }
+    register(new, false, Some(old))
+}
+
+// The installation lock prevents a new host from acquiring a profile while
+// we check. A running host still holds its lock if its socket disappeared.
+fn require_offline(dir: &Path) -> Result<()> {
+    for item in fs::read_dir(dir).map_err(|_| "state_dir")? {
+        let item = item.map_err(|_| "state_dir")?;
+        if item
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_suffix(".lock"))
+            .is_some_and(|id| is_hex(id, 12))
+        {
+            lock(&item.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn register(id: &str, link: bool, expected: Option<&str>) -> Result<Value> {
     origin(id)?;
     let dir = root()?;
     socket(&dir, "0123456789ab")?;
     let _guard = lock(&dir.join("install.lock"))?;
-    let exe = dir.join("drivemytab");
+    let exe = dir.join("tabnip");
     let path = manifest()?;
     let obj = registration(&exe, id)?;
-    if exe.symlink_metadata().is_ok() || path.symlink_metadata().is_ok() {
-        if installed(&exe).as_deref() != Ok(id) {
+    let present = safe_executable(&exe)?;
+    if expected.is_some() || present || path.symlink_metadata().is_ok() {
+        // Compare against the ID the user actually confirmed, not a new
+        // inspection made after another Mac app or CLI changed it.
+        if installed(&exe).as_deref() != Ok(expected.unwrap_or(id))
+            || (expected.is_some() && !present)
+        {
             return Err("registration");
         }
-        if let Ok(meta) = exe.symlink_metadata()
-            && (!meta.is_file()
-                || meta.nlink() != 1
-                || meta.uid() != uid()
-                || meta.mode() & 0o077 != 0)
-        {
-            return Err("unsafe_file");
-        }
-        if !profiles(&dir)?.is_empty() {
-            return Err("busy");
-        }
+        require_offline(&dir)?;
     }
     let parent = path.parent().ok_or("home")?;
     fs::DirBuilder::new()
@@ -249,15 +350,59 @@ pub fn install(id: &str) -> Result<Value> {
         return Err("unsafe_dir");
     }
     let blob = fs::read(env::current_exe().map_err(|_| "install")?).map_err(|_| "install")?;
-    let new = !exe.exists();
-    replace(&exe, &blob, 0o700)?;
-    if let Err(err) = replace(&path, obj.to_string().as_bytes(), 0o600) {
-        if new {
-            let _ = fs::remove_file(exe);
+    commit_install(&exe, &path, &blob, &obj.to_string(), present)?;
+    let linked = if link {
+        ensure_link(&exe)
+    } else {
+        managed_link(&exe).is_some()
+    };
+    Ok(json!({"ok":true,"code":"installed","binary":exe,"extensionId":id,"linked":linked}))
+}
+
+// Publish the single new origin last. Preserve the previous executable until
+// the manifest rename succeeds, including on upgrades from an older version.
+fn commit_install(
+    exe: &Path,
+    path: &Path,
+    blob: &[u8],
+    manifest: &str,
+    present: bool,
+) -> Result<()> {
+    let backup = exe.with_file_name(format!(".tabnip-{}.bak", random_hex(8)?));
+    if present {
+        // Do not hard-link the live binary: an interruption before the first
+        // rename would leave it with two links and block the next update.
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(exe)
+            .map_err(|_| "unsafe_file")?;
+        check_private(&file)?;
+        if file.metadata().map_err(|_| "unsafe_file")?.mode() & 0o7777 != 0o700 {
+            return Err("unsafe_file");
+        }
+        let mut old = Vec::new();
+        file.read_to_end(&mut old).map_err(|_| "install")?;
+        save_new(&backup, &old, 0o700)?;
+    }
+    if let Err(err) = replace(exe, blob, 0o700) {
+        if present {
+            fs::remove_file(backup).map_err(|_| "install")?;
         }
         return Err(err);
     }
-    Ok(json!({"ok":true,"code":"installed","binary":exe,"extensionId":id}))
+    if let Err(err) = replace(path, manifest.as_bytes(), 0o600) {
+        if present {
+            fs::rename(backup, exe).map_err(|_| "install")?;
+        } else {
+            fs::remove_file(exe).map_err(|_| "install")?;
+        }
+        return Err(err);
+    }
+    if present {
+        let _ = fs::remove_file(backup);
+    }
+    Ok(())
 }
 
 pub fn forget(dir: &Path, p: &str) -> Result<Value> {
@@ -283,37 +428,40 @@ pub fn forget(dir: &Path, p: &str) -> Result<Value> {
     Ok(json!({"ok":true,"code":"forgotten"}))
 }
 
-// Interrupted clients may leave a task file. The extension expires tasks at two
-// hours. Reclaim only our own recognized, expired credentials on the next start.
-pub fn prune_tasks(dir: &Path, profile: &str) -> Result<()> {
+// Protect concurrent starts, including delayed replies. File age alone never
+// expires a grant. A complete live list is required before reclamation.
+pub fn prune_tasks(dir: &Path, profile: &str, active: &[Value], started: std::time::SystemTime) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     let prefix = format!("{profile}.");
-    for item in fs::read_dir(dir).map_err(|_| "state_dir")?.flatten() {
+    for item in entries.flatten() {
         let name = item.file_name();
         if name
             .to_str()
             .and_then(|s| s.strip_prefix(&prefix))
             .and_then(|s| s.strip_suffix(".task"))
-            .is_some_and(|s| is_hex(s, 12))
+            .is_some_and(|s| is_hex(s, 12) && !active.iter().any(|v| v == s))
             && item
                 .path()
                 .symlink_metadata()
                 .and_then(|m| m.modified())
                 .ok()
-                .and_then(|stamp| stamp.elapsed().ok())
-                .is_some_and(|age| age.as_secs() > 7500)
+                .and_then(|stamp| started.duration_since(stamp).ok())
+                .is_some_and(|age| age.as_secs() > 2 * crate::REQUEST_SECONDS)
             && read_private(&item.path()).is_ok_and(|value| is_hex(&value, 64))
         {
             let _ = fs::remove_file(item.path());
         }
     }
-    Ok(())
 }
 
 pub fn uninstall() -> Result<Value> {
     let dir = root()?;
     let guard = lock(&dir.join("install.lock"))?;
-    let exe = dir.join("drivemytab");
+    let exe = dir.join("tabnip");
     installed(&exe)?;
+    safe_executable(&exe)?;
     if !profiles(&dir)?.is_empty() {
         return Err("busy");
     }
@@ -328,8 +476,13 @@ pub fn uninstall() -> Result<Value> {
             let _ = fs::remove_file(dir.join(format!("{p}.lock")));
         }
     }
+    if let Some(link) = managed_link(&exe) {
+        fs::remove_file(link).map_err(|_| "state_file")?;
+    }
     fs::remove_file(manifest()?).map_err(|_| "registration")?;
-    fs::remove_file(exe).map_err(|_| "state_file")?;
+    if safe_executable(&exe)? {
+        fs::remove_file(exe).map_err(|_| "state_file")?;
+    }
     drop(guard);
     let _ = fs::remove_file(dir.join("install.lock"));
     let _ = fs::remove_dir(dir); // Leave unrelated files alone.
@@ -351,6 +504,39 @@ mod tests {
         }
         assert!(socket(Path::new("/tmp"), "../../bad").is_err());
         assert!(socket(Path::new(&"x".repeat(100)), "123456abcdef").is_err());
+    }
+    #[test]
+    fn registration_failure_restores_previous_executable() {
+        let dir = env::temp_dir().join(random_hex(12).unwrap());
+        private_dir(&dir).unwrap();
+        let exe = dir.join("tabnip");
+        let manifest = dir.join("missing").join("manifest.json");
+        for present in [false, true] {
+            if present {
+                save_new(&exe, b"original", 0o700).unwrap();
+            }
+            assert!(commit_install(&exe, &manifest, b"new", "{}", present).is_err());
+            assert_eq!(exe.exists(), present);
+            if present {
+                assert_eq!(fs::read(&exe).unwrap(), b"original");
+                assert!(safe_executable(&exe).unwrap());
+                fs::remove_file(&exe).unwrap();
+            }
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn profile_lock_prevents_switch_even_without_socket() {
+        let dir = env::temp_dir().join(random_hex(12).unwrap());
+        private_dir(&dir).unwrap();
+        let path = dir.join("123456789abc.lock");
+        let guard = lock(&path).unwrap();
+        assert_eq!(require_offline(&dir), Err("busy"));
+        drop(guard);
+        assert!(require_offline(&dir).is_ok());
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
     #[test]
     fn protected_state() {

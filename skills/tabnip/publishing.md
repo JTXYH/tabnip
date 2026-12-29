@@ -1,0 +1,59 @@
+# Publishing with Tabnip
+
+Follow the [main workflow](SKILL.md). Verify the intended account, content and visibility before submitting. An account picker alone cannot prove a switch. Wait for a unique active-account marker. Carry out requested actions in the authorized task. Never repeat a submission to obtain evidence.
+
+## Uploading files
+
+Get a fresh `file` ref with `tabnip refs TASK file`. It can be hidden behind an upload button. Choose a fresh ID and quote each user-provided path. Multiple files can share one command if the input supports them.
+
+```sh
+tabnip upload TASK REF video1 --expect "Upload complete" "./Demo clip.mp4"
+tabnip snapshot TASK text
+```
+
+Use the site's exact new completion notice with `--expect`. `uploaded` confirms the observed notice for that picker. Without a known notice, omit the flag. `selected` then confirms only the local file list. Selection can start an upload immediately. On `upload_failed` check the file and the control. After lost confirmation inspect the original task and never resend automatically.
+
+## Check the outcome
+
+Use exact control labels and actual page notices. For example, after a switch use `["expect",{"account":"@studio"}]` directly after the click. Check that one visible active-account marker matches outside the chooser. If the site has no supported marker, check its account UI separately before writing.
+
+For an autosave, give each field to compare, including the one edited immediately before the check. For an explicit save, put the check directly after clicking Save. A new visible status, alert, live region or output must match exactly. All requested controls must still agree in the same editor.
+
+```sh
+tabnip batch TASK draft1 <<'JSON'
+[["fill","Title","Paper boat"],["fill","Description","A fold"],["expect",{"saved":"Changes saved","fields":[{"control":"Title","value":"Paper boat"},{"control":"Description","value":"A fold"}]}]]
+JSON
+```
+
+`committed` confirms that the control retained an edit. `saved` requires the fresh page confirmation and exact readback. Reopen the saved item to check persistence when possible. For an explicitly authorized publication, require a **new** confirmation containing exactly one new supported work link.
+
+```sh
+tabnip batch TASK post1 <<'JSON'
+[["click","Publish"],["expect",{"submitted":"Post published"},10]]
+JSON
+```
+
+`submitted` confirms the page receipt. Independently verify the work, author and audience. If a site supplies only a button change, generic text or a clipboard notice, the result stays unknown. On `submission: "unknown"` or `upload: "unknown"`, keep the tab, read the evidence and use `expect TASK --resume` only for an existing check. Do not change IDs to retry. Use `stop TASK` if access should end while keeping the page.
+
+## Tags and receipts
+
+- In a chip editor use `["fill","Tags","paper,art,","comma"]` or `"enter"`. For a standalone edit pass stdin to `tabnip fill TASK REF ID comma`. A trailing comma chooses comma automatically, otherwise Enter. Check `committed` against every distinct requested chip, including existing ones. Stop before publication on partial failure. Inspect `unconfirmed` values. Only `uncommitted` values are known untouched. Retry missing chips only. A batch reports the last tag edit. Recheck after saving.
+- `tabnip links TASK` returns supported X, YouTube and Pinterest links. Match `currentUrl`, author, content and visibility. The `urls` list may include recommendations. Start a separate read-only task for a YouTube public link, normalized to www for bare video permalinks. On `no_public_link`, never infer a URL from a draft ID or clipboard notice.
+- `tabnip media TASK` reports visible players, playback position and duration in seconds, pause and end state, and video dimensions. For `no_media` or `media_unavailable`, check the item and wait for metadata. On `page_unavailable`, check loading and access.
+
+## Pinterest checks
+
+Before publication, expand **More options** in the authorized editor if needed. Run `tabnip pin TASK`. A creation form has no public URL. Compare `title`, `description` and `altText` exactly, including line breaks. Check `destination` separately. On an existing work also verify `currentUrl`. Check `pin.view` (`create`, `detail` or `edit`). Inspect each field. `empty` identifies a blank control, `unavailable` gives a reason, and `renderedLater` lists delayed fields. Missing required fields return `ok: false` with the partial receipt. Only retry a read on `loading`. On `collapsed` expand the intended section first. Never substitute empty strings for unreadable fields. A draft notice alone proves nothing about publication.
+
+For a slow first read, use `tabnip pin TASK --timing`. Compare the extension's `elapsedMs` and `probeMs` with the browser's `navigation` milestones measured from navigation start. These intervals overlap. Missing milestones may still be pending. Retry only the read on `loading`. A complete detail can appear while the browser is still parsing the page.
+
+`board.source: "save_picker"` identifies the viewer’s selection. `description.source: "page_text"` indicates layout clipping or a separate expansion control. Explicit truncation stays `collapsed`. For saved values reopen **Edit Pin** for the same work, expand **More options** for alt text and compare title, description, board, alt text and destination status. Only an observed empty link field confirms a blank destination.
+
+Change disclosure only on request in an interactive editor. Check `aiDisclosure` and `syntheticPerformer` separately. Skip disabled, unavailable or already correct values. Use `tabnip refs TASK aiDisclosure` and match the exact `pinField` and `checked` state. To turn it on, take the unique fresh ref and a new action ID.
+
+```sh
+printf '%s' checked | tabnip select TASK REF disclose1
+tabnip pin TASK
+```
+
+Use `unchecked` to turn it off. A disabled child has no action ref. On `unconfirmed` stop and inspect the form. After an authorized save reopen the same Pin and verify both states.

@@ -1,0 +1,347 @@
+// Opt-in macOS test. Only the test browser's temporary profile, a local synthetic
+// task and a fixture MCP host participate. Never read or write the system clipboard.
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { cp, readFile, mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { cardServer, environment } from './native.mjs'
+import { muteNotifications } from './settings.mjs'
+import { popup } from './popup.mjs'
+import { windowLifecycle } from './window-lifecycle.mjs'
+
+assert.equal(process.env.TABNIP_ISOLATED_TEST, '1')
+assert.equal(process.platform, 'darwin')
+const zh = process.env.TABNIP_LANGUAGE === 'zh'
+const out = 'dist/test-results'
+await mkdir(out, { recursive: true })
+const runtime = cardServer()
+const e = await environment()
+if (process.env.TABNIP_LANGUAGE === 'zh') e.env.TABNIP_LANG = 'zh'
+let ctx, task
+const children = []
+function run() {
+  const proc = spawn(process.execPath, [runtime], {
+    env: { ...e.env, TMPDIR: e.dir, TABNIP_CARD_INTERVAL_MS: '500' },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
+  children.push(proc)
+  return proc
+}
+async function untilTrue(fn, message) {
+  for (let i = 0; i < 100; i++) {
+    if (await fn()) return
+    await delay(90)
+  }
+  throw Error(message)
+}
+const taskHTML = `<!doctype html><meta charset="utf-8"><title>Local fixture title</title>
+<h1>Local fixture heading</h1><button type="button" onclick="setTimeout(()=>this.textContent='Updated label',3200)">Next</button>`
+const server = createServer((req, res) => {
+  res.setHeader('Content-Type', 'text/html;charset=utf-8')
+  if (req.url === '/host') return res.end('<!doctype html><title>Card host</title><body></body>')
+  res.end(taskHTML)
+})
+try {
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = 'http://127.0.0.1:' + server.address().port + '/sample'
+  const ext = join(e.dir, 'extension')
+  const manifest = JSON.parse(await readFile('dist/extension/manifest.json'))
+  assert.deepEqual(manifest.host_permissions, ['https://*/*', 'http://*/*'])
+  await cp('dist/extension', ext, { recursive: true })
+  ctx = await chromium.launchPersistentContext(
+    join(e.dir, 'Library/Application Support/Google/Chrome'),
+    {
+      env: e.env,
+      headless: true,
+      locale: zh ? 'zh-CN' : 'en-US',
+      colorScheme: zh ? 'light' : 'dark',
+      executablePath: chromium.executablePath(),
+      viewport: null,
+      timeout: 20000,
+      args: [
+        '--disable-extensions-except=' + ext,
+        '--load-extension=' + ext,
+        '--no-first-run',
+        '--disable-background-networking',
+        '--disable-sync',
+        '--disable-component-update',
+        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+        '--no-default-browser-check',
+        '--window-size=1024,740',
+      ],
+    },
+  )
+  ctx.setDefaultTimeout(8500)
+  const client = ctx.pages()[0]
+  const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'))
+  const id = new URL(worker.url()).host
+  await muteNotifications(worker)
+  assert.equal((await e.cli(['install', id])).linked, false)
+  const ui = await popup(ctx, worker, e.dir)
+  await ui.open()
+  await ui.until('!!document.getElementById("connect")')
+  await ui.click('connect')
+  await ui.until('!!document.getElementById("confirmPair")')
+  assert.equal(await ui.read('!document.querySelector(".pin,input[type=password],#copyCode")'), true)
+  assert.equal((await e.cli(['doctor'])).code, 'unpaired')
+  await ui.click('cancelPair')
+  await ui.until('!!document.getElementById("connect")')
+  await ui.click('connect')
+  await ui.until('!!document.getElementById("confirmPair")')
+  await ui.click('confirmPair')
+  await ui.until('document.body.dataset.phase==="idle"')
+  console.log('Isolated Chrome', ctx.browser().version(), 'paired')
+  const windowFor = (target) =>
+    worker.evaluate(
+      async (url) => (await chrome.tabs.query({})).find((t) => t.url === url)?.windowId,
+      target,
+    )
+  let ordinary
+  if (!zh) {
+    const url = new URL('/ordinary', address).href
+    const started = await e.cli(['start', url, 'Ordinary task'])
+    await ui.until('!!document.querySelector("[data-op=approve]:not(:disabled)")')
+    await ui.click('approve', started.task)
+    await untilTrue(
+      async () => (await e.cli(['status', started.task])).state === 'running',
+      'Ordinary task not ready',
+    )
+    await untilTrue(() => windowFor(url), 'Ordinary window missing')
+    ordinary = { task: started.task, win: await windowFor(url) }
+  }
+  // Observe actual Chrome focus changes. Never compensate for a stolen focus
+  // by raising the host after takeover.
+  await worker.evaluate(() => {
+    globalThis.focusHistory = []
+    chrome.windows.onFocusChanged.addListener((id) => globalThis.focusHistory.push(id))
+  })
+  const created = await e.cli([
+    'start',
+    address,
+    'Private task summary',
+    '--agent',
+    'Codex',
+    '--name',
+    'Private label',
+    '--interact',
+  ])
+  assert.equal(created.state, 'approval')
+  task = created.task
+  assert.equal(created.progressCard.name, 'tabnip_card_show')
+  assert.equal(created.progressCard.arguments.task, task)
+  assert.equal(created.progressCard.arguments.profile, (await e.cli(['doctor'])).profile)
+  const mcp = run()
+  const pending = new Map()
+  let sequence = 0
+  createInterface({ input: mcp.stdout }).on('line', (line) => {
+    const msg = JSON.parse(line)
+    pending.get(msg.id)?.(msg.result)
+    pending.delete(msg.id)
+  })
+  function call(method, params) {
+    return new Promise((resolve) => {
+      const id = ++sequence
+      pending.set(id, resolve)
+      mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    })
+  }
+  await call('initialize', {})
+  const { resources } = await call('resources/list', {})
+  const { contents } = await call('resources/read', { uri: resources[0].uri })
+  const result = await call('tools/call', created.progressCard)
+  assert.equal(result._meta.state.phase, 'approval')
+  // Give the fixture host its own local secure context, separate from the task.
+  await client.goto('http://127.0.0.1:' + server.address().port + '/host')
+  await client.exposeFunction('fixtureCall', async (method, p) => {
+    assert.ok(['tabnip_card_state', 'tabnip_card_request'].includes(p.name))
+    const reply = await call(method, p)
+    assert.doesNotMatch(
+      JSON.stringify(reply),
+      /fixture title|fixture heading|Private|Next|Updated label|127\.0\.0\.1|image|frame|handoff/,
+    )
+    return reply
+  })
+  await client.evaluate(
+    ({ html, result }) => {
+      document.body.replaceChildren()
+      const frame = document.createElement('iframe')
+      frame.style = 'width:500px;height:180px;border:0'
+      window.addEventListener('message', async (e) => {
+        if (e.source !== frame.contentWindow) return
+        const { method, params, id } = e.data
+        const reply = (message) => frame.contentWindow.postMessage({ jsonrpc: '2.0', ...message }, '*')
+        if (method === 'ui/initialize') reply({ id, result: {} })
+        if (method === 'ui/notifications/initialized')
+          reply({ method: 'ui/notifications/tool-result', params: result })
+        if (method === 'tools/call') reply({ id, result: await window.fixtureCall(method, params) })
+      })
+      frame.srcdoc = html
+      document.body.append(frame)
+    },
+    { html: contents[0].text, result },
+  )
+  const card = client.frameLocator('iframe')
+  const element = (id) => card.locator('#' + id)
+  const mascot = element('mark')
+  await mascot.locator('.tn-cat').waitFor()
+  await element('step')
+    .filter({ hasText: zh ? '等待在 Chrome 中批准' : 'Awaiting approval in Chrome' })
+    .waitFor()
+  assert.ok(await element('take').isHidden())
+  await ui.until('!!document.querySelector("[data-op=approve]:not(:disabled)")')
+  await ui.click('approve', task)
+  const status = async () => (await e.cli(['status', task])).state
+  await untilTrue(async () => (await status()) === 'running', 'Task not ready')
+  await untilTrue(() => ctx.pages().some((p) => p.url() === address), 'Page not ready')
+  await untilTrue(
+    async () => (await mascot.getAttribute('data-motion')) !== 'confirm',
+    'Card did not follow approval',
+  )
+  console.log('One card bound before approval and followed the same task without a CLI shortcut')
+  const anchor = await mascot.boundingBox()
+  assert.ok(anchor)
+  const drift = await card
+    .locator('#scene .blossom')
+    .last()
+    .evaluate((flower) => {
+      if (matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)').matches) return 0
+      const sway = flower.getAnimations().find((animation) => animation.animationName === 'sway')
+      const time = sway.currentTime
+      const stem = new DOMPoint(1, 11)
+      const at = (ms) => {
+        sway.currentTime = ms
+        return stem.matrixTransform(flower.getScreenCTM())
+      }
+      const a = at(0)
+      const b = at(sway.effect.getTiming().duration)
+      sway.currentTime = time
+      return Math.hypot(a.x - b.x, a.y - b.y)
+    })
+  assert.ok(drift < 0.1, 'Flower stem moved by ' + drift + ' pixels')
+  const win = await windowFor(address)
+  assert.ok(win)
+  if (ordinary) assert.equal(win, ordinary.win)
+  const snap = async (name) => {
+    const main = card.locator('main')
+    assert.deepEqual(await mascot.boundingBox(), anchor, 'Mascot moved during ' + name)
+    assert.ok(
+      await main.evaluate((el) => {
+        const mark = el.querySelector('#mark').getBoundingClientRect()
+        const box = el.getBoundingClientRect()
+        const text = el.querySelector('section').getBoundingClientRect()
+        const action = el.querySelector('button').getBoundingClientRect()
+        return (
+          mark.left > box.left + box.width / 2 &&
+          mark.right <= box.right &&
+          mark.bottom <= box.bottom &&
+          text.right < mark.left &&
+          action.right < mark.left
+        )
+      }),
+    )
+    await main.screenshot({
+      path: join(out, (zh ? 'zh' : 'en') + '-card-' + name + '.png'),
+      animations: 'disabled',
+    })
+    assert.ok(await main.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  }
+  const state = () =>
+    worker.evaluate(async (id) => {
+      const w = await chrome.windows.get(id)
+      return { state: w.state, focused: w.focused, raised: globalThis.focusHistory.includes(id) }
+    }, win)
+  await element('count')
+    .filter({ hasText: zh ? '步' : 'step' })
+    .waitFor()
+  assert.equal(await card.locator('input,img,canvas,textarea,iframe').count(), 0)
+  assert.ok(await element('take').isHidden())
+  const batch = e.cli(
+    ['batch', task, 'progress'],
+    JSON.stringify([['click', 'Next'], ['expect', 'Updated label', 10], ['read']]),
+  )
+  await element('track').waitFor()
+  assert.equal(await element('track').getAttribute('aria-valuenow'), '2')
+  assert.equal(await element('track').getAttribute('aria-valuemax'), '3')
+  assert.equal(await mascot.getAttribute('data-motion'), 'loading')
+  await snap('progress')
+  assert.ok((await batch).ok)
+  await element('track').waitFor({ state: 'hidden' })
+  await element('step').hover()
+  await client.mouse.wheel(0, 360)
+  assert.equal(await status(), 'running')
+  assert.deepEqual(await state(), { state: 'minimized', focused: false, raised: false })
+  console.log('Real batch progress, no page content, no control on scroll or foreground change')
+  for (const reason of ['login', 'confirm']) {
+    const waiting = e.cli(['handoff', task, reason, '22'])
+    await element('take').waitFor()
+    assert.equal(await status(), 'manual')
+    assert.equal((await state()).state, 'minimized')
+    assert.equal(await mascot.getAttribute('data-motion'), reason)
+    await mascot.locator('.tn-hello').waitFor()
+    await snap(reason)
+    await element('take').evaluate((btn) => btn.click())
+    assert.equal(await status(), 'manual')
+    await element('take').click()
+    await untilTrue(async () => (await status()) === 'human', 'Task not transferred')
+    await untilTrue(async () => {
+      const w = await state()
+      return w.state === 'normal' && w.focused && w.raised
+    }, 'Chrome did not raise the requested task')
+    assert.equal(
+      await worker.evaluate(
+        async (id) => (await chrome.tabs.query({ windowId: id, active: true }))[0]?.url,
+        win,
+      ),
+      address,
+    )
+    await element('take').waitFor({ state: 'hidden' })
+    await mascot.locator('.tn-snooze').waitFor()
+    assert.equal(await element('step').textContent(), zh ? '由你操作' : 'You’re in control')
+    assert.match(await element('count').textContent(), /Chrome/)
+    await snap('human')
+    await ui.open(win, true)
+    await ui.until('!!document.querySelector("[data-op=give]:not(:disabled)")')
+    assert.ok(await ui.read('!document.querySelector("#share-card,#stop-share")'))
+    await ui.click('give', task)
+    assert.equal((await waiting).state, 'running')
+    assert.equal(await status(), 'running')
+    await untilTrue(async () => (await state()).state === 'minimized', 'Window not minimized on return')
+    await mascot.locator('.tn-snooze').waitFor({ state: 'hidden' })
+    assert.ok(await element('take').isHidden())
+    console.log('Card accepted one ' + reason + ' handoff, Chrome returned control')
+  }
+  const check = await e.cli(['find', task, 'Updated label'])
+  assert.ok(check.ok && check.text.includes('Updated label'))
+  assert.ok((await e.cli(['finish', task])).ok)
+  await element('step')
+    .filter({ hasText: zh ? '任务已结束' : 'Task ended' })
+    .waitFor()
+  assert.equal(await mascot.getAttribute('data-motion'), 'done')
+  await snap('ended')
+  if (ordinary) {
+    assert.equal((await e.cli(['status', ordinary.task])).state, 'running')
+    assert.ok((await e.cli(['finish', ordinary.task])).ok)
+  }
+  assert.equal((await e.cli(['doctor'])).prepared, false)
+  assert.ok(!client.isClosed())
+  console.log('Card ended and only the last finish closed the managed window')
+  await windowLifecycle({ ctx, worker, e, address, client, untilTrue, ui })
+} finally {
+  for (const proc of children) {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      const exit = once(proc, 'exit')
+      proc.kill()
+      await exit
+    }
+  }
+  await ctx?.close()
+  server.closeAllConnections()
+  server.close()
+  await e.close()
+}

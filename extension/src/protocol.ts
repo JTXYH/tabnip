@@ -1,6 +1,8 @@
+import type { Motion } from './motion.js'
+import type { Limits } from './limits.js'
+import { webProtocol, type SiteScope } from './web.js'
 export const PROTOCOL = 1
-export const HOST = 'com.drivemytab.host'
-export const lifetime = 2 * 60 * 60 * 1000
+export const HOST = 'com.tabnip.host'
 export type Language = 'en' | 'zh'
 export type Phase = 'approval' | 'running' | 'verify' | 'manual' | 'human' | 'returned' | 'paused'
 export type Reason =
@@ -18,16 +20,153 @@ export type Reason =
   | 'offline'
   | 'expired'
   | 'loading'
+  | 'page_unavailable'
 export type Action = 'open' | 'click' | 'fill' | 'select' | 'scroll'
+export type ScrollResult =
+  'page' | 'region' | 'frame' | 'top' | 'bottom' | 'none' | 'ambiguous' | 'unavailable'
+export function scrolled(result: ScrollResult) {
+  return result === 'page' || result === 'region' || result === 'frame'
+}
+export type BatchProgress = { step: number; total: number; op: Action | 'read' | 'expect' }
+type ExpectedControl = { control: string; role?: string }
+export type Evidence =
+  | { account: string }
+  | { saved: string; fields: Array<{ control: string; value: string | boolean }> }
+  | { submitted: string }
+  | { uploaded: string }
+export type Expectation = string | ExpectedControl | Evidence
+export function evidence(value: unknown): value is Evidence {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const obj = value as Record<string, unknown>
+  const keys = Object.keys(obj)
+  if (keys.length === 1 && ['account', 'submitted', 'uploaded'].includes(keys[0]!))
+    return boundedText(obj[keys[0]!], 128)
+  if (
+    keys.length !== 2 ||
+    !boundedText(obj.saved, 128) ||
+    !Array.isArray(obj.fields) ||
+    !obj.fields.length
+  )
+    return false
+  const seen = new Set<string>()
+  for (const item of obj.fields) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      Array.isArray(item) ||
+      Object.keys(item).length !== 2 ||
+      !boundedText(item.control, 96) ||
+      seen.has(item.control) ||
+      !(typeof item.value === 'boolean' || (typeof item.value === 'string' && item.value.length <= 4096))
+    )
+      return false
+    seen.add(item.control)
+  }
+  return true
+}
+export function evidenceKind(value: Evidence) {
+  if ('account' in value) return 'account'
+  if ('saved' in value) return 'saved'
+  return 'submitted' in value ? 'submitted' : 'uploaded'
+}
+export type OperationPhase =
+  | 'loading'
+  | 'dispatched'
+  | 'ready'
+  | 'committed'
+  | 'transferring'
+  | 'selected'
+  | 'uploaded'
+  | 'submitted'
+  | 'saved'
+  | 'failed'
+  | 'timeout'
+  | 'cancelled'
+  | 'unknown'
+export type Operation = BatchProgress['op'] | 'upload' | 'receipt'
+export interface OperationStep {
+  op: Operation
+  phase: OperationPhase
+}
+export interface Checkpoint extends OperationStep {
+  done: number
+  at?: number
+  dispatched?: number[]
+}
+const controlRoles = new Set([
+  'button',
+  'link',
+  'textbox',
+  'searchbox',
+  'select',
+  'checkbox',
+  'radio',
+  'file',
+])
+
+export function isExpectation(value: unknown): value is Expectation {
+  if (typeof value === 'string') return boundedText(value, 128)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  if (evidence(value)) return true
+  const { control, role } = value as Record<string, unknown>
+  return (
+    Object.keys(value).every((key) => key === 'control' || key === 'role') &&
+    boundedText(control, 96) &&
+    (role === undefined || (typeof role === 'string' && controlRoles.has(role)))
+  )
+}
+
+// Closed vocabulary: event payloads must never contain control labels, values or URLs.
+export type Step =
+  | Exclude<Action, 'scroll'>
+  | 'upload'
+  | 'up'
+  | 'down'
+  | 'read'
+  | 'expect'
+  | 'pause'
+  | 'take'
+  | 'give'
+  | 'resume'
+export type RecordedStep = [time: number, kind: Step]
+export interface TaskLabel {
+  name?: string
+  agent?: string
+  domain: string
+}
+export interface ArchiveRow extends TaskLabel {
+  key: string
+  ended: number
+  count: number
+  last: Step
+}
+export interface LiveRow extends TaskLabel {
+  id: string
+  round: number
+  phase: Phase
+  reason?: Reason
+  hasPage: boolean
+  progress?: BatchProgress
+  last?: Step
+  count: number
+  steps?: RecordedStep[]
+}
 export function allowsRole(action: Action, role: string) {
   return (
     (action === 'click' && (role === 'button' || role === 'link')) ||
-    (action === 'fill' && role === 'searchbox') ||
-    (action === 'select' && role === 'select')
+    (action === 'fill' && (role === 'searchbox' || role === 'textbox')) ||
+    (action === 'select' && (role === 'select' || role === 'checkbox' || role === 'radio'))
   )
 }
-export type Box = { x: number; y: number; w: number; h: number }
+export type Box = {
+  x: number
+  y: number
+  w: number
+  h: number
+  kind?: 'button' | 'link' | 'input' | 'check' | 'select'
+}
 export interface Preview {
+  direction?: 'up' | 'down'
   aspect: number
   boxes: Box[]
   lines?: Box[]
@@ -43,24 +182,37 @@ export interface Slot {
 }
 export interface Identity extends Slot {
   tab: number
+  group: number
 }
 export interface Task {
   id: string
   grant: string
   origin: string
   summary: string
+  agent?: string
+  name?: string
   interact: boolean
   phase: Phase
   round: number
+  started?: number
   until: number
+  maxActions?: number
   reason?: Reason
   page?: Identity
   actions: string[]
+  // Only counts and closed enums. Never persist page values, labels or URLs.
+  lastOperation?: Checkpoint
+  pendingSubmission?: true
+  pendingUpload?: true
 }
 export interface Control {
   ref: string
   role: string
   label: string
+  checked?: boolean
+  submitter?: true
+  pinField?: 'aiDisclosure' | 'syntheticPerformer'
+  inDialog?: true
   options?: string[]
   box?: Box
 }
@@ -73,8 +225,97 @@ export interface Snapshot {
   truncated: boolean
   aspect: number
 }
-export interface Reply {
+export function matchingControls(page: Snapshot, target: ExpectedControl) {
+  return page.controls.filter(
+    (c) => c.label === target.control && (!target.role || c.role === target.role),
+  )
+}
+export interface MediaInfo {
+  kind: 'video' | 'audio'
+  currentTime: number
+  duration: number
+  paused: boolean
+  ended: boolean
+  width?: number
+  height?: number
+}
+export type PinField =
+  | {
+      status: 'value'
+      value: string | boolean
+      disabled?: boolean
+      source?: 'save_picker' | 'page_text'
+    }
+  | { status: 'empty' | 'present' }
+  | {
+      status: 'unavailable'
+      reason:
+        | 'not_exposed'
+        | 'not_visible'
+        | 'collapsed'
+        | 'loading'
+        | 'ambiguous'
+        | 'redacted'
+        | 'unsupported'
+    }
+export type FieldReceipt =
+  PinField | { status: 'value'; value: string[] } | { status: 'present'; count: number }
+export interface PinReceipt {
+  view: 'detail' | 'edit' | 'create'
+  title: PinField
+  description: PinField
+  altText: PinField
+  board: PinField
+  destination: PinField
+  aiDisclosure: PinField
+  syntheticPerformer: PinField
+  renderedLater?: string[]
+}
+// Navigation milestones are elapsed milliseconds, never wall clock times,
+// resource names, page contents or a performance entry serialized wholesale.
+export interface PinNavigation {
+  state: DocumentReadyState
+  observedMs: number
+  responseStartMs?: number
+  responseEndMs?: number
+  interactiveMs?: number
+  contentLoadedMs?: number
+  loadMs?: number
+  firstContentfulPaintMs?: number
+}
+export interface PinTiming {
+  elapsedMs: number
+  probes: number
+  probeMs: number
+  firstDocumentMs?: number
+  navigation?: PinNavigation
+}
+export interface TagReceipt {
+  committed?: string[]
+  uncommitted?: string[]
+  unconfirmed?: string[]
+}
+export interface Reply extends TagReceipt {
+  outcome?: OperationPhase
+  steps?: OperationStep[]
+  lastOperation?: Checkpoint
+  submission?: 'unknown' | 'submitted'
+  selected?: number
+  alreadyFinished?: true
+  upload?: 'unknown'
+  field?: FieldReceipt
   ok: boolean
+  urls?: string[]
+  currentUrl?: string
+  pin?: PinReceipt
+  timing?: PinTiming
+  media?: MediaInfo[]
+  dispatched?: number[]
+  unmatched?: Expectation
+  seconds?: number
+  expectUntil?: number
+  readError?: string
+  scroll?: ScrollResult
   done?: number
   at?: number
   text?: string
@@ -89,6 +330,10 @@ export interface Reply {
   page?: Snapshot
   extensionVersion?: string
   kept?: boolean
+  expiresAt?: number | null
+  maxActions?: number
+  card?:
+    { activity: Motion; latest?: Step; count: number; progress?: BatchProgress } | { handoff?: string }
 }
 export interface Request {
   id: string
@@ -96,10 +341,15 @@ export interface Request {
   op:
     | 'start'
     | 'status'
+    | 'cardTake'
+    | 'activity'
     | 'wait'
     | 'ack'
     | 'batch'
     | 'read'
+    | 'receipt'
+    | 'cancel'
+    | 'upload'
     | Action
     | 'expect'
     | 'handoff'
@@ -109,28 +359,40 @@ export interface Request {
   grant?: string
   args: Record<string, unknown>
 }
-export interface PopupState {
-  automatic: boolean
-  reserved?: number
-  windowVisible: boolean
+export interface PopupTask extends Pick<
+  Task,
+  'id' | 'origin' | 'summary' | 'name' | 'agent' | 'interact' | 'phase' | 'round' | 'reason'
+> {
+  hasPage: boolean
+  title?: string
+  color?: string
+  progress?: BatchProgress
+  motion: Motion
   path?: string
+  waiting?: boolean
+}
+export interface PopupState {
+  tasks: PopupTask[]
+  automatic: boolean
+  reserved?: number[]
+  windowVisible: boolean
+  focusTask?: string
   prepared: boolean
   preparing: boolean
   connection: 'offline' | 'connecting' | 'pair' | 'connected' | 'version' | 'mismatch'
   profile?: string
-  code?: string
+  pairRequest?: string
   language: Language
-  task?: Pick<Task, 'id' | 'origin' | 'summary' | 'interact' | 'phase' | 'round' | 'reason'> & {
-    hasPage: boolean
-  }
-  preview?: Preview
-  waiting: boolean
+  returnReceipt?: boolean
 }
 export interface SettingsState {
+  taskCount: number
   language: Language
   connection: PopupState['connection']
   automatic: boolean
+  automaticScope: SiteScope
   notify: boolean
+  autoCloseWindow: boolean
   windowVisible: boolean
   prepared: boolean
   preparing: boolean
@@ -138,8 +400,12 @@ export interface SettingsState {
   phase: Phase | 'idle'
   waiting: boolean
   metrics: boolean
+  clientLimits: boolean
   tabs: number
-  blocked: readonly string[]
+  revision: number
+  days: number
+  limits: Limits
+  anchor: boolean
   profile: string
 }
 export interface Intent {
@@ -161,9 +427,10 @@ export function lang(locale: string): Language {
 export function validUrl(value: unknown): URL | undefined {
   if (
     typeof value !== 'string' ||
-    value.length > 2048 ||
-    !/^https:\/\/[^/]/i.test(value) ||
-    /[\\?#\s\u0000-\u001f\u007f]/u.test(value)
+    !/^https?:\/\/[^/?#]/i.test(value) ||
+    /^https?:\/\/[^/?#]*[@%*]/i.test(value) ||
+    /^https?:\/\/[^/?#]*:(?:[/?#]|$)/i.test(value) ||
+    /[\\\s\p{Cc}\p{Cf}\p{Cs}]|%(?:[01][0-9a-f]|7f)/iu.test(value)
   )
     return
   try {
@@ -171,11 +438,11 @@ export function validUrl(value: unknown): URL | undefined {
     if (
       url.username ||
       url.password ||
-      url.protocol !== 'https:' ||
+      !webProtocol(url.protocol) ||
+      url.port === '0' ||
       !url.hostname ||
       url.hostname.endsWith('.') ||
-      url.hostname.includes('*') ||
-      /%0[ad]/i.test(value)
+      url.hostname.includes('*')
     )
       return
     return url
@@ -184,17 +451,42 @@ export function validUrl(value: unknown): URL | undefined {
   }
 }
 
-// Chrome grants HTTPS access by host. The driver additionally binds each task
-// to its full origin, including any non-default port.
-export const pattern = (origin: string) => 'https://' + new URL(origin).hostname + '/*'
+// Resolve the bare host of an explicit YouTube permalink *before*
+// prompting or granting access. Never treat hosts as interchangeable
+// in a running task, or rewrite a nonstandard port or arbitrary route.
+export function taskUrl(value: unknown): URL | undefined {
+  const url = validUrl(value)
+  if (
+    url?.origin === 'https://youtube.com' &&
+    typeof value === 'string' &&
+    url.href === value &&
+    /^https:\/\/youtube\.com\/(?:(?:shorts|live)\/[\w-]{11}|watch\?v=[\w-]{11})$/.test(value)
+  )
+    url.hostname = 'www.youtube.com'
+  return url
+}
+
+// Check site access for this task, including a non-default port.
+// The driver independently verifies the exact origin on every operation.
+export function pattern(origin: string) {
+  const url = new URL(origin)
+  if (!webProtocol(url.protocol) || url.origin !== origin || url.hostname.includes('*'))
+    throw Error('origin')
+  return url.origin + '/*'
+}
 
 const operations = new Set([
   'start',
   'status',
+  'cardTake',
+  'activity',
   'wait',
   'ack',
   'batch',
   'read',
+  'receipt',
+  'cancel',
+  'upload',
   'open',
   'click',
   'fill',
@@ -236,7 +528,54 @@ export function boundedText(s: unknown, size: number): s is string {
   )
 }
 
+// Do not apply display redaction rules to text the caller supplies to a field.
 export function safeValue(value: unknown): value is string {
+  return typeof value === 'string'
+}
+
+// Keep in sync with the isolated page's tag editor. Only forward evidence
+// from the page, never infer the missing values from the original input.
+export function tagReceipt(value: unknown, result: TagReceipt, commit: unknown, label?: string) {
+  if (
+    typeof value !== 'string' ||
+    (!commit &&
+      !result.committed &&
+      !result.uncommitted &&
+      !result.unconfirmed &&
+      !/^(?:(?:add |video )?tags?|(?:添加|新增|视频|影片)?(?:标签|標籤))$/iu.test(label ?? ''))
+  )
+    return
+  const requested = new Set(
+    value
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean),
+  )
+  const tags: TagReceipt = {}
+  const classified = new Map<string, keyof TagReceipt>()
+  let valid = requested.size > 0
+  for (const key of ['committed', 'uncommitted', 'unconfirmed'] as const) {
+    const reported = result[key]
+    if (reported === undefined) continue
+    if (!Array.isArray(reported)) {
+      valid = false
+      continue
+    }
+    tags[key] = []
+    for (const part of reported) {
+      if (!requested.has(part)) valid = false
+      else classified.set(part, classified.has(part) ? 'unconfirmed' : key)
+    }
+  }
+  for (const part of requested) {
+    const key = classified.get(part)
+    if (key) (tags[key] ??= []).push(part)
+  }
+  const confirmed = valid && tags.committed?.length === requested.size
+  return { tags, confirmed }
+}
+
+export function displayValue(value: unknown): value is string {
   return (
     boundedText(value, 256) &&
     !/(?:\b(?:bearer|basic)\s|[a-z0-9_-]{32,}|\b\d{6,}\b|passw(?:or)?d|(?:token|secret|api.?key)\s*[:=：]|密码|密钥|验证码)/i.test(
@@ -245,18 +584,9 @@ export function safeValue(value: unknown): value is string {
   )
 }
 
-// An approved start may lead to a login page. A later, unattended navigation
-// must stay on the approved origin and avoid sensitive or destructive paths.
+// The full origin is the task boundary. Route names do not describe the action.
 export function safeNavigation(value: unknown, origin: string): boolean {
-  const dest = validUrl(value)
-  if (!dest || dest.origin !== origin) return false
-  try {
-    return !/(?:%[0-9a-f]{2}|[\u0000-\u001f\\?#]|passw(?:or)?d|token|secret|session.?id|api.?key|oauth|sign.?in|sign.?out|log.?in|log.?out|submit|delete|remove|approve|allow|grant|purchase|checkout|payment|confirm|reset|revoke|transfer|authorize|download|upload|密码|凭证|密钥|支付|购买|登录|登出|注销|退出|授权|确认|提交|删除|重置|转账|下载|上传)/iu.test(
-      decodeURIComponent(dest.pathname),
-    )
-  } catch {
-    return false
-  }
+  return validUrl(value)?.origin === origin
 }
 
 export function integer(value: unknown, min: number, max: number): value is number {

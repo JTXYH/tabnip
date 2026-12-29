@@ -13,18 +13,23 @@ import {
 } from 'node:fs'
 import { join, resolve, dirname, basename } from 'node:path'
 import { homedir } from 'node:os'
-import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
+import { bundledDocs } from './docs.mjs'
+import { archives, sha, checksums } from './archives.mjs'
+import { buildApp, buildCard, signing, notarize } from './macos.mjs'
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)))
 assert.equal(process.platform, 'darwin', 'Build the macOS release on a Mac.')
-const universal = process.argv.includes('--universal')
+const release = process.argv.includes('--release')
+const universal = process.argv.includes('--universal') || release
+for (const arg of process.argv.slice(2))
+  assert.ok(['--release', '--universal'].includes(arg), 'Unknown packaging flag')
 const arch = universal ? 'universal' : process.arch
 const version = JSON.parse(readFileSync('package.json')).version
 const out = resolve('dist')
-const name = 'DriveMyTab-' + version + '-macos-' + arch
-const folder = join(out, name)
+const downloads = archives(out, version, arch)
+const { folder, mac: archive, chrome } = downloads
 const targets = universal
   ? ['aarch64-apple-darwin', 'x86_64-apple-darwin']
   : [process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin']
@@ -45,26 +50,18 @@ env.CARGO_ENCODED_RUSTFLAGS = [
   '-Clink-arg=' + process.cwd() + '/',
 ].join('\x1f')
 const run = (cmd, args, extra = {}) => execFileSync(cmd, args, { env, encoding: 'utf8', ...extra })
+const sign = signing(release, env, run)
 const paths = []
 for (const triple of targets) {
   run('cargo', ['build', '--release', '--locked', '--target', triple], { stdio: 'inherit' })
-  paths.push(join(target, triple, 'release', 'drivemytab'))
+  paths.push(join(target, triple, 'release', 'tabnip'))
 }
 mkdirSync(out, { recursive: true })
-const exe = join(out, 'drivemytab')
+const exe = join(out, 'tabnip')
 if (universal) run('lipo', ['-create', ...paths, '-output', exe])
 else copyFileSync(paths[0], exe)
-run('codesign', [
-  '--force',
-  '--sign',
-  '-',
-  '--timestamp=none',
-  '--identifier',
-  'com.drivemytab.host',
-  exe,
-])
-run('codesign', ['--verify', '--strict', '--all-architectures', exe])
-assert.equal(run(exe, ['--version']).trim(), 'DriveMyTab ' + version)
+sign(exe, 'com.tabnip.host')
+assert.equal(run(exe, ['--version']).trim(), 'Tabnip ' + version)
 const bytes = readFileSync(exe)
 for (const p of [...prefix, '/Users/', '/private/var/folders/', '--remote-debugging-']) {
   if (p.length > 2) assert.ok(!bytes.includes(p), 'Unexpected path or debugging flag in executable')
@@ -75,7 +72,7 @@ const data = JSON.parse(
   run('cargo', ['metadata', '--format-version', '1', '--locked'], { maxBuffer: 4194304 }),
 )
 const notices = [
-  'DriveMyTab ' + version + ' · Third-party notices',
+  'Tabnip ' + version + ' · Third-party notices',
   'This distribution includes Material Web typography (Apache-2.0) and Tabler Icons (MIT).',
   'See extension/LICENSE-Material.txt and extension/icons/LICENSE-Tabler.txt.',
   'Rust dependencies from Cargo.lock follow. Some are build-only or target-specific.',
@@ -93,15 +90,16 @@ for (const dep of data.packages
 }
 rmSync(folder, { recursive: true, force: true })
 mkdirSync(folder, { recursive: true })
-for (const p of ['LICENSE', 'INSTALL.md', 'PRIVACY.md', 'skills/drivemytab'])
-  cpSync(p, join(folder, p), { recursive: true })
+for (const p of [...bundledDocs, 'skills/tabnip']) cpSync(p, join(folder, p), { recursive: true })
 cpSync(join(out, 'extension'), join(folder, 'extension'), { recursive: true })
-copyFileSync(exe, join(folder, 'drivemytab'))
+await buildCard(join(folder, 'card'))
+copyFileSync(exe, join(folder, 'tabnip'))
 writeFileSync(join(folder, 'THIRD-PARTY-NOTICES.txt'), notices.join('\n\n'))
 const rustCopyright = join(
   run('rustc', ['--print', 'sysroot']).trim(),
   'share/doc/rust/COPYRIGHT-library.html',
 )
+if (release) assert.ok(existsSync(rustCopyright), 'Install rust-docs before signing a release')
 if (existsSync(rustCopyright)) copyFileSync(rustCopyright, join(folder, 'RUST-LIBRARY.html'))
 
 const epoch = new Date(Number(process.env.SOURCE_DATE_EPOCH || 946684800) * 1000)
@@ -112,19 +110,50 @@ function files(path) {
     return readdirSync(path)
       .sort()
       .flatMap((p) => files(join(path, p)))
-  assert.doesNotMatch(basename(path), /^\./)
+  assert.ok(meta.isFile())
+  assert.doesNotMatch(
+    basename(path),
+    /^\.|[\r\n]|^(AGENTS\.md|\.env)|\.(?:key|pem|crx|task|p12|pfx|mobileprovision)$/i,
+  )
   utimesSync(path, epoch, epoch)
   return [path]
 }
-const archive = join(out, name + '.zip')
-rmSync(archive, { force: true })
-const entries = files(folder).map((p) => p.slice(out.length + 1))
-run('zip', ['-Xq', archive, '-@'], {
-  cwd: out,
-  env: { ...env, TZ: 'UTC' },
-  input: entries.join('\n') + '\n',
-})
-run('unzip', ['-tq', archive])
-const digest = createHash('sha256').update(readFileSync(archive)).digest('hex')
-writeFileSync(join(out, 'SHA256SUMS'), digest + '  ' + basename(archive) + '\n')
-console.log('Packaged ' + basename(archive) + ' · ' + entries.length + ' files · ' + digest)
+function zip(path, cwd, archive) {
+  rmSync(archive, { force: true })
+  const entries = files(path).map((p) => p.slice(cwd.length + 1))
+  run('/usr/bin/zip', ['-Xq', archive, '-@'], {
+    cwd,
+    env: { ...env, TZ: 'UTC' },
+    input: entries.join('\n') + '\n',
+  })
+  run('/usr/bin/unzip', ['-tq', archive])
+}
+const ext = join(folder, 'extension')
+zip(ext, ext, chrome)
+const info = {
+  product: 'Tabnip',
+  version,
+  arch,
+  distribution: release ? 'release' : 'local',
+  macOS: release ? 'Developer ID Application + notarization' : 'Ad hoc, not notarized',
+  chrome: { format: 'ZIP', sha256: sha(chrome) },
+}
+writeFileSync(join(folder, 'BUILD.json'), JSON.stringify(info, null, 2) + '\n')
+const app = buildApp({ run, sign, folder, target, targets, version })
+if (release) {
+  notarize({ run, app, folder, env, target })
+  rmSync(archive, { force: true })
+  run('/usr/bin/ditto', ['-c', '-k', '--keepParent', folder, archive])
+  run('/usr/bin/unzip', ['-tq', archive])
+} else zip(folder, out, archive)
+writeFileSync(join(out, 'SHA256SUMS'), checksums(downloads))
+run(
+  process.execPath,
+  [
+    'scripts/verify-package.mjs',
+    ...(universal ? ['--universal'] : []),
+    ...(release ? ['--release'] : []),
+  ],
+  { stdio: 'inherit' },
+)
+console.log(info.distribution + ' · ' + info.macOS + ' · ' + basename(chrome))

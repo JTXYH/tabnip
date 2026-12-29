@@ -24,8 +24,8 @@ function measure(pid) {
 try {
   assert.equal((await e.cli(['install', extensionId])).ok, true)
   const host = await e.start()
-  await host.receive()
-  await e.cli(['pair'], host.code)
+  const hello = await host.receive()
+  host.confirm()
   assert.equal((await host.receive()).event, 'paired')
   const starting = e.cli(['start', 'https://example.test', 'Measure local response'])
   const req = await host.receive()
@@ -49,6 +49,29 @@ try {
   console.log(
     JSON.stringify({ samples, acknowledgementMs: { p50: ms[49], p95: ms[94], max: ms.at(-1) } }),
   )
+  // Same transport as an unsolicited return from the task bar, including
+  // the host's local grant lookup. This excludes extension/UI scheduling.
+  if (hello.returnReceipt) {
+    const receipts = []
+    for (let i = 0; i < samples; i++) {
+      const ticket = hex(16)
+      const start = performance.now()
+      host.send({ v: 1, op: 'return', task, grant: req.grant, ticket })
+      const ack = await host.receive()
+      receipts.push(performance.now() - start)
+      assert.equal(ack.op, 'ack')
+      assert.equal(ack.task, task)
+      assert.equal(ack.args.ticket, ticket)
+      host.reply(ack, { ok: true, state: 'running' })
+    }
+    receipts.sort((a, b) => a - b)
+    console.log(
+      JSON.stringify({
+        samples,
+        hostReceiptMs: { p50: receipts[49], p95: receipts[94], max: receipts.at(-1) },
+      }),
+    )
+  }
   const end = e.cli(['finish', task])
   host.reply(await host.receive(), { ok: true })
   await end

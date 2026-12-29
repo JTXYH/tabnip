@@ -3,40 +3,58 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>DriveMyTab</title>
+    <title>Tabnip</title>
+    <link rel="icon" href="icons/32.png" />
     <link rel="stylesheet" href="popup.css" />
     <link rel="modulepreload" href="protocol.js" />
     <link rel="modulepreload" href="words.js" />
-    <link rel="modulepreload" href="preview.js" />
+    <link rel="modulepreload" href="motion-label.js" />
+    <link rel="modulepreload" href="overview.js" />
     <link rel="modulepreload" href="settings-tab.js" />
     <script type="module" src="popup.js"></script>
   </head>
   <body class="md-typescale-body-medium">
     <header>
-      <img width="26" height="26" src="icons/32.png" alt="" />
-      <strong class="md-typescale-title-medium">DriveMyTab</strong>
+      <img width="26" height="26" src="icons/32.png" srcset="icons/128.png 2x" alt="" />
+      <strong class="md-typescale-title-medium">Tabnip</strong>
       <span id="connection" role="status" class="md-typescale-label-medium"></span>
+      <div id="counts" role="status" aria-atomic="true" hidden>
+        <h1 id="taskCount"></h1>
+        <span id="taskStatus"></span>
+      </div>
       <button id="prefs">
         <i class="icon" aria-hidden="true"></i>
         <span id="prefsLabel"></span>
       </button>
     </header>
+    <section id="overview" hidden></section>
+    <template id="taskTile">
+      <article class="tile">
+        <div class="status">
+          <span class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span class="activity" role="status"></span>
+          <span class="progress"></span>
+          <span class="waiting" hidden></span>
+        </div>
+        <h2 class="summary"></h2>
+        <div class="identity">
+          <span class="site" dir="ltr"><bdi></bdi></span>
+          <span class="agent" hidden><bdi></bdi></span>
+        </div>
+        <div class="notice"></div>
+        <div class="controls"></div>
+      </article>
+    </template>
     <main id="panel">
       <aside id="art" aria-hidden="true" hidden>
         <div class="orbit"></div>
         <div class="terminal"><i class="icon"></i></div>
         <div class="sheet"><b></b><b></b><b></b><b></b></div>
-        <div class="handover">
-          <b><i class="icon"></i></b><span></span><b><i class="icon"></i></b>
-        </div>
         <div class="pointer"></div>
       </aside>
-      <div id="site" hidden><i class="icon" aria-hidden="true"></i><bdi></bdi></div>
-      <h1 class="md-typescale-title-large" aria-live="polite" id="heading">DriveMyTab</h1>
+      <h1 class="md-typescale-title-large" aria-live="polite" id="heading">Tabnip</h1>
       <div id="body"></div>
-      <div id="preview" inert></div>
       <div id="hint"></div>
-      <div id="waiting"></div>
       <div id="actions"></div>
     </main>
     <p id="error" role="alert"></p>

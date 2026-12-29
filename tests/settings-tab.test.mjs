@@ -42,6 +42,15 @@ test('settings cannot be added to a task, minimized or incognito window', async 
   assert.deepEqual(calls, [])
 })
 
+test('settings skip both the ordinary workspace and the independent chat window', async (t) => {
+  const { calls, owner, other, reserved, url } = fixture(t)
+  reserved.state = 'normal'
+  await openSettings([owner.id, reserved.id])
+  assert.deepEqual(calls, [['create', { windowId: other.id, url, active: true }]])
+  await assert.rejects(openSettings([owner.id, reserved.id, other.id]), /settings/)
+  assert.equal(calls.length, 1)
+})
+
 test('a popup without a regular owner uses the last eligible window', async (t) => {
   const { calls, reserved, other, url } = fixture(t)
   chrome.windows.getCurrent = async () => reserved

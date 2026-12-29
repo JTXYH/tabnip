@@ -1,53 +1,45 @@
-import { lang, pattern, type Box, type PopupState, type Preview } from './protocol.js'
-import { strings, type Words } from './words.js'
-import { PreviewPlayer } from './preview.js'
+import { lang, pattern, type PopupState, type PopupTask } from './protocol.js'
+import { createOverview } from './overview.js'
+import { strings } from './words.js'
 import { openSettings } from './settings-tab.js'
 
 const port = chrome.runtime.connect({ name: 'task-card' })
 let words = strings(lang(chrome.i18n.getUILanguage()))
 let current: PopupState | undefined
+let viewing: { id: string; round: number } | undefined
+const stopping = new Map<string, HTMLButtonElement>()
+const finished = new Map<
+  string,
+  { task: PopupTask; index: number; timer: ReturnType<typeof setTimeout> }
+>()
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
-const main = byId('body'),
-  actions = byId('actions'),
-  preview = byId('preview'),
-  hint = byId('hint')
+const main = byId('body')
+const actions = byId('actions')
+const hint = byId('hint')
 const error = byId('error')
-const waiting = byId('waiting')
-function prepare(s: PopupState) {
-  hint.textContent = s.windowVisible ? words.minimizeHint : words.standbyHint
-  if (!s.windowVisible && !s.preparing) {
-    const help = element('details')
-    help.append(
-      element('summary', words.recover),
-      element('p', words.reuse),
-      element('code', chrome.runtime.getURL('idle.html')),
-    )
-    hint.append(help)
+const overview = createOverview(async (task, op, b) => {
+  if (!current?.tasks.includes(task) || finished.has(task.id)) return
+  error.textContent = ''
+  b.disabled = true
+  try {
+    if (op === 'approve') {
+      const granted = await chrome.permissions.contains({ origins: [pattern(task.origin)] })
+      // A change of task, round, permission scope or controls detaches the button.
+      if (!b.isConnected) return
+      if (!granted) {
+        error.textContent = words.permission
+        return
+      }
+    }
+    viewing = op === 'watch' ? { id: task.id, round: task.round } : undefined
+    port.postMessage({ op, task: task.id, round: task.round })
+    if (op === 'stop') stopping.set(task.id, b)
+  } catch {
+    if (b.isConnected) error.textContent = words.error
+  } finally {
+    b.disabled = stopping.get(task.id) === b
   }
-  button('prepare', s.preparing ? words.preparing : s.windowVisible ? words.minimize : words.prepare)
-  byId<HTMLButtonElement>('prepare').disabled = s.preparing
-}
-let lastSeq = -1,
-  lastTask = '',
-  stale: ReturnType<typeof setTimeout> | undefined
-const player = new PreviewPlayer((frame) => draw(frame, words))
-const motion = matchMedia('(prefers-reduced-motion: no-preference)')
-function resetPreview() {
-  player.reset()
-  lastSeq = -1
-  clearTimeout(stale)
-  preview.replaceChildren()
-}
-function updatePreview(s: PopupState) {
-  if (
-    document.hidden ||
-    s.connection !== 'connected' ||
-    !s.task ||
-    !['running', 'verify'].includes(s.task.phase)
-  )
-    return resetPreview()
-  player.push(s.preview, motion.matches)
-}
+})
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', style = '') {
   const el = document.createElement(tag)
@@ -56,242 +48,158 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', style
   return el
 }
 
-function pct(n: number) {
-  return (Math.max(0, Math.min(1, n)) * 100).toFixed(2) + '%'
-}
-function rect(b: Box, target = false) {
-  const el = element('div', '', target ? 'box target' : 'box')
-  Object.assign(el.style, { left: pct(b.x), top: pct(b.y), width: pct(b.w), height: pct(b.h) })
-  return el
-}
-
-function draw(p: Preview | undefined, t: Words) {
-  if (p && Date.now() - p.time >= 15000) p = undefined
-  if (p && p.sequence === lastSeq && preview.childElementCount) return
-  const prior = preview.querySelector<HTMLElement>('.pointer')
-  const animate = lastSeq !== -1
-  clearTimeout(stale)
-  preview.replaceChildren()
-  const label = element('div', '', 'caption')
-  const lock = element('span', t.locked)
-  lock.prepend(element('i', '', 'icon'))
-  label.append(element('b', p ? t[p.action] : t.waiting), lock)
-  const stage = element('div', '', 'stage')
-  preview.append(label, stage)
-  if (!p || !Number.isFinite(p.aspect) || p.aspect <= 0) {
-    stage.textContent = t.first
-    lastSeq = -1
-    return
-  }
-  stale = setTimeout(() => draw(undefined, words), 15000 - (Date.now() - p.time))
-  lastSeq = p.sequence
-  const view = element('div', '', 'viewport ' + p.action)
-  const width = Math.min(292, 132 * p.aspect)
-  view.style.width = width + 'px'
-  view.style.height = width / p.aspect + 'px'
-  for (const box of p.lines ?? []) {
-    const line = rect(box)
-    line.className = 'line'
-    view.append(line)
-  }
-  for (const box of p.boxes) view.append(rect(box))
-  if (!p.boxes.length && !p.target && !p.lines?.length) {
-    stage.textContent = t.only
-    return
-  }
-  const frame = element('div', '', 'frame')
-  frame.append(view)
-  stage.append(frame)
-  if (p.target) {
-    const target = p.target
-    view.append(rect(target, true))
-    const pointer = element('div', '', 'pointer')
-    const left = pct(target.x + target.w / 2),
-      top = pct(target.y + target.h / 2)
-    pointer.style.left = animate ? prior?.style.left || '48%' : left
-    pointer.style.top = animate ? prior?.style.top || '68%' : top
-    view.append(pointer)
-    if (p.action === 'click' && animate) {
-      const pulse = element('div', '', 'pulse')
-      Object.assign(pulse.style, { left, top })
-      view.append(pulse)
-    }
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        if (pointer.isConnected) Object.assign(pointer.style, { left, top })
-      }),
-    )
-  }
-}
-
-function button(id: string, title: string, secondary = false) {
-  const b = element('button', title, secondary ? 'secondary' : '')
-  b.id = id
+function connectButton(title: string) {
+  const b = element('button', title)
+  b.id = 'connect'
   const glyph = element('i', '', 'icon')
   glyph.setAttribute('aria-hidden', 'true')
   b.prepend(glyph)
-  const task = current?.task
-  b.addEventListener('click', async (e) => {
-    if (!e.isTrusted || b.disabled) return
+  b.addEventListener('click', (e) => {
+    if (!e.isTrusted || b.disabled || !b.isConnected || !current) return
     error.textContent = ''
-    b.disabled = true
-    try {
-      if (id === 'approve' && task) {
-        const granted = await chrome.permissions.request({ origins: [pattern(task.origin)] })
-        if (!granted) {
-          error.textContent = words.permission
-          return
-        }
-      }
-      port.postMessage({ op: id, task: task?.id, round: task?.round })
-    } catch {
-      error.textContent = words.error
-    } finally {
-      b.disabled = false
-    }
+    port.postMessage({ op: 'connect' })
   })
   actions.append(b)
 }
 
-function command(label: string, cmd: string) {
-  const title = element('p', label, 'note')
-  title.prepend(element('i', '', 'icon'))
-  main.append(title, element('code', cmd))
+function copyButton(value: string) {
+  const id = 'copyId'
+  const copy = element('button')
+  copy.id = id
+  const label = element('span', words[id])
+  label.setAttribute('aria-live', 'polite')
+  copy.append(label)
+  let writing = false
+  copy.addEventListener('click', async (event) => {
+    if (!event.isTrusted || !copy.isConnected || !current || writing) return
+    writing = true
+    error.textContent = ''
+    label.textContent = words[id]
+    try {
+      await window.navigator.clipboard.writeText(value)
+      if (copy.isConnected) label.textContent = words.copied
+    } catch {
+      if (copy.isConnected) error.textContent = words.manualCopy
+    } finally {
+      writing = false
+    }
+  })
+  return copy
 }
 
+function identifier(label: string, value: string) {
+  const title = element('p', label, 'note')
+  title.append(copyButton(value))
+  main.append(title, element('code', value))
+}
+
+let lastPanel = ''
 function render(s: PopupState) {
-  const focus = document.activeElement?.id
   const previous = current
   current = s
-  document.documentElement.lang = s.language
-  words = strings(s.language)
-  const w = words,
-    c = s.connection,
-    task = s.task
-  const online = c === 'connected'
-  const heading = byId('heading')
-  if (
-    previous?.connection !== c ||
-    previous.language !== s.language ||
-    previous.task?.phase !== task?.phase
-  ) {
-    byId('connection').textContent = w[c]
+  const { tasks, focusTask, ...panel } = s
+  const online = s.connection === 'connected'
+  if (!previous || previous.language !== s.language || previous.connection !== s.connection) {
+    document.documentElement.lang = s.language
+    words = strings(s.language)
+    byId('connection').textContent = words[s.connection]
     byId('connection').dataset.live = String(online)
-    byId('prefs').title = w.preferences
-    byId('prefs').setAttribute('aria-label', w.preferences)
-    byId('prefsLabel').textContent = w.preferences
+    byId('prefs').title = words.preferences
+    byId('prefs').setAttribute('aria-label', words.preferences)
+    byId('prefsLabel').textContent = words.preferences
+    error.textContent = ''
   }
-  const phase = online ? (task?.phase ?? 'idle') : c
-  document.body.dataset.phase = phase
-  // A read or action arriving during pointer-down must not replace the
-  // Stop or Take over button under the user's pointer.
-  if (
-    online &&
-    previous?.connection === c &&
-    task &&
-    previous.task?.id === task.id &&
-    previous.task.round === task.round &&
-    previous.automatic === s.automatic &&
-    ['running', 'verify'].includes(phase) &&
-    ['running', 'verify'].includes(previous.task.phase) &&
-    previous.language === s.language
-  ) {
-    if (previous.task.phase !== phase) {
-      heading.textContent = w[task.phase]
-      hint.textContent = phase === 'verify' ? w.verifying : w.stopped
+  // A completed task is no longer actionable. Keep its final frame in place
+  // briefly, without retaining a full task in the worker or blocking siblings.
+  const rows: (PopupTask & { finished?: true })[] = [...tasks]
+  for (const { task, index, timer } of finished.values()) {
+    const live = rows.findIndex((t) => t.id === task.id)
+    if (live !== -1 && rows[live]?.round !== task.round) {
+      clearTimeout(timer)
+      finished.delete(task.id)
+      continue
     }
-    updatePreview(s)
+    rows.splice(live !== -1 ? live : index, live !== -1 ? 1 : 0, {
+      ...task,
+      motion: 'done',
+      finished: true,
+    })
+  }
+  overview({ ...panel, tasks: rows, focusTask: previous ? undefined : focusTask }, words)
+  for (const [id, b] of stopping) if (!b.isConnected) stopping.delete(id)
+  byId('connection').hidden = online && rows.length > 0
+  byId('panel').hidden = online && rows.length > 0
+  if (byId('panel').hidden) {
+    document.body.dataset.phase = 'tasks'
+    if (!lastPanel) return
+    lastPanel = ''
+    main.replaceChildren()
+    actions.replaceChildren()
+    hint.textContent = ''
     return
   }
-  byId('art').hidden = !['offline', 'idle', 'human', 'manual', 'paused', 'returned'].includes(phase)
-  const site = byId('site')
-  site.hidden = !task || !online
-  site.querySelector('bdi')!.textContent =
-    (task?.origin.replace(/^https:\/\//, '') ?? '') + (s.path && s.path !== '/' ? s.path : '')
+  // Unrelated window state changes must not interrupt copy feedback or keyboard focus.
+  const key = JSON.stringify([
+    s.connection,
+    s.language,
+    online ? s.automatic : s.profile,
+    s.connection === 'pair' && s.pairRequest,
+  ])
+  if (key === lastPanel) return
+  lastPanel = key
+  const w = words
+  const c = s.connection
+  const heading = byId('heading')
+  document.body.dataset.phase = online ? 'idle' : c
+  byId('art').hidden = c !== 'offline'
   main.replaceChildren()
   actions.replaceChildren()
   hint.textContent = ''
   error.textContent = ''
-  waiting.replaceChildren()
-  if (!online || !task || !['running', 'verify'].includes(task.phase) || lastTask !== task.id)
-    resetPreview()
-  lastTask = task?.id ?? ''
   if (!online) {
     heading.textContent = c === 'offline' ? w.welcome : w[c]
-    if (c === 'pair' && s.code) {
-      main.append(
-        element('p', w.pairHint),
-        element('code', 'drivemytab --profile ' + s.profile + ' pair'),
-      )
-      const pin = element('p', s.code, 'pin')
-      pin.setAttribute('aria-label', w.pairCode + ' ' + s.code)
-      main.append(pin)
-      hint.textContent = w.code
+    if (c === 'pair' && s.pairRequest) {
+      main.append(element('p', w.pairHint))
+      if (s.profile) main.append(element('p', w.profile + ' · ' + s.profile, 'note'))
+      hint.textContent = w.pairExpiry
+      for (const op of ['cancelPair', 'confirmPair'] as const) {
+        const b = element('button', op === 'confirmPair' ? w.confirmPair : w.cancelStop)
+        b.id = op
+        b.addEventListener('click', (event) => {
+          if (
+            !event.isTrusted ||
+            !b.isConnected ||
+            b.disabled ||
+            current?.connection !== 'pair' ||
+            !s.pairRequest ||
+            current.pairRequest !== s.pairRequest
+          )
+            return
+          for (const button of actions.querySelectorAll('button')) button.disabled = true
+          port.postMessage({ op, request: s.pairRequest })
+        })
+        actions.append(b)
+      }
     } else if (c === 'mismatch' || c === 'version') {
       main.append(element('p', c === 'mismatch' ? w.reset : w.update))
-      if (c === 'mismatch') command(w.install, 'drivemytab forget ' + s.profile)
-      button('connect', w.refresh)
+      if (c === 'mismatch' && s.profile) identifier(w.profile + ' ID', s.profile)
+      connectButton(w.refresh)
     } else if (c === 'offline') {
       main.append(element('p', w.setup))
-      command(w.install, 'drivemytab install ' + chrome.runtime.id)
-      button('connect', w.connect)
+      identifier(w.extensionId, chrome.runtime.id)
+      connectButton(w.connect)
     }
-    if (task) button('stop', w.stop, true)
-  } else if (!task && !s.prepared) {
-    heading.textContent = s.windowVisible ? w.restored : w.standby
-    prepare(s)
-  } else if (!task) {
-    heading.textContent = w.prepared
-    main.append(element('p', s.automatic ? w.autoReady : w.readyHint))
-    if (!s.automatic) {
-      const setup = element('button', w.setupAutomatic)
-      setup.id = 'setupAutomatic'
-      setup.addEventListener('click', showSettings)
-      actions.append(setup)
-    }
-    command(
-      w.example,
-      s.language === 'zh'
-        ? 'drivemytab start https://example.org 示例'
-        : 'drivemytab start https://example.org Demo',
-    )
   } else {
-    const phase = task.phase
-    heading.textContent = w[phase]
-    main.append(element('p', task.summary, 'summary'))
-    if (phase === 'approval') {
-      if (s.prepared) {
-        const scope = element('p', task.interact ? w.noticeWrite : w.noticeRead, 'scope')
-        scope.prepend(element('i', '', 'icon'))
-        main.append(scope)
-        hint.textContent = w.about
-        button('approve', w.approve)
-      } else prepare(s)
-      button('stop', w.cancel, true)
-    } else {
-      if (phase === 'human') {
-        main.append(element('p', w.humanHint))
-        if (task.reason === 'scope' || task.reason === 'permission') hint.textContent = w[task.reason]
-        button('give', w.give)
-      } else {
-        if (phase === 'returned') main.append(element('p', w.returnedHint))
-        else if (phase === 'running' || phase === 'verify') {
-          updatePreview(s)
-          hint.textContent = phase === 'verify' ? w.verifying : w.stopped
-        } else if (task.reason) main.append(element('p', w[task.reason]))
-        if (task.hasPage && task.reason !== 'moved' && task.reason !== 'permission')
-          button('take', w.take)
-      }
-      if (task.hasPage && ['manual', 'paused', 'human', 'returned'].includes(phase)) {
-        waiting.textContent = s.waiting ? w.listening : w.missed
-        if (s.waiting) waiting.prepend(element('i', '', 'icon'))
-        if (!s.waiting) waiting.append(element('code', 'drivemytab wait ' + task.id))
-      }
-      button('stop', w.stop, true)
-    }
+    heading.textContent = w.prepared
+    main.append(element('p', w.connected))
+    const setup = element('button', s.automatic ? w.manageAutomatic : w.setupAutomatic)
+    setup.id = 'setupAutomatic'
+    const arrow = element('i', '', 'icon')
+    arrow.setAttribute('aria-hidden', 'true')
+    setup.append(arrow)
+    setup.addEventListener('click', showSettings)
+    actions.append(setup)
   }
-  if (focus && actions.querySelector('button') && document.activeElement === document.body)
-    document.getElementById(focus)?.focus({ preventScroll: true })
 }
 
 let openingSettings = false
@@ -309,21 +217,66 @@ async function showSettings(e: MouseEvent) {
   }
 }
 byId('prefs').addEventListener('click', showSettings)
-document.addEventListener('visibilitychange', () => {
-  if (current) updatePreview(current)
-})
-motion.addEventListener('change', () => {
-  if (current) updatePreview(current)
-})
+
 port.onMessage.addListener((msg) => {
-  if (msg.type === 'state') render(msg.value)
-  if (msg.type === 'error')
+  if (msg.type === 'state' || msg.type === 'update') {
+    const { tasks: incoming, ...rest } = msg.value as PopupState
+    if (msg.type === 'update' && current) {
+      const changed = new Map(incoming.map((task) => [task.id, task]))
+      render({ ...rest, tasks: current.tasks.map((task) => changed.get(task.id) ?? task) })
+    } else render({ ...rest, tasks: incoming })
+  }
+  if (msg.type === 'finished' && current && !finished.has(msg.task)) {
+    const index = current.tasks.findIndex((t) => t.id === msg.task && t.round === msg.round)
+    const task = current.tasks[index]
+    if (!task) return
+    const timer = setTimeout(() => {
+      finished.delete(task.id)
+      if (current) render(current)
+    }, 1600)
+    finished.set(task.id, { task, index, timer })
+    render(current)
+  }
+  if (
+    msg.type === 'shown' &&
+    viewing &&
+    viewing.id === msg.task &&
+    viewing.round === msg.round &&
+    current?.tasks.some((t) => t.id === msg.task && t.round === msg.round) &&
+    !finished.has(msg.task)
+  )
+    window.close()
+  if (
+    msg.type === 'error' &&
+    (!msg.task ||
+      current?.tasks.some(
+        (t) => t.id === msg.task && (msg.round === undefined || t.round === msg.round),
+      ))
+  ) {
+    if (viewing?.id === msg.task) viewing = undefined
+    const stop = stopping.get(msg.task)
+    if (stop) {
+      stop.disabled = false
+      stopping.delete(msg.task)
+    }
     error.textContent =
       msg.code === 'scope' ? words.scope : msg.code === 'window' ? words.window : words.error
+  }
 })
 port.onDisconnect.addListener(() => {
   current = undefined
-  resetPreview()
+  document.body.dataset.phase = 'offline'
+  stopping.clear()
+  for (const item of finished.values()) clearTimeout(item.timer)
+  finished.clear()
+  overview(undefined, words)
+  byId('panel').hidden = true
+  byId('connection').hidden = false
+  byId('connection').textContent = words.offline
+  byId('connection').dataset.live = 'false'
   error.textContent = words.offline
+  main.replaceChildren()
+  hint.textContent = ''
+  lastPanel = ''
   actions.replaceChildren()
 })

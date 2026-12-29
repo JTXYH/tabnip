@@ -1,6 +1,7 @@
 use crate::{PROTOCOL, Result, VERSION, error, files, host, language, wire};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs,
     io::{self, BufRead, IsTerminal, Read},
     os::unix::net::UnixStream,
@@ -11,37 +12,46 @@ use std::{
 
 fn help() {
     let zh = language() == "zh";
-    println!("DriveMyTab {VERSION}   •   macOS / Chrome");
+    println!("Tabnip {VERSION}   •   macOS / Chrome");
     println!(
         "{}",
         if zh {
-            "用法   drivemytab [--profile ID] 命令"
+            "用法   tabnip [--profile ID] 命令"
         } else {
-            "Usage   drivemytab [--profile ID] COMMAND"
+            "Usage   tabnip [--profile ID] COMMAND"
         }
     );
     for (usage, en, cn) in [
         (
-            "install EXTENSION_ID",
+            "install EXTENSION_ID [--link]",
             "Register the local host",
             "登记本机通信程序",
         ),
         (
-            "profiles | doctor",
-            "List online profiles or test the bridge",
-            "列出在线配置或检查连接",
+            "switch-extension OLD_ID NEW_ID",
+            "Switch the registered extension after disconnecting all profiles",
+            "断开全部配置后，将已登记的扩展 ID 换成新 ID",
         ),
         (
-            "pair",
-            "Read the one-time code from stdin",
-            "从标准输入读取一次性配对码",
+            "installation | profiles | doctor",
+            "Inspect the install, list profiles or test the bridge",
+            "查看安装状态、在线配置或检查连接",
         ),
         (
-            "start URL SUMMARY [--interact]",
-            "Start a task within granted access, read-only by default",
-            "在已授权范围内启动任务，默认只读",
+            "start URL SUMMARY [--interact] [--agent NAME] [--name NAME]",
+            "Start read-only by default. Use --name for the tab group. Agents show progressCard once per task.",
+            "默认只读。用 --name 指定标签组名。支持卡片的助手按 progressCard 为每个任务展示一次进度。",
         ),
-        ("status [TASK]", "Check task state", "查看任务状态"),
+        (
+            "status [TASK]",
+            "List tasks or check one task",
+            "列出全部任务或查看指定任务状态",
+        ),
+        (
+            "activity TASK find|think|idle",
+            "Show what the agent is doing between page actions",
+            "在网页操作之间显示查找、分析或待命动画",
+        ),
         (
             "snapshot TASK [MODE] [FILTER]",
             "Compact text, controls or both",
@@ -49,13 +59,23 @@ fn help() {
         ),
         (
             "batch TASK ID",
-            "Read 1–16 JSON steps from stdin",
-            "从标准输入一次接收 1–16 条 JSON 步骤",
+            "Read JSON steps from stdin. Use expect after click/open for new text or a control.",
+            "从标准输入接收 JSON 步骤。可在 click 或 open 后用 expect 等待新文字或控件。",
         ),
         (
             "wait TASK [SECONDS]",
-            "Wait for approval or return (1–600 s)",
-            "等待授权或交还（1–600 秒）",
+            "Wait for approval or return (profile default)",
+            "等待授权或交还（默认时间见设置）",
+        ),
+        (
+            "find TASK FILTER",
+            "Search document text, including offscreen matches",
+            "在整篇文档里查找文字，含屏幕外的内容",
+        ),
+        (
+            "refs TASK [FILTER] [--offset N]",
+            "Get fresh controls by label or role, without page text",
+            "按名称或角色查控件编号，省略正文",
         ),
         (
             "read TASK [OFFSET]",
@@ -63,24 +83,40 @@ fn help() {
             "读取脱敏内容和新的控件编号",
         ),
         (
+            "links TASK | media TASK",
+            "Read public post links or media playback details on the task page",
+            "读取任务页的公开作品链接或媒体播放信息",
+        ),
+        (
+            "field TASK REF",
+            "Read one fresh field, switch, tag list or file count",
+            "用新引用回读单个字段、开关、标签列表或已选文件数",
+        ),
+        (
+            "pin TASK [--timing]",
+            "Inspect a Pin without saving. Add --timing for page and extension timings",
+            "只读核对 Pin。加 --timing 查看页面加载和扩展耗时",
+        ),
+        (
             "open TASK VIEW ID URL",
             "Navigate within the approved origin",
             "访问已授权的同源地址",
         ),
+        ("click TASK REF ID", "Click a control", "点击控件"),
         (
-            "click TASK REF ID",
-            "Dispatch one click, then use expect",
-            "点击一次，再用 expect 核对",
+            "fill TASK REF ID [enter|comma]",
+            "Fill from stdin. Use enter or comma to commit and verify tags.",
+            "从标准输入填写文字。用 enter 或 comma 逐个提交并核对标签。",
         ),
         (
-            "fill TASK REF ID",
-            "Read non-sensitive text from stdin",
-            "从标准输入填写非敏感文字",
+            "upload TASK REF ID [--expect TEXT] FILE [FILE ...]",
+            "Verify file selection and optionally wait for a new upload status",
+            "核对已选文件，可加 --expect 等待新的上传完成提示",
         ),
         (
             "select TASK REF ID",
-            "Read an option label from stdin",
-            "从标准输入读取选项名称",
+            "Read an option label, checked or unchecked from stdin",
+            "从标准输入读取选项名称或 checked、unchecked",
         ),
         (
             "scroll TASK VIEW ID up|down",
@@ -88,9 +124,19 @@ fn help() {
             "滚动一屏",
         ),
         (
+            "expect TASK --resume [SECONDS]",
+            "Resume only the previous structured verification",
+            "只继续上次的结构化核对，不重复操作",
+        ),
+        (
             "expect TASK TEXT [SECONDS]",
-            "Verify new text (1–30 s)",
-            "核对新出现的文字（1–30 秒）",
+            "Verify new text (profile default)",
+            "核对新出现的文字（默认时间见设置）",
+        ),
+        (
+            "cancel TASK",
+            "Cancel a pending expectation and keep the task open",
+            "取消正在等待的核对，保留任务和页面",
         ),
         (
             "handoff TASK REASON [SECONDS]",
@@ -115,17 +161,59 @@ fn help() {
 fn message(code: &str, locale: &str) -> &'static str {
     let (en, cn) = match code {
         "usage" => ("Check the command with --help.", "请用 --help 核对命令。"),
-        "batch" => (
-            "Check the JSON steps. Click and open need an immediate expect.",
-            "请检查 JSON 步骤，click 和 open 后必须紧接 expect。",
+        "batch" => ("Check the JSON steps.", "请检查 JSON 步骤。"),
+        "upload_failed" => (
+            "The site rejected the file. Check the picker and upload status.",
+            "网站拒绝了文件，请核对文件框和上传状态。",
+        ),
+        "file" => ("Could not read the selected file.", "无法读取指定的文件。"),
+        "blocked" => (
+            "Check the target control and read again.",
+            "请检查目标控件并重新读取。",
         ),
         "ambiguous" => (
-            "More than one matching control. Inspect the page.",
-            "匹配到多个控件，请先查看页面。",
+            "Multiple matches. Check refs TASK FILTER and verify the target.",
+            "匹配到多个控件。用 refs TASK 筛选词 查看候选项，核对目标。",
         ),
         "not_found" => (
-            "No matching control in the current view.",
-            "当前视图没有匹配的控件。",
+            "No control in this view. Try refs TASK FILTER to search the document.",
+            "视口内没有匹配的控件。用 refs TASK 筛选词 搜索已渲染的文档。",
+        ),
+        "no_public_link" => (
+            "No supported public post link was found on the task page.",
+            "任务页上没有找到可安全读取的公开作品链接。",
+        ),
+        "not_pin" => (
+            "Open a supported Pinterest Pin page in this task.",
+            "当前任务页不是受支持的 Pinterest Pin 页面。",
+        ),
+        "pin_unavailable" => (
+            "No readable Pin details. Check that the page loaded and the extension supports pin. Do not publish again.",
+            "暂时读不到 Pin 详情。请检查页面是否加载完成、扩展是否支持 pin。请勿重复发布。",
+        ),
+        "pin_ambiguous" => (
+            "Multiple Pin sections are visible. Open the intended Pin and read again.",
+            "页面中有多个 Pin 区域。请打开目标 Pin 后重新读取。",
+        ),
+        "pin_changed" => (
+            "The page or Pin changed during the check. Verify the current Pin and read again.",
+            "核对期间页面或作品发生变化。请确认当前 Pin 后重新读取。",
+        ),
+        "no_media" => (
+            "No visible media player was found on the task page.",
+            "任务页上没有找到可见的媒体播放器。",
+        ),
+        "media_unavailable" => (
+            "Playback details are unavailable. Check the player and read again.",
+            "暂时读不到完整的播放信息。请检查播放器后重新读取。",
+        ),
+        "unconfirmed" => (
+            "Could not verify the edit, switch or tags. Check the form before publishing or retrying.",
+            "无法确认填写结果、开关状态或标签。发布或重试前请先核对表单。",
+        ),
+        "page_unavailable" => (
+            "Chrome could not read the document. Check that the page loaded and is accessible.",
+            "Chrome 无法读取当前文档，请检查网页是否加载成功、是否允许访问。",
         ),
         "duplicate" => (
             "Action ID already used. Verify the result before continuing.",
@@ -135,6 +223,14 @@ fn message(code: &str, locale: &str) -> &'static str {
             "Page still loading. Retry a read only.",
             "网页加载中，请稍后只重试读取。",
         ),
+        "hidden_page" => (
+            "The tab is hidden and has no readable content yet. Preview this task and read again.",
+            "标签页处于隐藏状态，暂时没有可读内容。可预览此任务后重新读取。",
+        ),
+        "empty_page" => (
+            "The document is ready but the current view has no readable text or controls.",
+            "页面已就绪，当前视图暂时没有可读文字或控件。",
+        ),
         "offline" => (
             "Open Chrome and connect the extension.",
             "请打开 Chrome 并连接扩展。",
@@ -143,13 +239,10 @@ fn message(code: &str, locale: &str) -> &'static str {
             "Choose one profile with --profile.",
             "请用 --profile 指定配置。",
         ),
-        "unpaired" => ("Pair from the extension first.", "请先在扩展中配对。"),
-        "pair_code" => ("Check the eight digits.", "请核对八位配对码。"),
-        "pair_expired" => (
-            "Request a new code in the extension.",
-            "请在扩展中重新获取配对码。",
+        "unpaired" => (
+            "Open Tabnip in Chrome and click Confirm pairing.",
+            "请打开 Chrome 中的 Tabnip，点击「确认配对」。",
         ),
-        "paired" => ("Paired. You can request a task.", "已配对，可以申请任务。"),
         "installed" => (
             "Host registered. Click Connect in the extension.",
             "已登记，请在扩展中点击连接。",
@@ -160,9 +253,33 @@ fn message(code: &str, locale: &str) -> &'static str {
         ),
         "forgotten" => ("Local pairing removed.", "本地配对已清除。"),
         "connected" => ("Connected.", "连接正常。"),
+        "client_limit" => (
+            "All working connections are in use. Check status or stop a task.",
+            "普通命令行连接已满，仍可查询状态或停止任务。",
+        ),
+        "maintenance_busy" => (
+            "Check active tasks and disconnect the extension before maintenance.",
+            "请检查当前任务，维护前请在扩展中断开连接。",
+        ),
         "busy" => (
-            "Check active tasks or disconnect before maintenance.",
-            "请检查当前任务，安装或卸载前请在扩展中断开连接。",
+            "Task busy. Check status. During verification, use read, cancel or finish. Do not repeat clicks.",
+            "任务忙，请先查看状态。核对期间可用 read 读取、cancel 取消核对或 finish 关闭任务页。请勿重复点击。",
+        ),
+        "start_busy" => (
+            "Cannot start another task. Check status and the task limit.",
+            "暂时不能新建任务。请检查当前任务和并发上限。",
+        ),
+        "cancelled" => (
+            "Verification cancelled. Check completed steps and do not submit again.",
+            "核对已取消，请检查已执行的步骤，勿重复提交。",
+        ),
+        "not_verifying" => (
+            "No verification is pending for this task. Check status.",
+            "此任务当前没有正在等待的核对，请查看状态。",
+        ),
+        "expect_timeout" => (
+            "Expected target not found in time. Check the page and completed steps. Do not submit again.",
+            "未在规定时间内等到目标。请核对页面和已完成的步骤，勿重复提交。",
         ),
         "timeout" => (
             "Timed out. Check status before continuing.",
@@ -181,30 +298,40 @@ fn message(code: &str, locale: &str) -> &'static str {
             "请复制插件显示的扩展 ID。",
         ),
         "registration" => (
-            "Host registration missing or conflicting. No replacement made.",
-            "登记缺失或冲突，未覆盖已有登记。",
+            "Registration missing or conflicting. Nothing was overwritten. If the ID changed, choose Change Extension in the Tabnip Mac app.",
+            "登记缺失或冲突，未覆盖已有登记。若扩展 ID 已变，请在 Mac 版 Tabnip 中选择「更换扩展」。",
         ),
         "task" => ("Check the task and profile.", "请核对任务和用户配置。"),
         "approval" => (
             "Approve this task in the extension.",
             "请在扩展中批准本次任务。",
         ),
+        "scope_paused" => (
+            "Out of scope. Use finish TASK to close only the verified task tab, or stop TASK to keep it.",
+            "页面已超出授权范围。用 finish TASK 只关闭核实归属的任务页，或用 stop TASK 保留页面。",
+        ),
         "manual" => (
-            "Use the extension to take over, then click Return to Agent.",
-            "请在扩展中接管，操作后点「交还给 Agent」。",
+            "Take over in Tabnip, then click Return when done.",
+            "请在 Tabnip 中接管，操作后点「交还」。",
         ),
-        "verify" | "dispatched" => (
-            "Not confirmed. Verify a new result with expect.",
-            "尚未确认，请用 expect 核对新结果。",
+        "verify" => ("Checking the result.", "正在核对结果。"),
+        "dispatched" => (
+            "Action dispatched. The page may still show the previous view.",
+            "操作已发出，页面可能仍显示原来的内容。",
         ),
+        "ready" => ("Expected target appeared.", "指定目标已出现。"),
         "stale" => (
             "Read the page again to refresh controls.",
             "请重新读取页面以更新控件。",
         ),
         "scope" => ("Outside the approved scope.", "超出已授权的操作范围。"),
+        "scroll_unchanged" => (
+            "The page did not move. Check the current view before continuing.",
+            "滚动位置未变，请先核对当前页面再继续。",
+        ),
         "site_blocked" => (
-            "This site is blocked in DriveMyTab settings.",
-            "此网站已在 DriveMyTab 设置中禁止访问。",
+            "This site is blocked in Tabnip settings.",
+            "此网站已在 Tabnip 设置中禁止访问。",
         ),
         "stopped" => ("Task stopped. Page kept.", "任务已停止，页面已保留。"),
         "version" => (
@@ -212,8 +339,8 @@ fn message(code: &str, locale: &str) -> &'static str {
             "请同时更新 CLI 和扩展。",
         ),
         "url" => (
-            "Use an HTTPS URL without credentials, query or fragment.",
-            "请使用不含凭据、查询串或片段的 HTTPS 地址。",
+            "Use a full HTTP or HTTPS URL without credentials. Check the port, query and fragment.",
+            "请使用不含凭据的完整 HTTP 或 HTTPS 地址，检查端口、查询参数和片段。",
         ),
         "path_long" => ("The local socket path is too long.", "本机通信路径过长。"),
         "wait_busy" => ("A wait is already in progress.", "已有等待命令在运行。"),
@@ -261,6 +388,21 @@ fn number(n: Option<&&str>, min: u64, default: u64, max: u64) -> Result<u64> {
     }
 }
 
+// The MCP app can only accept a pending request. Bind its click to this
+// wait and round. These values never go on the command line.
+fn card_take(text: &str) -> Result<Value> {
+    let value: Value = serde_json::from_str(text).map_err(|_| "request")?;
+    if value.as_object().map(|obj| obj.len()) != Some(2)
+        || !value["round"]
+            .as_u64()
+            .is_some_and(|r| (1..(1 << 53)).contains(&r))
+        || !wire::is_hex(value["handoff"].as_str().unwrap_or(""), 32)
+    {
+        return Err("request");
+    }
+    Ok(value)
+}
+
 fn arguments(parts: &[&str]) -> Result<Value> {
     match parts {
         ["batch", _, id] => {
@@ -272,13 +414,10 @@ fn arguments(parts: &[&str]) -> Result<Value> {
             {
                 return Err("usage");
             }
-            let body = bounded_input(io::stdin().lock(), io::stdin().is_terminal(), 8192)
+            let body = bounded_input(io::stdin().lock(), io::stdin().is_terminal(), wire::LIMIT)
                 .map_err(|_| "batch")?;
             let steps: Value = serde_json::from_slice(&body).map_err(|_| "batch")?;
-            if !steps
-                .as_array()
-                .is_some_and(|values| (1..=16).contains(&values.len()))
-            {
+            if !steps.as_array().is_some_and(|values| !values.is_empty()) {
                 return Err("batch");
             }
             Ok(json!({"batch":id,"steps":steps}))
@@ -288,10 +427,34 @@ fn arguments(parts: &[&str]) -> Result<Value> {
             step.extend_from_slice(rest);
             Ok(json!({"batch":"snapshot","steps":[step]}))
         }
-        ["status"] | ["status" | "stop" | "finish", _] => Ok(json!({})),
-        ["start", url, summary] | ["start", url, summary, "--interact"] => {
+        ["status"] | ["status" | "stop" | "finish" | "cancel", _] => Ok(json!({})),
+        [detail @ ("links" | "media" | "pin"), _] => Ok(json!({"detail":detail})),
+        ["field", _, reference]
+            if !reference.is_empty()
+                && reference.len() <= 96
+                && reference
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) =>
+        {
+            Ok(json!({"detail":"field","ref":reference}))
+        }
+        ["pin", _, "--timing"] => Ok(json!({"detail":"pin","timing":true})),
+        ["activity", _, kind @ ("find" | "think" | "idle")] => Ok(json!({"kind":kind})),
+        ["start", url, summary, flags @ ..] => {
+            let mut interact = false;
+            let mut agent = None;
+            let mut name = None;
+            let mut flags = flags.iter().copied();
+            while let Some(flag) = flags.next() {
+                match flag {
+                    "--interact" if !interact => interact = true,
+                    "--agent" if agent.is_none() => agent = Some(flags.next().ok_or("usage")?),
+                    "--name" if name.is_none() => name = Some(flags.next().ok_or("usage")?),
+                    _ => return Err("usage"),
+                }
+            }
             // Match the extension's UTF-16 limits before persisting a task file.
-            if url.encode_utf16().count() > 2048 || url.chars().any(char::is_control) {
+            if url.chars().any(char::is_control) {
                 return Err("url");
             }
             if summary.trim().is_empty()
@@ -300,28 +463,89 @@ fn arguments(parts: &[&str]) -> Result<Value> {
             {
                 return Err("request");
             }
-            Ok(json!({"url":url,"summary":summary,"interact":parts.len()==4}))
+            let mut args = json!({"url":url,"summary":summary,"interact":interact});
+            for (key, label) in [("agent", agent), ("name", name)] {
+                let Some(label) = label else { continue };
+                if label.encode_utf16().count() > 32
+                    || !label.starts_with(char::is_alphanumeric)
+                    || !label.ends_with(char::is_alphanumeric)
+                    || !label
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
+                {
+                    return Err("request");
+                }
+                args[key] = json!(label);
+            }
+            Ok(args)
+        }
+        [cmd @ ("find" | "refs"), _, rest @ ..] => {
+            let (filters, offset) = match rest {
+                [head @ .., "--offset", n] if *cmd == "refs" => {
+                    (head, number(Some(n), 0, 0, (1 << 53) - 1)?)
+                }
+                _ => (rest, 0),
+            };
+            let mut args = json!({"focus":cmd, "offset":offset});
+            match filters {
+                [] if *cmd == "refs" => {}
+                [filter]
+                    if *filter != "--offset"
+                        && !filter.trim().is_empty()
+                        && filter.encode_utf16().count() <= 96
+                        && !filter.chars().any(char::is_control) =>
+                {
+                    args["filter"] = json!(filter);
+                }
+                _ => return Err("usage"),
+            }
+            Ok(args)
         }
         ["read", _, rest @ ..] if rest.len() <= 1 => {
-            Ok(json!({"offset":number(rest.first(),0,0,500)?}))
+            Ok(json!({"offset":number(rest.first(),0,0,(1 << 53) - 1)?}))
         }
-        ["wait", _, rest @ ..] if rest.len() <= 1 => {
-            Ok(json!({"seconds":number(rest.first(),1,600,600)?}))
-        }
+        // Older protocol-v1 workers ignore useDefault and still require seconds.
+        ["wait", _, rest @ ..] if rest.len() <= 1 => Ok(
+            json!({"seconds":number(rest.first(),1,crate::LEGACY_WAIT_SECONDS,crate::WAIT_CEILING)?, "useDefault":rest.is_empty()}),
+        ),
+        ["status", _, "--card"] => Ok(json!({"card":true})),
+        ["card-take", _] if !io::stdin().is_terminal() => card_take(&stdin_text(128)?),
         [
             "handoff",
             _,
             reason @ ("login" | "confirm" | "blocked" | "other"),
             rest @ ..,
-        ] if rest.len() <= 1 => {
-            Ok(json!({"reason":reason,"seconds":number(rest.first(),1,600,600)?}))
-        }
-        ["expect", _, text, rest @ ..] if rest.len() <= 1 => {
-            Ok(json!({"text":text,"seconds":number(rest.first(),1,8,30)?}))
-        }
+        ] if rest.len() <= 1 => Ok(
+            json!({"reason":reason,"seconds":number(rest.first(),1,crate::LEGACY_WAIT_SECONDS,crate::WAIT_CEILING)?, "useDefault":rest.is_empty()}),
+        ),
+        ["expect", _, "--resume", rest @ ..] if rest.len() <= 1 => Ok(
+            json!({"resume":true,"seconds":number(rest.first(),1,crate::LEGACY_EXPECT_SECONDS,crate::WAIT_CEILING)?, "useDefault":rest.is_empty()}),
+        ),
+        ["expect", _, text, rest @ ..] if rest.len() <= 1 => Ok(
+            json!({"text":text,"seconds":number(rest.first(),1,crate::LEGACY_EXPECT_SECONDS,crate::WAIT_CEILING)?, "useDefault":rest.is_empty()}),
+        ),
         ["click", _, reference, id] => Ok(json!({"ref":reference,"action":id})),
-        ["fill" | "select", _, reference, id] => {
-            Ok(json!({"ref":reference,"action":id,"value":stdin_text(1024)?}))
+        ["upload", _, reference, id, "--expect", text, _, ..]
+            if !text.trim().is_empty()
+                && text.encode_utf16().count() <= 128
+                && !text.chars().any(char::is_control) =>
+        {
+            Ok(json!({"ref":reference,"action":id,"expected":{"uploaded":text}}))
+        }
+        ["upload", _, _, _, "--expect", ..] => Err("usage"),
+        ["upload", _, reference, id, _, ..] => Ok(json!({"ref":reference,"action":id})),
+        ["fill" | "select", _, reference, id] | ["fill", _, reference, id, "enter" | "comma"] => {
+            let bytes = bounded_input(io::stdin().lock(), io::stdin().is_terminal(), wire::LIMIT)?;
+            let text = String::from_utf8(bytes).map_err(|_| "usage")?;
+            let value = text
+                .strip_suffix("\r\n")
+                .or_else(|| text.strip_suffix('\n'))
+                .unwrap_or(&text);
+            let mut args = json!({"ref":reference,"action":id,"value":value});
+            if let Some(commit) = parts.get(4) {
+                args["commit"] = json!(commit);
+            }
+            Ok(args)
         }
         ["scroll", _, view, id, dir @ ("up" | "down")] => {
             Ok(json!({"view":view,"action":id,"direction":dir}))
@@ -341,65 +565,93 @@ fn exchange(dir: &Path, p: &str, value: &Value, seconds: u64) -> Result<Value> {
         .set_write_timeout(Some(Duration::from_secs(3)))
         .map_err(|_| "socket")?;
     wire::send(&mut stream, value)?;
-    let reply = wire::receive(&mut stream, wire::LIMIT)?;
+    let mut reply = wire::receive(&mut stream, wire::LIMIT).map_err(|code| {
+        if code == "disconnected" {
+            code
+        } else {
+            "unknown"
+        }
+    })?;
     if !reply["ok"].is_boolean() {
         return Err("unknown");
+    }
+    // Only the CLI can supply the card binding. Ignore instructions from the peer.
+    if let Some(object) = reply.as_object_mut() {
+        object.remove("progressCard");
     }
     Ok(reply)
 }
 
-fn pairing_code() -> Result<String> {
-    #[cfg(target_os = "macos")]
-    if io::stdin().is_terminal() {
-        use std::ffi::{CStr, c_char, c_int};
-        unsafe extern "C" {
-            fn readpassphrase(
-                prompt: *const c_char,
-                buf: *mut c_char,
-                size: usize,
-                flags: c_int,
-            ) -> *mut c_char;
-        }
-        // Require a controlling terminal so echo suppression can never fall back
-        // to a visible input prompt. macOS restores echo on signals.
-        const RPP_REQUIRE_TTY: c_int = 0x02;
-        let prompt = if language() == "zh" {
-            c"插件中的八位配对码 > "
-        } else {
-            c"8-digit code from extension > "
-        };
-        let mut buf = [0u8; 17];
-        // SAFETY: the prompt is NUL terminated. The buffer is writable and
-        // lives for the whole call, and its exact capacity includes the NUL.
-        if unsafe {
-            readpassphrase(
-                prompt.as_ptr(),
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                RPP_REQUIRE_TTY,
-            )
-        }
-        .is_null()
-        {
-            return Err("pair_code");
-        }
-        return CStr::from_bytes_until_nul(&buf)
-            .ok()
-            .and_then(|s| s.to_str().ok())
-            .map(str::to_owned)
-            .ok_or("pair_code");
+// An older worker can accept a fill and return only some chips. Compare the
+// evidence once, without retrying or populating missing values from stdin.
+fn check_tag_receipt(op: &str, args: &Value, reply: &mut Value) {
+    if reply["ok"] != true {
+        return;
     }
-    stdin_text(16)
+    let mut candidates = Vec::new();
+    let mut explicit = false;
+    match op {
+        "fill" => {
+            candidates.push(&args["value"]);
+            explicit = args["commit"].is_string();
+        }
+        "batch" => {
+            let Some(steps) = args["steps"].as_array() else {
+                return;
+            };
+            // Only the last tag editor is reported. Later automatic fills can
+            // also be tag editors, so compare each candidate independently.
+            for step in steps.iter().rev().filter(|step| step[0] == "fill") {
+                candidates.push(&step[2]);
+                if step[3].is_string() {
+                    explicit = true;
+                    break;
+                }
+            }
+        }
+        _ => return,
+    }
+    let fields = ["unconfirmed", "committed", "uncommitted"];
+    if !explicit && fields.iter().all(|key| reply.get(*key).is_none()) {
+        return;
+    }
+    let reported: HashSet<_> = reply["committed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut requested = HashSet::new();
+    let mut complete = false;
+    for value in candidates.iter().filter_map(|v| v.as_str()) {
+        let tags = value
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<HashSet<_>>();
+        complete |= !tags.is_empty() && tags == reported;
+        requested.extend(tags);
+    }
+    for key in fields {
+        let Some(field) = reply.get_mut(key) else {
+            continue;
+        };
+        let Some(entries) = field.as_array_mut() else {
+            *field = json!([]);
+            complete = false;
+            continue;
+        };
+        let count = entries.len();
+        entries.retain(|item| item.as_str().is_some_and(|s| requested.remove(s)));
+        complete &= entries.len() == count && (key == "committed" || count == 0);
+    }
+    if !complete {
+        reply["ok"] = json!(false);
+        reply["code"] = json!("unconfirmed");
+    }
 }
 
 fn request(dir: &Path, p: &str, parts: &[&str]) -> Result<Value> {
-    if parts == ["pair"] {
-        let code = pairing_code()?;
-        if code.len() != 8 || !code.bytes().all(|c| c.is_ascii_digit()) {
-            return Err("pair_code");
-        }
-        return exchange(dir, p, &json!({"op":"pair","v":PROTOCOL,"code":code}), 4);
-    }
     let key = files::read_private(&dir.join(format!("{p}.key"))).map_err(|_| "unpaired")?;
     if !wire::is_hex(&key, 64) {
         return Err("unpaired");
@@ -420,6 +672,14 @@ fn request(dir: &Path, p: &str, parts: &[&str]) -> Result<Value> {
             ping["cliVersion"] = json!(VERSION);
             ping["state"] = pong["state"].clone();
             ping["extensionVersion"] = pong["extensionVersion"].clone();
+            if let Some(scope @ ("http" | "https" | "both")) = pong["automaticScope"].as_str() {
+                ping["automaticScope"] = json!(scope);
+            }
+            for name in ["taskCount", "maxTasks", "maxClients", "taskMinutes"] {
+                if let Some(value) = pong[name].as_u64() {
+                    ping[name] = json!(value);
+                }
+            }
             for name in ["automatic", "prepared", "notifications"] {
                 if let Some(value) = pong[name].as_bool() {
                     ping[name] = json!(value);
@@ -429,10 +689,12 @@ fn request(dir: &Path, p: &str, parts: &[&str]) -> Result<Value> {
         return Ok(ping);
     }
     let args = arguments(parts)?;
-    let op = if parts[0] == "snapshot" {
-        "batch"
-    } else {
-        parts[0]
+    let op = match parts[0] {
+        "snapshot" => "batch",
+        "card-take" => "cardTake",
+        "find" | "refs" => "read",
+        "links" | "media" | "pin" | "field" => "receipt",
+        other => other,
     };
     let mut msg = json!({"op":op,"args":args,"auth":key,"v":PROTOCOL});
     if parts == ["status"] {
@@ -447,39 +709,131 @@ fn request(dir: &Path, p: &str, parts: &[&str]) -> Result<Value> {
         return Err("task");
     }
     let path = dir.join(format!("{p}.{task}.task"));
+    let started = std::time::SystemTime::now();
     let grant = if op == "start" {
-        files::prune_tasks(dir, p)?;
         let token = wire::random_hex(32)?;
         files::save_new(&path, token.as_bytes(), 0o600)?;
         token
     } else {
-        files::read_private(&path).map_err(|_| "task")?
+        match files::read_private(&path) {
+            Ok(grant) => grant,
+            Err("missing") if op == "finish" => {
+                // A normal finish deletes the task credential. Only accept
+                // an exact positive receipt from this paired profile. Never
+                // dispatch a second removal or infer success from absence.
+                let prior = exchange(
+                    dir,
+                    p,
+                    &json!({
+                        "op":"status","args":{"finished":task},"auth":key,"v":PROTOCOL
+                    }),
+                    crate::REQUEST_SECONDS,
+                )?;
+                return if prior["ok"] == true
+                    && prior["alreadyFinished"] == true
+                    && prior["task"] == task
+                    && prior["kept"] == false
+                {
+                    Ok(json!({"ok":true,"kept":false,"alreadyFinished":true}))
+                } else {
+                    Err("task")
+                };
+            }
+            _ => return Err("task"),
+        }
     };
     if !wire::is_hex(&grant, 64) {
         return Err("task");
     }
     msg["task"] = json!(task);
     msg["grant"] = json!(grant);
-    let timeout = if op == "batch" {
-        40
+    let send = |msg: &Value| exchange(dir, p, msg, crate::request_seconds(op, &msg["args"]));
+    let mut file_count = 0;
+    let mut reply = if op == "upload" {
+        let files = if args["expected"].is_object() {
+            &parts[6..]
+        } else {
+            &parts[4..]
+        };
+        file_count = files.len();
+        crate::upload::stream(files, &mut msg, send)
     } else {
-        args["seconds"].as_u64().unwrap_or(15).max(15)
-    };
-    let mut reply = exchange(dir, p, &msg, timeout).inspect_err(|code| {
-        // A connection failure before send is conclusive. If a reply is lost
-        // after dispatch, retain the grant so the user can still stop the task.
-        if op == "start" && matches!(*code, "offline" | "peer") {
-            let _ = fs::remove_file(&path);
+        send(&msg)
+    }
+    .or_else(|code| match code {
+        // The frame may already have reached the worker. Keep the original
+        // grant and identify the request without guessing whether it ran.
+        "disconnected" | "unknown" | "timeout" => Ok(error(code)),
+        _ => {
+            if op == "start" {
+                let _ = fs::remove_file(&path);
+            }
+            Err(code)
         }
     })?;
-    // Only the matching waiter can acknowledge a return. If it dies, the
+    check_tag_receipt(op, &args, &mut reply);
+    crate::evidence::check(op, &task, &args, &mut reply, file_count)?;
+    if matches!(parts[0], "find" | "refs") && reply["ok"] == true {
+        return focused_reply(&args, &reply);
+    }
+    if reply["ok"] == true {
+        let required = match parts[0] {
+            "links" => Some(("urls", "no_public_link")),
+            "media" => Some(("media", "media_unavailable")),
+            _ => None,
+        };
+        if let Some((field, code)) = required
+            && reply[field].as_array().is_none_or(Vec::is_empty)
+        {
+            reply["ok"] = json!(false);
+            reply["code"] = json!(code);
+        }
+    }
+    // Pin the actual profile even if it was selected implicitly. The chat
+    // client can bind the card without searching other profiles or tasks.
+    if op == "start"
+        && reply["ok"] == true
+        && reply["task"] == task
+        && matches!(
+            reply["state"].as_str(),
+            Some("approval" | "running" | "paused")
+        )
+    {
+        reply["progressCard"] = json!({
+            "name": "tabnip_card_show",
+            "arguments": { "task": task, "profile": p }
+        });
+    }
+    if op == "start"
+        && reply["ok"] == true
+        && let Some(list) = reply["activeTaskIds"].as_array()
+        && list
+            .iter()
+            .all(|v| v.as_str().is_some_and(|id| wire::is_hex(id, 12)))
+        && list.iter().any(|v| v == &task)
+    {
+        // The response is authenticated, includes this new task and came
+        // from a worker that supports reporting the full session.
+        files::prune_tasks(dir, p, list, started);
+    }
+    // A return offered to a live waiter belongs to that waiter. If it dies, the
     // extension remains paused until a subsequent wait acknowledges the ticket.
     if matches!(op, "handoff" | "wait") && reply["ok"] == true && reply["ticket"].is_string() {
         msg["op"] = json!("ack");
         msg["args"] = json!({"ticket":reply["ticket"]});
         reply = exchange(dir, p, &msg, 15)?;
     }
-    if (op == "start" && reply["ok"] != true && reply["code"] != "timeout")
+    if op == "start"
+        && reply["ok"] != true
+        && matches!(reply["outcome"].as_str(), Some("unknown" | "timeout"))
+    {
+        // Only status/stop on our original profile and ID can settle this.
+        // This response must never create a card or prune another grant.
+        reply["task"] = json!(task);
+        reply["profile"] = json!(p);
+        return Ok(reply);
+    }
+    if (op == "start" && reply["ok"] != true)
         || (matches!(op, "finish" | "stop") && reply["ok"] == true)
         || reply["code"] == "ended"
     {
@@ -488,9 +842,72 @@ fn request(dir: &Path, p: &str, parts: &[&str]) -> Result<Value> {
     Ok(reply)
 }
 
+// Older protocol-v1 workers ignore focus. Project their already-redacted
+// page locally as well. Never print a full page or retry the read for a ref:
+// a new read would invalidate every previously returned control.
+fn focused_reply(args: &Value, reply: &Value) -> Result<Value> {
+    let page = &reply["page"];
+    let filter = args["filter"].as_str().unwrap_or_default().to_lowercase();
+    let matches = |s: &str| s.to_lowercase().contains(&filter);
+    let mut out = json!({"ok":true});
+    if reply["outcome"] == "ready" {
+        out["outcome"] = json!("ready");
+    }
+    if let Some(state) = reply["state"].as_str() {
+        out["state"] = json!(state);
+    }
+    let mut more = page["truncated"] == true;
+    if args["focus"] == "find" {
+        let text = page["text"].as_str().ok_or("unknown")?;
+        let lines: Vec<_> = text.lines().filter(|line| matches(line)).collect();
+        out["text"] = json!(lines.join("\n"));
+    } else {
+        let controls = page["controls"].as_array().ok_or("unknown")?;
+        let mut refs = Vec::new();
+        for c in controls {
+            let role = c["role"].as_str().ok_or("unknown")?;
+            let label = c["label"].as_str().ok_or("unknown")?;
+            let pin_field = c["pinField"]
+                .as_str()
+                .filter(|s| matches!(*s, "aiDisclosure" | "syntheticPerformer"));
+            if role != filter
+                && !matches(label)
+                && !pin_field.is_some_and(|name| name.eq_ignore_ascii_case(&filter))
+            {
+                continue;
+            }
+            let mut item = json!({"role":role,"label":label});
+            if reply["state"] == "running"
+                && let Some(reference) = c["ref"].as_str().filter(|s| !s.is_empty())
+            {
+                item["ref"] = json!(reference);
+            }
+            if c["inDialog"] == true {
+                item["inDialog"] = json!(true);
+            }
+            if let Some(name) = pin_field {
+                item["pinField"] = json!(name);
+            }
+            if let Some(checked) = c["checked"].as_bool() {
+                item["checked"] = json!(checked);
+            }
+            refs.push(item);
+        }
+        out["controls"] = json!(refs);
+        if let Some(next) = page["next"].as_u64() {
+            out["next"] = json!(next);
+            more = true;
+        }
+    }
+    if more {
+        out["more"] = json!(true);
+    }
+    Ok(out)
+}
+
 fn public_reply(mut reply: Value) -> Value {
     if let Some(object) = reply.as_object_mut() {
-        for field in ["auth", "grant", "proof", "ticket", "id"] {
+        for field in ["auth", "grant", "proof", "ticket", "id", "activeTaskIds"] {
             object.remove(field);
         }
         if let Some(page) = object.get_mut("page").and_then(Value::as_object_mut) {
@@ -498,6 +915,7 @@ fn public_reply(mut reply: Value) -> Value {
             if let Some(controls) = page.get_mut("controls").and_then(Value::as_array_mut) {
                 for control in controls.iter_mut().filter_map(Value::as_object_mut) {
                     control.remove("box");
+                    control.remove("submitter");
                 }
             }
         }
@@ -507,7 +925,11 @@ fn public_reply(mut reply: Value) -> Value {
 
 fn execute(parts: &[&str]) -> Result<Value> {
     match parts {
-        ["install", id] => return files::install(id),
+        ["installation"] => return files::installation(),
+        ["install", id] => return files::install(id, false),
+        ["install", id, "--link"] => return files::install(id, true),
+        ["switch-extension", old, new] => return files::switch_extension(old, new),
+        ["switch-extension", ..] => return Err("usage"),
         ["uninstall"] => return files::uninstall(),
         ["forget", p] => return files::forget(&files::root()?, p),
         _ => {}
@@ -541,7 +963,7 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if parts == ["--version"] {
-        println!("DriveMyTab {VERSION}");
+        println!("Tabnip {VERSION}");
         return ExitCode::SUCCESS;
     }
     let mut reply = public_reply(execute(&parts).unwrap_or_else(error));
@@ -549,7 +971,20 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Some(code) = reply["code"].as_str() {
         let locale = crate::configured_language(hint.as_ref().and_then(Value::as_str))
             .unwrap_or_else(language);
-        reply["message"] = json!(message(code, locale));
+        let command = match parts.as_slice() {
+            ["--profile", _, cmd, ..] => *cmd,
+            _ => parts[0],
+        };
+        let hint_code = match (code, command) {
+            ("busy", "install" | "switch-extension" | "uninstall" | "forget") => "maintenance_busy",
+            ("busy", "start") => "start_busy",
+            ("manual", _) if reply["state"] == "paused" && reply["reason"] == "scope" => {
+                "scope_paused"
+            }
+            ("timeout", _) if !reply["unmatched"].is_null() => "expect_timeout",
+            _ => code,
+        };
+        reply["message"] = json!(message(hint_code, locale));
     }
     println!("{reply}");
     if reply["ok"] == true {
@@ -562,6 +997,81 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_bounded_waiting_card_request_is_accepted() {
+        let permit = json!({"round":3,"handoff":"a".repeat(32)});
+        assert_eq!(card_take(&permit.to_string()), Ok(permit.clone()));
+        for (field, value) in [
+            ("handoff", json!("x".repeat(32))),
+            ("handoff", json!("f".repeat(31))),
+            ("round", json!(0)),
+            ("round", json!(-1)),
+            ("round", json!(1u64 << 53)),
+            ("round", json!("2")),
+            ("url", json!("https://other.test")),
+            ("action", json!("give")),
+        ] {
+            let mut invalid = permit.clone();
+            invalid[field] = value;
+            assert_eq!(card_take(&invalid.to_string()), Err("request"));
+        }
+        assert_eq!(
+            arguments(&["status", "x", "--card"]),
+            Ok(json!({"card":true}))
+        );
+        assert!(arguments(&["handoff", "x", "other", "--card"]).is_err());
+        assert!(arguments(&["wait", "x", "--card"]).is_err());
+    }
+    #[test]
+    fn pin_timing_is_opt_in_and_scoped_to_pin() {
+        assert_eq!(arguments(&["pin", "id"]).unwrap(), json!({"detail":"pin"}));
+        assert_eq!(
+            arguments(&["pin", "id", "--timing"]).unwrap(),
+            json!({"detail":"pin","timing":true})
+        );
+        for cmd in ["media", "read", "links"] {
+            assert_eq!(arguments(&[cmd, "id", "--timing"]), Err("usage"));
+        }
+        assert_eq!(
+            arguments(&["pin", "id", "--timing", "--timing"]),
+            Err("usage")
+        );
+    }
+
+    #[test]
+    fn tag_receipts_require_each_distinct_requested_value() {
+        let args = json!({"commit":"comma","value":" mirror soles, snackturn,mirror soles,,"});
+        let mut valid = json!({"ok":true,"committed":["snackturn","mirror soles"],"uncommitted":[],"unconfirmed":[]});
+        check_tag_receipt("fill", &args, &mut valid);
+        assert_eq!(valid["ok"], true);
+        for mut incomplete in [
+            json!({"ok":true,"committed":["mirror soles","mirror soles"]}),
+            json!({"ok":true,"committed":["mirror soles","unrelated"]}),
+            json!({"ok":true,"committed":["mirror soles",false]}),
+            json!({"ok":true,"committed":["mirror soles","snackturn"],"unconfirmed":["snackturn"]}),
+        ] {
+            check_tag_receipt("fill", &args, &mut incomplete);
+            assert_eq!(incomplete["ok"], false);
+            assert_eq!(incomplete["code"], "unconfirmed");
+            assert_eq!(incomplete["committed"], json!(["mirror soles"]));
+        }
+        for batch in [
+            json!({"steps":[["fill","Title","Some, title"],["fill","Tags","a,b,","comma"],["read"]]}),
+            json!({"steps":[["fill","Tags","a,b,"],["fill","Title","Some, title"],["read"]]}),
+        ] {
+            let mut partial = json!({"ok":true,"committed":["a"],"done":3});
+            check_tag_receipt("batch", &batch, &mut partial);
+            assert_eq!(
+                partial,
+                json!({"ok":false,"code":"unconfirmed","committed":["a"],"done":3})
+            );
+            let mut complete = json!({"ok":true,"committed":["a","b"]});
+            check_tag_receipt("batch", &batch, &mut complete);
+            assert_eq!(complete["ok"], true);
+        }
+    }
+
     #[test]
     fn terminal_accepts_enter_and_pipes_accept_multiline() {
         let paste = &b"test\nnext\n"[..];
@@ -569,12 +1079,99 @@ mod tests {
         assert_eq!(bounded_input(paste, false, 20).unwrap(), paste);
         assert_eq!(bounded_input(paste, false, 8), Err("usage"));
     }
+    fn start_args(flags: &[&str]) -> Result<Value> {
+        arguments(&[&["start", "url", "task"][..], flags].concat())
+    }
+    #[test]
+    fn start_agent_is_optional_and_independent_of_interact() {
+        for flags in [&[][..], &["--interact"]] {
+            assert_eq!(
+                start_args(flags).unwrap(),
+                json!({"url":"url","summary":"task","interact":!flags.is_empty()})
+            );
+        }
+        let name = "助手 2-beta.1_中文";
+        for flags in [
+            &["--agent", name][..],
+            &["--agent", name, "--interact"],
+            &["--interact", "--agent", name],
+        ] {
+            let args = start_args(flags).unwrap();
+            assert_eq!(args["interact"], flags.contains(&"--interact"));
+            assert_eq!(args["agent"], name);
+        }
+    }
+    #[test]
+    fn start_group_name_is_independent_of_agent_and_flag_order() {
+        let label = "调研 2-beta.1_中文";
+        assert_eq!(
+            start_args(&["--name", label]).unwrap(),
+            json!({"url":"url","summary":"task","interact":false,"name":label})
+        );
+        for flags in [
+            &["--name", label, "--agent", "Codex"][..],
+            &["--agent", "Codex", "--name", label],
+            &["--name", label, "--agent", "Codex", "--interact"],
+            &["--name", label, "--interact", "--agent", "Codex"],
+            &["--agent", "Codex", "--name", label, "--interact"],
+            &["--agent", "Codex", "--interact", "--name", label],
+            &["--interact", "--name", label, "--agent", "Codex"],
+            &["--interact", "--agent", "Codex", "--name", label],
+        ] {
+            let args = start_args(flags).unwrap();
+            assert_eq!(args["interact"], flags.contains(&"--interact"));
+            assert_eq!(args["agent"], "Codex");
+            assert_eq!(args["name"], label);
+            assert_eq!(args["summary"], "task");
+        }
+    }
+    #[test]
+    fn start_rejects_invalid_labels_and_duplicate_options() {
+        for flag in ["--agent", "--name"] {
+            let start = |name: &str| start_args(&[flag, name]);
+            assert!(start("A").is_ok());
+            assert!(start(&"𠮷".repeat(16)).is_ok());
+            assert_eq!(start(&"𠮷".repeat(17)), Err("request"));
+            for name in [
+                "",
+                " x",
+                "x ",
+                "x@y",
+                "https://a",
+                "x\n",
+                "🟦",
+                "--interact",
+            ] {
+                assert_eq!(start(name), Err("request"));
+            }
+        }
+        for flags in [
+            &["--agent"][..],
+            &["--name"],
+            &["--agent", "A", "--agent", "B"],
+            &["--name", "A", "--interact", "--name", "B"],
+            &["--interact", "--interact"],
+        ] {
+            assert_eq!(start_args(flags), Err("usage"));
+        }
+    }
+    #[test]
+    fn activity_accepts_only_agent_hints() {
+        for kind in ["find", "think", "idle"] {
+            assert_eq!(
+                arguments(&["activity", "x", kind]),
+                Ok(json!({"kind":kind}))
+            );
+        }
+        for kind in ["done", "click", "human", "verify", "login", "arbitrary"] {
+            assert_eq!(arguments(&["activity", "x", kind]), Err("usage"));
+        }
+        assert_eq!(arguments(&["activity", "x", "think", "text"]), Err("usage"));
+    }
     #[test]
     fn argument_limits() {
         for invalid in [
             &["eval", "42", "foo"][..],
-            &["wait", "x", "0"],
-            &["expect", "x", "needle", "31"],
             &["click", "x", "ref"],
             &["handoff", "x", "arbitrary"],
             &["start", "url", "task", "--debug"],
@@ -583,7 +1180,34 @@ mod tests {
         ] {
             assert!(arguments(invalid).is_err());
         }
-        assert_eq!(arguments(&["wait", "x"]).unwrap()["seconds"], 600);
+        for (mut parts, legacy) in [
+            (vec!["wait", "x"], 600),
+            (vec!["handoff", "x", "login"], 600),
+            (vec!["expect", "x", "done"], 8),
+        ] {
+            let defaults = arguments(&parts).unwrap();
+            assert_eq!(defaults["useDefault"], true);
+            assert_eq!(defaults["seconds"], legacy);
+            let margin = if parts[0] == "expect" { 5 } else { 0 };
+            assert_eq!(crate::request_seconds(parts[0], &defaults), 1000 + margin);
+            for value in ["0", "1", "1000", "1001"] {
+                parts.push(value);
+                let result = arguments(&parts);
+                parts.pop();
+                if matches!(value, "0" | "1001") {
+                    assert_eq!(result, Err("usage"));
+                    continue;
+                }
+                let seconds = value.parse::<u64>().unwrap();
+                let explicit = result.unwrap();
+                assert_eq!(explicit["useDefault"], false);
+                assert_eq!(explicit["seconds"], seconds);
+                assert_eq!(
+                    crate::request_seconds(parts[0], &explicit),
+                    seconds + margin
+                );
+            }
+        }
         assert_eq!(
             arguments(&["start", "url", "summary"]).unwrap()["interact"],
             false

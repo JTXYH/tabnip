@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>远行 · 旅行相册</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f7f6f1;
+        color: #172e36;
+        font:
+          16px/1.4 system-ui,
+          sans-serif;
+        display: grid;
+        place-items: center;
+        min-height: 100svh;
+        padding: 24px 20px 90px;
+      }
+      main {
+        width: min(100%, 800px, max(440px, calc((100svh - 264px) * 16 / 9)));
+      }
+      header,
+      footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      h1 {
+        margin: 0;
+        font-size: clamp(24px, 4.2vw, 36px);
+        letter-spacing: 0.04em;
+      }
+      #page {
+        color: #547079;
+        font-size: 15px;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0.1em;
+      }
+      #place {
+        color: #50676d;
+        font-size: 14px;
+        letter-spacing: 0.07em;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: auto;
+        border-radius: 18px;
+        margin: 20px 0;
+      }
+      button {
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+        padding: 11px 22px;
+        border: 1px solid #c4ceca;
+        border-radius: 999px;
+        background: transparent;
+      }
+      #next {
+        color: white;
+        background: #172e36;
+        border-color: #172e36;
+      }
+      button:hover {
+        box-shadow: 0 2px 10px #172e362a;
+      }
+      button:active {
+        transform: translateY(1px);
+      }
+      button:focus-visible {
+        outline: 3px solid #13858f;
+        outline-offset: 4px;
+      }
+      @media (max-width: 460px) {
+        footer {
+          flex-wrap: wrap;
+        }
+        #place {
+          order: -1;
+          width: 100%;
+          text-align: center;
+          margin-bottom: 6px;
+        }
+        button {
+          flex: 1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header aria-live="polite">
+        <h1 id="name">富士山</h1>
+        <span id="page">01 / 03</span>
+      </header>
+      <canvas id="photo" width="800" height="450" role="img" aria-labelledby="name place"></canvas>
+      <footer>
+        <button type="button" id="previous">上一页</button>
+        <span id="place">日本 · 山梨</span>
+        <button type="button" id="next">下一页</button>
+      </footer>
+    </main>
+    <script>
+      ;(() => {
+        const canvas = document.getElementById('photo')
+        const ctx = canvas.getContext('2d', { alpha: false })
+        const scenes = [
+          ['富士山', '日本 · 山梨', fuji],
+          ['托斯卡纳', '意大利 · 奥尔恰谷', tuscany],
+          ['罗弗敦群岛', '挪威 · 诺尔兰', lofoten],
+        ]
+        let index = 0
+
+        function gradient(top, bottom, ...colors) {
+          const g = ctx.createLinearGradient(0, top, 0, bottom)
+          colors.forEach((color, i) => g.addColorStop(i / (colors.length - 1), color))
+          return g
+        }
+        function shape(color, path) {
+          ctx.fillStyle = color
+          ctx.fill(new Path2D(path))
+        }
+        function line(color, width, path) {
+          ctx.strokeStyle = color
+          ctx.lineWidth = width
+          ctx.stroke(new Path2D(path))
+        }
+        function circle(color, x, y, r) {
+          ctx.beginPath()
+          ctx.arc(x, y, r, 0, Math.PI * 2)
+          ctx.fillStyle = color
+          ctx.fill()
+        }
+        function place(x, y, scale, paint) {
+          ctx.save()
+          ctx.translate(x, y)
+          ctx.scale(scale, scale)
+          paint()
+          ctx.restore()
+        }
+        function birds(x, y, time, color) {
+          for (const [dx, dy, size] of [
+            [0, 0, 1],
+            [35, -18, 0.68],
+            [-29, 22, 0.6],
+          ]) {
+            place(x + dx + 22 * Math.sin(time / 5), y + dy, size, () => {
+              const wing = -6 - 4 * Math.sin(time * 2 + dx)
+              line(color, 2.5, 'M-14 ' + wing + ' Q-4 -6 0 0 Q4 -6 14 ' + wing)
+            })
+          }
+        }
+        function ripples(y, time, color) {
+          for (let i = 0; i < 58; i++) {
+            const x = ((i * 397) % 810) + Math.sin(time + i) * 9
+            ctx.fillStyle = color
+            ctx.fillRect(x, y + ((i * 53) % 190), 10 + ((i * 13) % 84), (i % 3) + 0.5)
+          }
+        }
+        function gate() {
+          line('#8e3322', 11, 'M-45 0L-50 96M45 0L50 96M-61 24H61')
+          line('#ff7937', 4, 'M-41 0L-46 96M48 0L53 96M-61 21H61')
+          shape('#ed4825', 'M-68 -5Q0 4 68 -5L62 5Q0 13 -62 5Z')
+          shape(
+            '#302d37',
+            'M-76 -14Q0 -2 76 -14L70 -4Q0 6 -70 -4ZM-5 5H5V23H-5ZM-57 79H-43V95H-57ZM43 79H57V95H43Z',
+          )
+        }
+        function fuji(t) {
+          shape(gradient(0, 240, '#427db2', '#a4cfe2', '#ffe1a8'), 'M0 0H800V240H0Z')
+          circle('#fff1c843', 591, 108, 47)
+          circle('#fff8da', 591, 108, 34)
+          shape(
+            '#fff2da99',
+            'M510 116L565 111L577 114L697 112L727 117ZM0 98L84 90L112 96L214 92L350 101L170 106L0 103ZM443 142L595 134L677 136L800 121V132L623 144Z',
+          )
+          const mountain =
+            'M130 228Q268 195 364 130L414 88L429 74L454 75L467 72L505 102Q595 181 762 228Z'
+          shape(gradient(72, 220, '#35568b', '#8da9bc'), mountain)
+          shape(
+            '#e6aa96',
+            'M467 72L505 102Q595 181 762 228L625 217L532 160L550 179L507 144L529 172L472 116L479 136L453 101Z',
+          )
+          shape(
+            '#fff9ee',
+            'M290 171L361 131L414 88L429 74L454 75L467 72L505 102L554 140L506 118L524 138L466 94L474 115L453 93L438 119L443 95L402 144L419 109L382 138L393 122L353 155L364 138Z',
+          )
+          shape(
+            '#c9dbe8',
+            'M292 171L361 131L414 88L429 74L436 78L410 104L417 92L352 155L364 138ZM451 77L440 102L433 105L440 87L420 113L393 131L430 90Z',
+          )
+          shape(
+            '#57799a',
+            'M0 124L78 135L138 166L161 166L237 191L312 192L360 201L498 207L568 188L611 188L681 166L699 166L800 138V231H0Z',
+          )
+          shape(
+            '#2b5269',
+            'M0 156L122 188L177 202L207 200L237 210L379 219H481L560 210L647 198L676 181L737 176L800 158V231H0Z',
+          )
+          shape(gradient(231, 450, '#a4cfd3', '#639bb3', '#215477'), 'M0 231H800V450H0Z')
+          ctx.save()
+          ctx.translate(0, 411)
+          ctx.scale(1, -0.8)
+          shape('#39567554', mountain)
+          ctx.restore()
+          place(588, 190, 1, gate)
+          place(588, 362, 1, () => {
+            ctx.scale(1, -0.8)
+            ctx.globalAlpha = 0.32
+            gate()
+          })
+          ripples(234, t, '#e9f8fb68')
+          shape(
+            '#1d4051',
+            'M0 0H97L74 22L119 24L76 45L110 52L63 63L102 87L55 88L25 120L0 140ZM800 0H785L739 39L765 39L715 70L750 74L692 79L732 92L703 103L800 95Z',
+          )
+          shape(
+            '#346364',
+            'M0 7L81 12L114 33L204 28L234 44L196 51L163 48L141 56L97 46L147 62L186 82L103 72L86 60L0 64ZM800 6L755 19L752 32L703 40L671 61L723 59L766 44L800 47Z',
+          )
+          birds(273, 76, t, '#36526a')
+        }
+        function cypress() {
+          shape('#433c27', 'M-2 0V-17H2V0Z')
+          shape('#284a3b', 'M0 -82C7 -64 15 -13 3 -10Q0 -9 -4 -11C-14 -17 -6 -67 0 -82Z')
+          shape('#969b45', 'M0 -82C-5 -59 -7 -23 -3 -13C-15 -21 -4 -70 0 -82Z')
+        }
+        function tuscany(t) {
+          shape(gradient(0, 220, '#dc8069', '#ffda95', '#ffc773'), 'M0 0H800V450H0Z')
+          circle('#ffebad77', 337, 119, 55)
+          circle('#fff5c4', 337, 119, 43)
+          shape(
+            '#ffebbdba',
+            'M0 102L130 110L211 104L370 115L94 119L0 113ZM364 82L503 73L586 77L727 67L693 78L467 87Z',
+          )
+          birds(222, 82, t, '#8b5039')
+          shape('#cc8058', 'M0 171L91 138L206 175L321 158L394 175L529 143L678 162L800 120V238H0Z')
+          shape('#916647', 'M0 177Q95 139 291 191T584 180T800 172V282H0Z')
+          shape('#c48d3b', 'M0 199Q147 172 390 238T800 202V450H0Z')
+          shape(
+            gradient(210, 450, '#ffcc67', '#996627'),
+            'M0 288Q203 283 377 221Q504 178 697 216L800 236V450H0Z',
+          )
+          shape(
+            '#c78c3b',
+            'M800 254Q630 206 504 217Q708 230 800 291M800 302Q672 245 534 236Q674 258 800 344',
+          )
+          shape(
+            '#ffe1a3',
+            'M517 206C297 252 647 233 536 271S277 301 452 450H580C306 309 511 312 576 272S343 252 524 206',
+          )
+          shape('#ffe9b3', 'M493 207V166L517 146L544 167V207Z')
+          shape('#ba6939', 'M544 168H612V208H544Z')
+          shape('#92402a', 'M485 170L516 143H588L619 170H541L516 150L492 170Z')
+          shape('#e9a663', 'M558 156V125H579V156Z')
+          shape('#ad552d', 'M578 125H595V156H578Z')
+          shape('#7b3724', 'M552 127L566 114H586L599 127Z')
+          shape(
+            '#633621',
+            'M510 207V188Q516 174 522 188V207M556 179H563V193H556ZM581 179H588V193H581ZM565 135H571V146H565Z',
+          )
+          const trees = [
+            [473, 207, 1.2],
+            [447, 213, 0.86],
+            [621, 210, 0.93],
+            [641, 215, 1.22],
+            [399, 232, 0.64],
+            [434, 248, 0.74],
+            [465, 261, 0.85],
+            [496, 280, 0.95],
+            [545, 295, 1.18],
+          ]
+          for (const tree of trees) place(...tree, cypress)
+          shape('#898933', 'M0 216Q176 203 410 323L660 450H0Z')
+          shape(
+            gradient(260, 450, '#667334', '#293f2a'),
+            'M0 271Q184 235 378 336L560 450H0ZM800 260Q701 261 502 450H800Z',
+          )
+          place(119, 287, 2.5, cypress)
+          place(60, 300, 3.4, cypress)
+        }
+        function cabin() {
+          shape('#d85741', 'M0 0V-29L17 -44L34 -29V0Z')
+          shape('#813a3b', 'M34 0V-29H68V0Z')
+          shape('#e1f1ff', 'M-4 -28L17 -48H53L73 -28H33L17 -40L3 -28Z')
+          shape('#ffdd82', 'M9 -23H21V-12H9ZM41 -23H48V-12H41ZM55 -23H62V-12H55Z')
+        }
+        function lofoten(t) {
+          shape(gradient(0, 450, '#102044', '#5079a4', '#112444'), 'M0 0H800V450H0Z')
+          const aurora = gradient(-15, 151, '#4acfc900', '#4acfc973', '#92ffd2')
+          place(Math.sin(t / 3) * 16, 0, 1, () => {
+            shape(aurora, 'M-95 -70H740Q542 41 500 44C308 46 447 83 320 97Q98 114 -95 177Z')
+            shape(
+              aurora,
+              'M125 -50H900V81Q684 20 512 63C318 110 577 100 465 151Q521 109 401 129C260 148 325 65 125 -50Z',
+            )
+            ctx.globalAlpha = 0.5
+            shape(aurora, 'M-32 -49H689C457 57 306 -3 270 77Q253 132 -32 151Z')
+          })
+          for (let i = 0; i < 85; i++)
+            circle('#defffe', (i * 307) % 810, (i * i * 47) % 157, i % 5 ? 0.7 : 1.6)
+          shape(
+            '#234064',
+            'M0 192L92 111L195 192L253 159L313 193L337 176L412 214L482 154L507 146L542 100L561 132L586 153L641 212L714 163L733 183L800 153V244H0Z',
+          )
+          shape(
+            '#93bbd6',
+            'M0 193L92 111L154 159L100 132L128 166L90 140L63 159L78 138ZM416 215L482 154L507 146L542 100L561 132L586 153L620 189L571 153L553 147L539 116L533 148L511 172L520 147Z',
+          )
+          shape(
+            '#213a60bc',
+            'M0 241H800V296L727 262L637 307L552 367L478 316L416 273L381 303L252 282L211 324L91 265L0 333Z',
+          )
+          shape(
+            '#122744',
+            'M0 114L110 169L209 186L333 234L408 245H0ZM800 94L723 163L637 220L548 230L454 247H800Z',
+          )
+          place(487, 248, 0.74, cabin)
+          place(549, 249, 0.83, cabin)
+          place(623, 250, 1.18, cabin)
+          shape('#0e2038', 'M446 252L487 244H800V273H705L654 259L540 257Z')
+          line(
+            '#eeb263b8',
+            4,
+            'M483 264H524M490 271H515M526 285H541M551 269H586M565 282H597M622 279H673M644 296H659',
+          )
+          ripples(251, t, '#84b4cd88')
+        }
+
+        // Render on the click itself, even if Chrome suspends animation frames in a minimized window.
+        function show(step) {
+          index = (index + step + scenes.length) % scenes.length
+          const [title, place, paint] = scenes[index]
+          document.getElementById('name').textContent = title
+          document.getElementById('place').textContent = place
+          document.getElementById('page').textContent = '0' + (index + 1) + ' / 03'
+          paint(performance.now() / 1000)
+          window.demoFrame?.(canvas, index)
+        }
+        document.getElementById('previous').onclick = () => show(-1)
+        document.getElementById('next').onclick = () => show(1)
+        document.addEventListener('DOMContentLoaded', () => {
+          show(0)
+          if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            requestAnimationFrame(function animate(now) {
+              scenes[index][2](now / 1000)
+              requestAnimationFrame(animate)
+            })
+          }
+        })
+      })()
+    </script>
+  </body>
+</html>

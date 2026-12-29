@@ -19,7 +19,7 @@ button.addEventListener('click', async (event) => {
   feedback.textContent = ''
   try {
     const result = await chrome.runtime.sendMessage({ op: 'park' })
-    if (!result?.ok) feedback.textContent = result?.offline ? w.offline : w.ownWindow
+    if (!result?.ok) feedback.textContent = w.ownWindow
   } catch {
     feedback.textContent = w.refreshIdle
   } finally {

@@ -1,27 +1,96 @@
+# Dependencies and builds. Keep Cargo.lock and package-lock.json in Git.
+node_modules/
 /target/
-/node_modules/
 /dist/
-/coverage/
-*.log
-*.swp
-*.local
+/build/
+/.npm/
+/.cache/
+*.tsbuildinfo
+*.rs.bk
+
+# Swift and Xcode
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcresult/
+*.xcarchive/
+*.dSYM/
+
+# Release artifacts copied or extracted outside dist/
+/Tabnip-*-macos-*/
+/Tabnip-*-chrome/
+/SHA256SUMS
+/tabnip
+*.app/
+*.dmg
+*.pkg
+*.crx
 *.zip
-.DS_Store
+
+# Test results and profiling
+/coverage/
+/test-results/
+/playwright-report/
+/blob-report/
+*.profraw
+*.profdata
+
+# Local environment, credentials and signing identities
 .env
 .env.*
 !.env.example
+*.local
+id_rsa
+id_ed25519
 *.key
 *.pem
+*.p8
 *.p12
 *.pfx
 *.crt
 *.cer
 *.mobileprovision
-*.crx
+*.provisionprofile
+*.keychain
+*.keychain-db
+
+# Native host files created when using the checkout as HOME
+/Library/
+/.local/bin/tabnip
+com.tabnip.host.json
+install.lock
+.tabnip-*.tmp
 *.sock
 *.task
-*.profraw
-/Library/
+
+# Local AI workspaces, session history and MCP credentials.
+# AI_INSTALL.md, AI_INSTALL.zh-CN.md and skills/tabnip/ ship with Tabnip.
+.agents/
+.agent/
+.codex/
+.claude/
+.cursor/
+.gemini/
+.windsurf/
+.opencode/
+.continue/
+.roo/
+.cline/
+.kiro/
+.trae/
+.aider.*
+.playwright-mcp/
+.mcp.json
+/.worktrees/
+
+# macOS, editors and local tools
+.DS_Store
+._*
 .idea/
 .vscode/
 __pycache__/
+*.log
+*.swp
+*.swo
+*~

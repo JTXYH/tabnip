@@ -11,7 +11,7 @@ import { muteNotifications } from '../../tests/settings.mjs'
 
 // Desktop adapter for the default huashu-flash protocol. A throwaway
 // persistent context is required for MV3, the popup and Native Messaging.
-assert.equal(process.env.DMT_ISOLATED_TEST, '1', 'Requires DMT_ISOLATED_TEST=1')
+assert.equal(process.env.TABNIP_ISOLATED_TEST, '1', 'Requires TABNIP_ISOLATED_TEST=1')
 assert.equal(process.platform, 'darwin')
 const [saveAs, root = 'dist'] = process.argv.slice(2)
 assert.match(saveAs ?? '', /^[A-Za-z0-9_-]{1,32}$/)
@@ -49,21 +49,19 @@ const observer=new MutationObserver(()=>{
 observer.observe(document,{subtree:true,childList:true,attributes:true})`
 
 async function measure(index) {
-  const binary = resolve(root, 'drivemytab')
+  const binary = resolve(root, 'tabnip')
   const e = await environment()
   const output = join(out, 'screenshots')
   const ext = join(e.dir, 'extension')
   const values = {}
   let ctx
   try {
-    delete e.env.DRIVEMYTAB_LANG
+    delete e.env.TABNIP_LANG
     await mkdir(output, { recursive: true })
     await cp(resolve(root, 'extension'), ext, { recursive: true })
     const manifest = JSON.parse(await readFile(join(ext, 'manifest.json')))
-    assert.equal(manifest.host_permissions, undefined)
-    assert.deepEqual(manifest.optional_host_permissions, ['https://*/*'])
-    manifest.host_permissions = ['https://catalog.test/*']
-    await writeFile(join(ext, 'manifest.json'), JSON.stringify(manifest))
+    assert.equal(manifest.optional_host_permissions, undefined)
+    assert.deepEqual(manifest.host_permissions, ['https://*/*', 'http://*/*'])
     const html = join(ext, 'popup.html')
     await writeFile(
       html,
@@ -76,7 +74,7 @@ async function measure(index) {
       values[key] = result.ms
       return result.value
     }
-    const env = { ...e.env, DRIVEMYTAB_LANG: 'en' }
+    const env = { ...e.env, TABNIP_LANG: 'en' }
     const [width, height] = index !== samples ? [1440, 900] : [1024, 740]
     const dimension = String(width)
     const dir = join(e.dir, 'Library/Application Support/Google/Chrome')
@@ -134,14 +132,12 @@ async function measure(index) {
     assert.ok(metrics.fcp > 0)
     Object.assign(values, metrics, { frame: metrics.ready, ready: Math.max(metrics.fcp, metrics.ready) })
     assert.equal(metrics.external, 0)
-    const pin = await time('connect', async () => {
+    await time('connect', async () => {
       await ui.click('connect')
-      return ui.until('document.querySelector(".pin")?.textContent')
+      return ui.until('!!document.getElementById("confirmPair")')
     })
-    assert.equal((await cli(['pair'], pin)).ok, true)
-    await ui.until('!!document.querySelector("#prepare:not(:disabled)")')
-    await ui.click('prepare')
-    await ui.until('document.body.dataset.phase==="idle"&&!document.getElementById("prepare")')
+    await ui.click('confirmPair')
+    await ui.until('!!document.querySelector("[data-phase=idle] #setupAutomatic")')
     const shot = async (name) => {
       if (index !== 0 && index !== samples) return
       await delay(80)
@@ -158,7 +154,7 @@ async function measure(index) {
     )
     assert.equal(start.state, 'approval')
     const task = start.task
-    await ui.until('!!document.getElementById("approve")')
+    await ui.until('!!document.querySelector("[data-op=approve]")')
     await shot('approve')
     await worker.evaluate(() => {
       globalThis.counts = {}
@@ -176,7 +172,21 @@ async function measure(index) {
       }
     })
     const batch = (key) => cli(['batch', task, key], JSON.stringify(plan))
-    const expected = { ok: true, done: 5, text: 'New results' }
+    const expected = {
+      ok: true,
+      done: 5,
+      code: 'ready',
+      outcome: 'ready',
+      steps: [
+        { op: 'fill', phase: 'committed' },
+        { op: 'select', phase: 'committed' },
+        { op: 'click', phase: 'dispatched' },
+        { op: 'expect', phase: 'ready' },
+        { op: 'read', phase: 'ready' },
+      ],
+      message: 'Expected target appeared.',
+      text: 'New results',
+    }
     const firstResult = await time('firstResult', async () => {
       await ui.click('approve')
       assert.equal((await cli(['wait', task, '5'])).state, 'running')
@@ -188,11 +198,16 @@ async function measure(index) {
     assert.equal(await active.evaluate(() => window.count), 1)
     const snap = () => cli(['snapshot', task, 'controls'])
     const controls = await time('snapshot', snap)
-    assert.deepEqual(controls.controls, [
-      ['searchbox', 'Search'],
-      ['select', 'Filter', 'Recent', 'Popular'],
-      ['button', 'Query'],
-    ])
+    assert.deepEqual(controls, {
+      ok: true,
+      done: 1,
+      outcome: 'ready',
+      controls: [
+        ['searchbox', 'Search'],
+        ['select', 'Filter', 'Recent', 'Popular'],
+        ['button', 'Query'],
+      ],
+    })
     const reset = () =>
       active.evaluate(() => (document.getElementById('result').textContent = 'Old results'))
     await reset()
@@ -215,12 +230,14 @@ async function measure(index) {
     assert.equal(await active.evaluate(() => window.count), 3)
     assert.equal(values.http, 1)
     const wait = cli(['handoff', task, 'confirm', '20'])
-    await ui.until('!!document.getElementById("take") && !!document.querySelector("#waiting i")')
+    await ui.until(
+      '!!document.querySelector("[data-op=take]") && !!document.querySelector(".waiting i")',
+    )
     await ui.click('take')
     await delay(150)
     assert.equal((await cli(['read', task])).code, 'manual')
     await ui.open()
-    await ui.until('!!document.getElementById("give")')
+    await ui.until('!!document.querySelector("[data-op=give]")')
     await shot('human')
     const response = await time('handoff', async () => {
       await ui.click('give')
@@ -228,7 +245,7 @@ async function measure(index) {
     })
     assert.equal(response.state, 'running')
     assert.deepEqual(await snap(), controls)
-    assert.ok((await time('finish', () => cli(['finish', task]))).ok)
+    assert.deepEqual(await time('finish', () => cli(['finish', task])), { ok: true, kept: false })
     values.golden = createHash('sha256')
       .update(JSON.stringify([controls, firstResult]))
       .digest('hex')
@@ -259,8 +276,8 @@ function summary(rows) {
 const ext = join(root, 'extension')
 const version = JSON.parse(await readFile(join(ext, 'manifest.json'))).version
 assert.equal(
-  execFileSync(resolve(root, 'drivemytab'), ['--version'], { encoding: 'utf8' }).trim(),
-  'DriveMyTab ' + version,
+  execFileSync(resolve(root, 'tabnip'), ['--version'], { encoding: 'utf8' }).trim(),
+  'Tabnip ' + version,
 )
 let bytes = 0
 for (const file of await readdir(ext, { recursive: true })) {
@@ -270,7 +287,7 @@ for (const file of await readdir(ext, { recursive: true })) {
 const rows = []
 for (let i = 0; i <= samples; i++) {
   const row = await measure(i)
-  assert.equal(row.golden, 'ddb9db1720a89bf6cbf41be0d391ed8d37aaaa978a58701fb25869a227c3242e')
+  assert.equal(row.golden, '112a08e913f58bc011577fc50291673bc10e7150297979fc6f501f591ecd29ed')
   if (i === samples) continue
   rows.push(row)
   console.log(
@@ -288,11 +305,11 @@ for (let i = 0; i <= samples; i++) {
 assert.equal(rows.length, samples)
 const data = {
   version,
-  url: 'drivemytab://local',
+  url: 'tabnip://local',
   rows,
   summary: summary(rows),
   extension: bytes,
-  cli: (await stat(join(root, 'drivemytab'))).size,
+  cli: (await stat(join(root, 'tabnip'))).size,
 }
 await writeFile(join(out, 'result.json'), JSON.stringify({ results: { A: data } }, null, 2))
 console.log(data.summary)

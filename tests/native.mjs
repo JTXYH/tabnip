@@ -1,20 +1,32 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { once } from 'node:events'
 import { performance } from 'node:perf_hooks'
 import assert from 'node:assert/strict'
 import { endianness } from 'node:os'
+import { archives } from '../scripts/archives.mjs'
+
+// Use the app from the build under test, even if dist contains an older build.
+export function cardServer() {
+  if (process.env.TABNIP_PACKAGE !== '1') return resolve('scripts/tabnip-card/mcp.mjs')
+  const { version } = JSON.parse(readFileSync('package.json'))
+  const checks = readFileSync('dist/SHA256SUMS', 'utf8')
+  const arch = checks.includes('-macos-universal.zip') ? 'universal' : process.arch
+  const { folder } = archives(resolve('dist'), version, arch)
+  return join(folder, 'Tabnip.app/Contents/Resources/card/mcp.mjs')
+}
 
 export const hex = (n) => randomBytes(n).toString('hex')
 export const binary =
-  process.env.DMT_PACKAGE === '1'
-    ? resolve('dist/drivemytab')
+  process.env.TABNIP_PACKAGE === '1'
+    ? resolve('dist/tabnip')
     : resolve(
         process.env.CARGO_TARGET_DIR || 'target',
         process.env.BENCH ? 'release' : 'debug',
-        'drivemytab',
+        'tabnip',
       )
 export const extensionId = 'abcdefghijklmnopabcdefghijklmnop'
 export function message(obj) {
@@ -23,16 +35,16 @@ export function message(obj) {
   header['writeUInt32' + endianness()](b.length)
   return Buffer.concat([header, b])
 }
-export async function environment() {
+export async function environment({ maxClients, lowFiles = false } = {}) {
   // Keep the socket under Darwin's 104-byte sun_path limit, even on CI.
-  const dir = await mkdtemp('/tmp/dmt-')
-  const env = { ...process.env, HOME: dir, DRIVEMYTAB_LANG: 'en' }
-  const root = join(dir, 'Library/Application Support/DriveMyTab')
+  const dir = await mkdtemp('/tmp/tabnip-')
+  const env = { ...process.env, HOME: dir, TABNIP_LANG: 'en' }
+  const root = join(dir, 'Library/Application Support/Tabnip')
   const manifest = join(
     dir,
-    'Library/Application Support/Google/Chrome/NativeMessagingHosts/com.drivemytab.host.json',
+    'Library/Application Support/Google/Chrome/NativeMessagingHosts/com.tabnip.host.json',
   )
-  const installed = join(root, 'drivemytab')
+  const installed = join(root, 'tabnip')
   const hosts = new Set()
   function cli(args, input = '', exe = binary) {
     return new Promise((resolve, reject) => {
@@ -49,8 +61,13 @@ export async function environment() {
       child.stdin.end(input)
     })
   }
-  async function start(profile = hex(6), proof = hex(32), code = '31415926', id = extensionId) {
-    const host = spawn(installed, ['chrome-extension://' + id + '/'], { env })
+  async function start(profile = hex(6), proof = hex(32), id = extensionId, confirmPair = true) {
+    const origin = 'chrome-extension://' + id + '/'
+    // Only the disposable host gets a small descriptor table. Do not change
+    // the runner's limits or those of the CLI processes used for the test.
+    const host = lowFiles
+      ? spawn('/bin/sh', ['-c', 'ulimit -n 25 && exec "$@"', 'test', installed, origin], { env })
+      : spawn(installed, [origin], { env })
     hosts.add(host)
     const exited = once(host, 'exit')
     let error = ''
@@ -72,6 +89,7 @@ export async function environment() {
         else arrived.push(item)
       }
     })
+    let pairRequest
     const receive = () =>
       new Promise((resolve, reject) => {
         const timer = setTimeout(
@@ -79,6 +97,7 @@ export async function environment() {
           5000,
         )
         const done = (obj) => {
+          if (obj.event === 'ready') pairRequest = obj.pairRequest
           clearTimeout(timer)
           resolve(obj)
         }
@@ -91,13 +110,14 @@ export async function environment() {
     function reply(req, result) {
       send({ v: 1, id: req.id, result })
     }
-    send({ v: 1, op: 'hello', profile, proof, code })
+    const confirm = (request = pairRequest) => send({ v: 1, op: 'confirmPair', request })
+    send({ v: 1, op: 'hello', profile, proof, confirmPair, maxClients })
     async function stop() {
       host.stdin.end()
       await exited
       hosts.delete(host)
     }
-    return { profile, proof, code, receive, send, reply, host, stop, exited }
+    return { profile, proof, confirm, receive, send, reply, host, stop, exited }
   }
   async function close() {
     for (const proc of hosts) {
@@ -112,13 +132,13 @@ export async function environment() {
   return { dir, root, manifest, installed, cli, start, close, env }
 }
 
-export async function paired(t) {
-  const env = await environment()
+export async function paired(t, options) {
+  const env = await environment(options)
   t.after(() => env.close())
   assert.equal((await env.cli(['install', extensionId])).ok, true)
   const server = await env.start()
   assert.equal((await server.receive()).paired, false)
-  assert.equal((await env.cli(['pair'], server.code)).ok, true)
+  server.confirm()
   assert.equal((await server.receive()).event, 'paired')
   return { ...env, ...server }
 }

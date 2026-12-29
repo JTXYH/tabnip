@@ -54,12 +54,61 @@ export async function popup(ctx, worker, out) {
     const clip = await read(
       '({width:document.body.offsetWidth,height:document.body.offsetHeight,x:0,y:0,scale:1})',
     )
-    assert.ok(clip.width <= 420 && clip.height <= 580)
+    assert.ok(clip.width <= 400 && clip.height <= 580)
+    if (await read('document.body.matches(".list-view, [data-phase=idle]")')) {
+      assert.equal(clip.width, 400)
+      assert.equal(await read('getComputedStyle(document.body).borderRadius'), '0px', filename)
+      assert.ok(
+        await read(`(() => {
+          const cards = document.querySelectorAll("#overview > .tile, #panel:not([hidden])")
+          return cards.length > 0 && [...cards].every(el => getComputedStyle(el).borderRadius === "14px")
+        })()`),
+        filename + ': task, idle and sharing cards must keep their rounded corners',
+      )
+      assert.ok(
+        await read(
+          '[document.body, document.querySelector("#overview")].every(el => el.scrollWidth <= el.clientWidth)',
+        ),
+        filename + ': popup must not scroll horizontally',
+      )
+      assert.ok(
+        await read(`[...document.querySelectorAll(".controls button, #actions button")]
+          .every(b => b.offsetHeight >= 24 && b.scrollWidth <= b.clientWidth && b.scrollHeight <= b.clientHeight)`),
+        filename + ': each action needs readable text and a usable target',
+      )
+    }
+    if (await read('document.body.classList.contains("list-view")')) {
+      assert.equal(await read('document.querySelector("header").offsetHeight'), 40, filename)
+      assert.ok(
+        await read(`(() => {
+          const header = document.querySelector("header").getBoundingClientRect()
+          const items = ["#taskCount", "#taskStatus", "#prefs"].map(s => document.querySelector(s))
+          const boxes = items.map(el => el.getBoundingClientRect())
+          return boxes.every((box, i) =>
+            box.width > 0 && box.height > 0 &&
+            box.top >= header.top && box.bottom <= header.bottom &&
+            box.left >= (i ? boxes[i - 1].right : header.left) && box.right <= header.right &&
+            Math.abs(box.top + box.height / 2 - (header.top + header.height / 2)) <= 2 &&
+            items[i].scrollWidth <= items[i].clientWidth && items[i].scrollHeight <= items[i].clientHeight
+          )
+        })()`),
+        filename + ': task count, status and settings must fit on one line without overlap',
+      )
+      assert.ok(
+        await read(`(() => {
+          const total = document.querySelectorAll("#overview > .tile").length
+          const title = document.querySelector("#counts #taskCount")
+          return total > 0 && title.getClientRects().length > 0 &&
+            Number.parseInt(title.textContent, 10) === total
+        })()`),
+        filename + ': the summary must count every visible task, including a single task',
+      )
+    }
     const { data } = await send('Page.captureScreenshot', { format: 'png', clip })
     await writeFile(
       join(
         out,
-        (process.env.DMT_DARK ? 'dark-' : '') +
+        (process.env.TABNIP_DARK ? 'dark-' : '') +
           (await read('document.documentElement.lang')) +
           '-' +
           filename +
@@ -70,13 +119,20 @@ export async function popup(ctx, worker, out) {
   }
   async function buttons() {
     return read(
-      `Array.from(document.querySelectorAll("button")).filter(el=>el.getClientRects().length).map(el=>{const r=el.getBoundingClientRect();return {id:el.id,label:el.innerText,x:r.x+r.width/2,y:r.y+r.height/2}})`,
+      `Array.from(document.querySelectorAll("button")).filter(el=>el.getClientRects().length).map(el=>{const r=el.getBoundingClientRect();return {id:el.id||el.dataset.op,label:el.innerText,x:r.x+r.width/2,y:r.y+r.height/2}})`,
     )
   }
-  async function click(id) {
-    const controls = await buttons()
-    const found = controls.find((el) => el.id === id)
-    if (!found) throw new Error('Cannot find ' + id + ' in ' + controls.map((el) => el.label))
+  async function click(id, task) {
+    const target = task ? `.tile[data-task="${task}"] [data-op="${id}"]` : `#${id}, [data-op="${id}"]`
+    const found = await read(`(() => {
+      const matches = [...document.querySelectorAll(${JSON.stringify(target)})].filter(el => el.getClientRects().length)
+      if (matches.length !== 1 || matches[0].disabled) return
+      const el = matches[0]
+      el.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+      const r = el.getBoundingClientRect()
+      return {x:r.x+r.width/2,y:r.y+r.height/2}
+    })()`)
+    if (!found) throw new Error('Expected one enabled button for ' + target)
     const { x, y } = found
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
     await send('Input.dispatchMouseEvent', {
@@ -97,9 +153,17 @@ export async function popup(ctx, worker, out) {
     }
     throw Error('Popup did not become ready')
   }
-  async function open(windowId) {
-    const current = await worker.evaluate(() => chrome.runtime.getContexts({ contextTypes: ['POPUP'] }))
-    if (!current.length)
+  async function open(windowId, fresh = false) {
+    const contexts = () => worker.evaluate(() => chrome.runtime.getContexts({ contextTypes: ['POPUP'] }))
+    // Headless Chrome can keep a toolbar popup alive across a tab switch.
+    // Reopen it to exercise the initial selection for a different active group.
+    if (fresh && (await contexts()).length) {
+      await attach()
+      await read('setTimeout(() => window.close(), 0)')
+      for (let i = 0; i < 50 && (await contexts()).length; i++) await delay(20)
+      assert.equal((await contexts()).length, 0)
+    }
+    if (!(await contexts()).length)
       await worker.evaluate(
         (id) => chrome.action.openPopup(id == null ? {} : { windowId: id }),
         windowId,

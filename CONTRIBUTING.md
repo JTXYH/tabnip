@@ -1,29 +1,76 @@
-# Contributing
+# Contributing to Tabnip
 
-All local builds use `0.0.1` until the first GitHub release. Use the commit or package SHA-256 to identify a particular build. Keep the version check in `scripts/guard.mjs` in sync when preparing that release.
+[English](#english) · [简体中文](#简体中文) · [Code of conduct](CODE_OF_CONDUCT.md)
 
-Read [the license](LICENSE), [security boundaries](SECURITY.md) and [test instructions](docs/testing.md) first. Contributions are distributed under the project license. Retain the license and attribution of third-party materials. Include only work you can distribute under these terms.
+## English
 
-1. Start with a small reproduction or describe the intended behavior. Use fictional sites, throwaway profiles and sample data.
-2. Make an isolated change. Keep protocol documentation, English and Chinese strings and both client implementations aligned.
-3. Add a regression test. Exercise cancellation, stale ownership and failure paths for any action that can change a page. Never run a browser fixture against your normal profile.
-4. Run formatting, checks, unit and native integration tests. Inspect the source diff, dependency locks and packaged files for private data. Include test results and any remaining gaps.
-5. Propose the change with a concise description and relevant screenshots from synthetic pages only. For security issues use private reporting.
+A minimal example, a clearer error message or a correction to the setup guide is a useful contribution. Read the [source-available license](LICENSE) before contributing. Submit only work you can distribute under those terms and retain third-party notices.
 
-Keep runtime permissions small. Changes to permissions, networking, input control, remote code or storage of page data require an explicit design discussion before release.
+### Before opening an issue
 
-## 项目结构
+- For a [bug](https://github.com/JTXYH/tabnip/issues/new?template=bug_report.md), give the smallest reproduction, expected and actual results, and versions. During the `0.0.1` preview, identify the exact build with a commit or ZIP checksum.
+- For a [feature](https://github.com/JTXYH/tabnip/issues/new?template=feature_request.md), describe what someone needs to do and how they would know it worked. Discuss changes to permissions, networking, page control or data retention before implementation.
+- Report vulnerabilities [privately](SECURITY.md#reporting-a-problem). Use synthetic examples throughout. Keep private browsing data, local paths, task grants and pairing files out of reports.
 
-| 位置 | 职责 |
+### Make and verify a change
+
+Work in a clean checkout on macOS, separate from any extension directory loaded by Chrome. Use Xcode, Node.js 22.14+ and Rust 1.88+ with rustfmt and Clippy. CI uses Node 24. From the project root, run the [local checks](#local-checks).
+
+| Area | Start with |
 | --- | --- |
-| `src/` | Rust 命令行、本机通信、消息边界和用户目录。 |
-| `extension/src/worker.ts` | 扩展事件与连接。 |
-| `extension/src/driver.ts` | 状态、控制权、交还回执和中断。 |
-| `extension/src/browser.ts` | 唯一可准备窗口、核验身份和调用 Chrome 脚本的位置。 |
-| `extension/src/page.ts` | 可序列化的隔离脚本，受限的读取和控件操作。 |
-| `extension/src/batch.ts` | 批量命令检查、执行和返回结果裁剪。 |
-| `extension/src/popup.ts`、`preview.ts`、`words.ts` | 插件面板、预览动画和中英文文案。 |
-| `extension/static/` | 扩展清单、图标、本地 HTML 和 CSS。 |
-| `scripts/`、`tests/` | 编译、打包、检查和测试。 |
+| CLI, registration and native transport | [Rust sources](src) · [Architecture in Chinese](docs/architecture.md) |
+| Extension, permissions and page actions | [Worker](extension/src/worker.ts) · [Task state](extension/src/driver.ts) · [Page](extension/src/page.ts) |
+| Mac app and Chrome UI | [Mac app](macos) · [Popup](extension/src/popup.ts) · [Languages](extension/src/words.ts) |
+| Progress in chat | [Card service](scripts/tabnip-card) · [Agent guide](skills/tabnip/SKILL.md) · [Integration test](tests/card.integration.mjs) |
+| Building, packaging and tests | [Scripts](scripts) · [Test guide](docs/testing.md) · [Distribution](docs/release.md) |
 
-请先读许可和安全说明，使用模拟数据复现问题，补齐相关测试，核对中英文界面和权限变化。在提交说明里写清验证范围，别附个人资料或密钥。不要直接修改 `dist` 下生成的文件。
+### Local checks
+
+```sh
+npm ci --ignore-scripts
+npm run format:check
+npm run check
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+npm test
+npm run test:bridge
+```
+
+These checks use local fixtures and do not start Chrome. Browser tests are [separate and opt-in](docs/testing.md#optional-browser-fixture). Use an isolated test profile and a local sample page. If you change the card, check the [approval and handoff flow](docs/testing.md#chat-card) and report real-client observations separately.
+
+### Pull requests
+
+1. For every reported bug, reproduce it in an isolated regression test and see the test fail before editing the implementation. Keep the test and verify it passes after the fix. For page actions cover cancellation, expired control and failure after a click. Leave generated files out of the diff.
+2. Update both READMEs. For setup changes keep the [English](AI_INSTALL.md) and [Chinese](AI_INSTALL.zh-CN.md) AI guides in sync. For daily tasks update the [agent guide](skills/tabnip/SKILL.md). Use synthetic screenshots in both languages for visible changes. Keep `0.0.1` until the first release.
+3. Summarize the user impact, checks run and any gaps. Review changed permissions, dependency locks and examples for private data. For a packaging change, verify both archives against the [release checklist](docs/release.md).
+
+## 简体中文
+
+一个能复现问题的小例子、一句更清楚的报错或一处安装说明修正都很有用。参与前请读[源码可见许可](LICENSE)和[行为准则](CODE_OF_CONDUCT.md#简体中文)。只提交你有权按项目许可分发的内容，并保留第三方声明。
+
+### 提交反馈前
+
+- [报告问题](https://github.com/JTXYH/tabnip/issues/new?template=bug_report.md)时写清最短复现步骤、预期、实际结果和版本。开发预览版统一使用 `0.0.1`，请另附提交号或安装包摘要以便区分构建。
+- [提出建议](https://github.com/JTXYH/tabnip/issues/new?template=feature_request.md)时说明使用场景和验收方式。涉及新增权限、联网、网页控制或数据保留时，先讨论影响。
+- 安全问题请按[安全策略](SECURITY.md#中文)私下报告。使用模拟数据，删掉私人网址、本机路径、任务凭据和配对文件。
+
+### 修改与验证
+
+在 macOS 上使用独立的源码副本，避开 Chrome 实际加载的扩展目录。需要 Xcode、Node.js 22.14+、Rust 1.88+、rustfmt 和 Clippy。持续集成使用 Node 24。在仓库根目录执行上面的[本地检查](#local-checks)。
+
+| 内容 | 从这里看起 |
+| --- | --- |
+| 命令行、登记和本机通信 | [Rust 源码](src) · [运行原理](docs/architecture.md) |
+| 扩展、权限和网页操作 | [后台事件](extension/src/worker.ts) · [任务状态](extension/src/driver.ts) · [页面脚本](extension/src/page.ts) |
+| Mac 应用和扩展界面 | [Mac 应用](macos) · [弹窗](extension/src/popup.ts) · [中英文文案](extension/src/words.ts) |
+| 对话卡片 | [卡片服务](scripts/tabnip-card) · [AI 指南](skills/tabnip/SKILL.md) · [集成测试](tests/card.integration.mjs) |
+| 构建、打包与测试 | [脚本](scripts) · [测试指南](docs/testing.md#中文验证要点) · [打包与发布](docs/release.md) |
+
+常规检查使用模拟数据，不启动 Chrome。[浏览器实测](docs/testing.md#中文验证要点)单独运行，须使用获准的隔离配置和本机示例页。修改卡片时，核对等待审批、接管和交还，并单独记录真实对话客户端里的结果。
+
+### 提交合并请求
+
+1. 每个真实故障都先写能复现的隔离回归用例，确认旧实现会失败，再修复源码并保留用例。提交前重跑，别提交构建产物。涉及网页操作时，覆盖取消、控制权过期和点击后失败的情况。
+2. 同步两份 README。安装流程改动要同时更新[中文](AI_INSTALL.zh-CN.md)和[英文](AI_INSTALL.md) AI 安装指南。日常操作改动更新[操作指南](skills/tabnip/SKILL.md)。界面变化时用模拟数据更新对应截图。首次发布前保持 `0.0.1`。
+3. 写清用户能看到的变化、通过的检查和未验证的部分。核对权限、依赖锁文件和示例中的隐私信息。涉及打包时，按[发布清单](docs/release.md)检查两个压缩包。

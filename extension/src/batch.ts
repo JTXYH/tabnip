@@ -1,19 +1,26 @@
+import { defaults, protocolLimits, validLimit } from './limits.js'
 import {
   allowsRole,
+  evidence,
   boundedText,
   fail,
-  integer,
+  isExpectation,
+  matchingControls,
   safeNavigation,
   safeValue,
-  type Action,
+  scrolled,
+  tagReceipt,
+  type BatchProgress,
+  type Expectation,
   type Reply,
   type Request,
   type Snapshot,
+  type TagReceipt,
   type Task,
 } from './protocol.js'
 
-type Call = (op: Request['op'], args: Request['args']) => Promise<Reply>
-type Step = [Action | 'read' | 'expect', ...unknown[]]
+type Call = (op: Request['op'], args: Request['args'], latestStart: number) => Promise<Reply>
+type Step = [BatchProgress['op'], ...unknown[]]
 function valid(s: unknown, origin: string): s is Step {
   if (!Array.isArray(s)) return false
   const [op, a, b] = s
@@ -29,18 +36,23 @@ function valid(s: unknown, origin: string): s is Step {
     case 'open':
       return s.length === 2 && safeNavigation(a, origin)
     case 'fill':
+      return (
+        (s.length === 3 || (s.length === 4 && (s[3] === 'enter' || s[3] === 'comma'))) &&
+        boundedText(a, 96) &&
+        safeValue(b)
+      )
     case 'select':
       return s.length === 3 && boundedText(a, 96) && safeValue(b)
     case 'scroll':
       return s.length === 2 && (a === 'up' || a === 'down')
     case 'expect':
-      return (s.length === 2 || (s.length === 3 && integer(b, 1, 20))) && boundedText(a, 128)
+      return (s.length === 2 || (s.length === 3 && validLimit('expectSeconds', b))) && isExpectation(a)
     default:
       return false
   }
 }
 
-function compact(page: Snapshot, mode: unknown, filter: unknown): Reply {
+export function compact(page: Snapshot, mode?: unknown, filter?: unknown): Reply {
   const include = (value: string) =>
     typeof filter !== 'string' || value.toLowerCase().includes(filter.toLowerCase())
   const reply: Reply = { ok: true }
@@ -48,15 +60,21 @@ function compact(page: Snapshot, mode: unknown, filter: unknown): Reply {
   if (mode !== 'controls') {
     const lines = page.text.split('\n').filter(include)
     const content = lines.join('\n')
-    reply.text = content.slice(0, 1600).replace(/[\ud800-\udbff]$/u, '')
-    more ||= content.length > 1600
+    reply.text = content.slice(0, protocolLimits.snapshotChars).replace(/[\ud800-\udbff]$/u, '')
+    more ||= content.length > protocolLimits.snapshotChars
   }
   if (mode !== 'text') {
     // Geometry, full URLs, input values and transient action IDs stay inside the extension.
-    let remaining = 1600
+    let remaining = protocolLimits.snapshotChars
     reply.controls = []
     for (const c of page.controls.filter((c) => include(c.label))) {
-      const values = [c.role, c.label, ...(c.options ?? []).slice(0, 6)]
+      const values = [
+        c.role,
+        c.label,
+        ...(c.checked === undefined
+          ? (c.options ?? []).slice(0, 6)
+          : [c.checked ? 'checked' : 'unchecked']),
+      ]
       remaining -= values.join(' ').length
       if (remaining < 0) {
         more = true
@@ -72,12 +90,18 @@ function compact(page: Snapshot, mode: unknown, filter: unknown): Reply {
 
 // This is a finite instruction list, not an interpreter. Validate the entire
 // plan before the first read. The same per-action guards apply on every step.
-export async function runBatch(t: Task, args: Request['args'], call: Call): Promise<Reply> {
+export async function runBatch(
+  t: Task,
+  args: Request['args'],
+  dispatch: Call,
+  onStep?: (progress: BatchProgress) => void,
+  expectSeconds = defaults.expectSeconds,
+  onResult?: (op: BatchProgress['op'], result: Reply) => void,
+): Promise<Reply> {
   const { steps, batch } = args
   if (
     !Array.isArray(steps) ||
     steps.length < 1 ||
-    steps.length > 16 ||
     typeof batch !== 'string' ||
     !/^[a-zA-Z0-9_-]{1,24}$/.test(batch)
   )
@@ -88,38 +112,93 @@ export async function runBatch(t: Task, args: Request['args'], call: Call): Prom
     if (!valid(s, t.origin)) return { ...fail('batch'), at: i + 1 }
     const op = s[0]
     if (op !== 'read' && !t.interact) return { ...fail('scope'), at: i + 1 }
-    if (op !== 'read' && op !== 'expect' && ++writes > 100) return fail('limit')
+    if (op !== 'read' && op !== 'expect' && ++writes > (t.maxActions ?? defaults.maxActions))
+      return fail('limit')
     if (op === 'read' && i !== steps.length - 1) return { ...fail('batch'), at: i + 1 }
-    if ((op === 'open' || op === 'click') && steps[i + 1]?.[0] !== 'expect')
-      return { ...fail('batch'), at: i + 1 }
     if (op === 'expect') {
-      if (!['click', 'open'].includes(steps[i - 1]?.[0])) return { ...fail('batch'), at: i + 1 }
-      budget += Number(s[2] ?? 8)
+      const condition = s[1]
+      const previous = steps[i - 1]?.[0]
+      const allowed = evidence(condition)
+        ? 'saved' in condition
+          ? ['click', 'fill', 'select']
+          : 'uploaded' in condition
+            ? []
+            : ['click']
+        : ['click', 'open']
+      if (!allowed.includes(previous)) return { ...fail('batch'), at: i + 1 }
+      budget += Number(s[2] ?? expectSeconds)
     }
   }
-  if (budget > 24 || new TextEncoder().encode(JSON.stringify(steps)).length > 8192) return fail('batch')
   const prefix = 'b' + batch.length + '_' + batch + '_'
   if (steps[0][0] !== 'read' && t.actions.some((id) => id.startsWith(prefix))) return fail('duplicate')
+  // Only explicitly requested checks reserve time in the batch budget.
+  const deadline =
+    Date.now() + Math.max(protocolLimits.batchBaseMs, budget * 1000 + protocolLimits.batchOverheadMs)
+  const call = (op: Request['op'], args: Request['args']) => dispatch(op, args, deadline - budget * 1000)
   let result: Reply = { ok: true }
-  const stopped = (done: number, { code, state, reason }: Reply): Reply => ({
-    ...fail(code ?? 'unknown'),
+  let code: 'dispatched' | 'ready' | undefined
+  let scroll: Reply['scroll']
+  let tags: TagReceipt | undefined
+  let urls: string[] | undefined
+  const dispatched: number[] = []
+  const stopped = (done: number, error: Reply): Reply => ({
+    ...fail(error.code ?? 'unknown'),
     at: done + 1,
     done,
-    state,
-    reason,
+    state: error.state,
+    reason: error.reason,
+    ...(dispatched.length ? { dispatched } : {}),
+    ...(error.outcome ? { outcome: error.outcome } : {}),
+    ...tags,
+    ...(error.unmatched !== undefined
+      ? {
+          unmatched: error.unmatched,
+          seconds: error.seconds,
+          text: error.text,
+          controls: error.controls,
+          more: error.more,
+          readError: error.readError,
+        }
+      : {}),
   })
   for (const [i, step] of steps.entries()) {
-    const [op, value, extra] = step as Step
+    const [op, value, extra, commit] = step as Step
+    // Do not click or edit the old row when a requested scroll made no progress.
+    if (scroll && !scrolled(scroll) && op !== 'read' && op !== 'scroll')
+      return { ...stopped(i, fail('scroll_unchanged')), scroll }
+    // Internal control lookups and retries belong to the same user-requested step.
+    if (steps.length > 1) onStep?.({ step: i + 1, total: steps.length, op })
     const action = prefix + i
-    if (op === 'expect') result = await call('expect', { text: value, seconds: extra ?? 8 })
-    else {
+    if (op === 'expect') {
+      const seconds = Number(extra ?? expectSeconds)
+      result = await call('expect', { expected: value, seconds })
+      budget -= seconds
+    } else {
       const controlsOnly =
         op === 'fill' || op === 'select' || op === 'scroll' || (op === 'read' && value === 'controls')
-      const read = await call('read', { offset: 0, viewport: true, controlsOnly })
+      const find = op === 'click' || op === 'fill' || op === 'select' || (op === 'read' && !!extra)
+      const next = steps[i + 1]
+      const expected: Expectation | undefined = next?.[0] === 'expect' ? next[1] : undefined
+      const read = await call('read', {
+        offset: 0,
+        viewport: true,
+        controlsOnly,
+        textOnly: op === 'read' && value === 'text',
+        filter: op === 'read' ? extra : undefined,
+        find,
+        matchLabel: find && op !== 'read' ? value : undefined,
+        expected,
+        forAction: op !== 'read',
+      })
       if (!read.ok || !read.page) return stopped(i, read)
       const page = read.page
-      if ((op === 'click' || op === 'open') && page.text.includes(steps[i + 1][1]))
-        return { ...fail('stale'), at: i + 1, done: i }
+      if (expected && !evidence(expected)) {
+        const present =
+          typeof expected === 'string'
+            ? page.text.includes(expected)
+            : matchingControls(page, expected).length > 0
+        if (present || page.incompleteControls) return stopped(i, fail('stale'))
+      }
       if (op === 'read') result = compact(page, value, extra)
       else if (op === 'scroll')
         result = await call('scroll', { action, view: page.view, direction: value })
@@ -127,21 +206,51 @@ export async function runBatch(t: Task, args: Request['args'], call: Call): Prom
       else {
         const matches = page.controls.filter((c) => allowsRole(op, c.role) && c.label === value)
         if (page.next || page.incompleteControls || matches.length !== 1)
-          return {
-            ...fail(
+          return stopped(
+            i,
+            fail(
               matches.length === 0 && !page.next && !page.incompleteControls ? 'not_found' : 'ambiguous',
             ),
-            at: i + 1,
-            done: i,
+          )
+        result = await call(op, {
+          action,
+          ref: matches[0]!.ref,
+          value: extra,
+          ...(commit ? { commit } : {}),
+          ...(evidence(expected) ? { expected } : {}),
+        })
+        if (op === 'fill') {
+          const receipt = tagReceipt(extra, result, commit, matches[0]!.label)
+          if (receipt) {
+            // Replace the entire receipt, including absent fields, so a
+            // failed second tag edit cannot inherit the first one's chips.
+            tags = receipt.tags
+            if (result.ok && !receipt.confirmed) return stopped(i, fail('unconfirmed'))
           }
-        result = await call(op, { action, ref: matches[0]!.ref, value: extra })
+        }
       }
     }
+    onResult?.(op, result)
     if (!result.ok) return stopped(i, result)
+    // A snapshot may still show the old page. Only an explicit check confirms
+    // the latest click or navigation, and the next dispatch resets that result.
+    if (op === 'click' || op === 'open') {
+      code = 'dispatched'
+      dispatched.push(i + 1)
+    }
+    if (op === 'expect') {
+      code = 'ready'
+      if (result.urls) urls = result.urls
+    }
+    if (result.scroll) scroll = result.scroll
   }
   return {
     ok: true,
     done: steps.length,
+    ...(urls ? { urls } : {}),
+    ...(code ? { code } : {}),
+    ...tags,
+    ...(scroll ? { scroll } : {}),
     text: result.text,
     controls: result.controls,
     more: result.more,

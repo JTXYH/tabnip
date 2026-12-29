@@ -20,10 +20,14 @@ execFileSync(process.execPath, [resolve('node_modules/typescript/bin/tsc')], { s
 const css = readFileSync('extension/static/popup.css', 'utf8')
 const theme = readFileSync('extension/static/theme.css', 'utf8')
 const options = readFileSync('extension/static/options.css', 'utf8')
+const styles = css + theme + options
 cpSync('extension/static', out, {
   recursive: true,
-  filter: (p) =>
-    !p.endsWith('theme.css') && (!p.endsWith('.svg') || (css + options).includes(p.split('/').at(-1))),
+  filter: (p) => {
+    if (p.endsWith('theme.css')) return false
+    if (p.endsWith('.svg') || p.includes('/scenes/')) return styles.includes(p.split('/').at(-1))
+    return true
+  },
 })
 copyFileSync('LICENSE', out + '/LICENSE')
 // Only include typography used by the packaged UI. Fail on upstream format changes.
@@ -48,7 +52,7 @@ copyFileSync('node_modules/@material/web/LICENSE', out + '/LICENSE-Material.txt'
 // Keep each module separate. The page entry point must serialize into an
 // isolated world without closing over a bundler runtime.
 await Promise.all(
-  readdirSync(out)
+  readdirSync(out, { recursive: true, encoding: 'utf8' })
     .filter((name) => /\.(js|css)$/.test(name))
     .map(async (name) => {
       const file = resolve(out, name)

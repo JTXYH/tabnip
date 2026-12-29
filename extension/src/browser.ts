@@ -1,6 +1,9 @@
 import { execute, type PageInput, type PageOutput } from './page.js'
-import { pattern, random, type Slot, type Identity, type Reason } from './protocol.js'
+import { protocolLimits } from './limits.js'
+import { pattern, random, safeNavigation, type Slot, type Identity, type Reason } from './protocol.js'
+import { executeUpload } from './upload.js'
 import { sites } from './sites.js'
+import { webProtocol } from './web.js'
 
 export class Unsafe extends Error {
   constructor(public readonly reason: Reason) {
@@ -10,11 +13,12 @@ export class Unsafe extends Error {
 
 export type Guard = () => void
 export interface PageBridge {
-  begin(url: string, guard: Guard): Promise<Identity>
+  begin(url: string, guard: Guard, title: string): Promise<Identity>
+  watch(page: Identity, guard: Guard): Promise<void>
   show(page: Identity, guard: Guard): Promise<void>
   minimize(page: Identity, origin: string, guard: Guard): Promise<void>
   check(page: Identity, origin: string): Promise<void>
-  close(page: Identity, origin: string, guard: Guard): Promise<void>
+  close(page: Identity, origin: string, guard: Guard, discardRedirect?: boolean): Promise<void>
   execute(
     page: Identity,
     input: PageInput,
@@ -28,32 +32,135 @@ function sameOrigin(address: string | undefined, origin: string) {
   if (!address) return false
   try {
     const url = new URL(address)
-    return url.origin === origin && !url.username && !url.password && url.protocol === 'https:'
+    return url.origin === origin && !url.username && !url.password && webProtocol(url.protocol)
   } catch {
     return false
   }
 }
 
-async function identity(page: Slot | Identity, minimized = true) {
+// Keep tab selection, identity checks and dispatch in the same turn. Do not
+// hold this queue across page reads, load waits, whole batches or transfers.
+let strip = Promise.resolve()
+function withStrip<T>(fn: () => Promise<T>): Promise<T> {
+  const result = strip.then(fn)
+  strip = result.then(
+    () => {},
+    () => {},
+  )
+  return result
+}
+
+const members = new Map<number, Identity>()
+const retired = new WeakSet<Identity>()
+// A tab can be watched while the agent works. Ownership changes only
+// through the task driver, independently of Chrome's active tab and focus.
+const controlled = new Map<number, Identity>()
+const raisedForTakeover = new Set<number>()
+const hasController = (win: number) => [...controlled.values()].some((p) => p.win === win)
+function releaseControl(page: Identity) {
+  if (controlled.get(page.tab) !== page) return
+  controlled.delete(page.tab)
+  if (!hasController(page.win)) raisedForTakeover.delete(page.win)
+}
+
+export function agentTab(page: Identity, tab: chrome.tabs.Tab) {
+  return !controlled.has(page.tab) && taskTab(page, tab)
+}
+
+// Identity for the handoff UI, including while the human owns the tab.
+// Page reads and actions must still pass the stricter agentTab gate.
+export function taskTab(page: Identity, tab: chrome.tabs.Tab) {
+  return (
+    members.get(page.tab) === page &&
+    !retired.has(page) &&
+    tab.id === page.tab &&
+    tab.windowId === page.win &&
+    tab.groupId === page.group &&
+    !tab.pinned &&
+    !tab.incognito &&
+    !tab.discarded &&
+    !tab.frozen
+  )
+}
+export function retirePage(page: Identity) {
+  // Keep the tab for the user. It can be a neighbor, never an action target.
+  retired.add(page)
+  releaseControl(page)
+}
+export function forgetTab(tab: number) {
+  const page = controlled.get(tab)
+  if (page) releaseControl(page)
+  members.delete(tab)
+}
+export function knownTab(tab: number) {
+  return members.has(tab)
+}
+export const taskTabs = () => members.size
+
+// Session recovery may restore only previously bound tab/group pairs.
+// Group names and colors are cosmetic and never confer ownership.
+export function recoverMembers(pages: Identity[], human: Identity[] = []) {
+  members.clear()
+  controlled.clear()
+  raisedForTakeover.clear()
+  for (const page of pages) {
+    if (Number.isSafeInteger(page.group) && page.group >= 0) members.set(page.tab, page)
+  }
+  for (const page of human) {
+    if (members.get(page.tab) !== page || retired.has(page)) continue
+    controlled.set(page.tab, page)
+  }
+}
+
+async function identity(
+  page: Slot | Identity,
+  mode: 'minimized' | 'manual' | 'task' = 'minimized',
+  blank?: number,
+) {
   const win = await chrome.windows.get(page.win, { populate: true })
-  const active = 'tab' in page ? page.tab : page.anchor
-  const anchor = win.tabs?.find((tab) => tab.id === page.anchor)
-  const tab = win.tabs?.find((tab) => tab.id === active)
+  const tabs = win.tabs
+  const anchor = tabs?.find((tab) => tab.id === page.anchor)
+  const tab = 'tab' in page ? tabs?.find((t) => t.id === page.tab) : anchor
   if (
     win.id !== page.win ||
     win.type !== 'normal' ||
     win.incognito ||
+    !tabs ||
     !anchor ||
+    anchor.groupId !== -1 ||
     (anchor.pendingUrl && anchor.pendingUrl !== page.url) ||
     anchor.discarded ||
     !tab ||
-    win.tabs?.length !== ('tab' in page ? 2 : 1) ||
-    !tab.active ||
-    win.tabs.some((t) => t.windowId !== page.win || t.pinned || t.groupId !== -1)
+    ('tab' in page && (members.get(page.tab) !== page || retired.has(page))) ||
+    !tabs.some((t) => t.active) ||
+    tabs.length !== members.size + (blank === undefined ? 1 : 2) ||
+    tabs.some((t) => {
+      if (t.windowId !== page.win || t.pinned || t.id === undefined) return true
+      if (t.id === page.anchor) return false
+      if (t.id === blank) return t.groupId !== -1
+      const member = members.get(t.id)
+      return (
+        !member ||
+        member.group !== t.groupId ||
+        member.win !== page.win ||
+        member.anchor !== page.anchor ||
+        member.url !== page.url
+      )
+    })
   )
     throw new Unsafe('moved')
-  if (minimized && (win.state !== 'minimized' || win.focused)) throw new Unsafe('window')
-  return tab
+  const minimized = win.state === 'minimized'
+  const visible = !minimized || win.focused
+  if (mode === 'minimized' && visible) throw new Unsafe('window')
+  if (mode === 'task' && 'tab' in page && controlled.has(page.tab)) throw new Unsafe('window')
+  if ('tab' in page) {
+    const group = await chrome.tabGroups.get(page.group)
+    if (group.id !== page.group || group.windowId !== page.win || group.shared) throw new Unsafe('moved')
+  }
+  // Select tabs inside the task window only. Never replace a live preview
+  // or a human's tab, even if they minimized it during a handoff.
+  const canSelect = (!visible || anchor.active) && !hasController(page.win)
+  return { tab, visible, minimized, canSelect }
 }
 
 async function ownAnchor(slot: Slot) {
@@ -61,17 +168,26 @@ async function ownAnchor(slot: Slot) {
   if (!contexts.some((c) => c.documentUrl === slot.url && c.frameId === 0)) throw new Unsafe('moved')
 }
 
-// An owned standby window can be visible without being available for a
-// background task. Focus and size changes must not erase its identity.
+// Readiness is about the verified workspace. Restoring a prepared window
+// to watch a task does not revoke that approval or authorize a different tab.
 let slot: Slot | undefined
 let ready = false
+let visible = false
 let revision = 0
 export const standby = () => slot
 export const prepared = () => (ready ? slot : undefined)
+export const preparedFor = (page: Identity) => prepared()?.win === page.win
+export const windowVisible = () => visible
 async function park(next?: Slot, minimized = true) {
   revision++
+  if (!next) {
+    for (const tab of members.keys()) controlled.delete(tab)
+    members.clear()
+    if (slot) raisedForTakeover.delete(slot.win)
+  }
   slot = next
-  ready = !!next && minimized
+  ready = !!next && (minimized || members.size > 0)
+  visible = !!next && !minimized
   if (next) await chrome.storage.session.set({ slot: next })
   else await chrome.storage.session.remove('slot')
 }
@@ -93,106 +209,203 @@ async function idleWindows(): Promise<Slot[]> {
   return candidates
 }
 
-async function minimized(s: Slot) {
-  const [available] = await Promise.all([
-    identity(s).then(
-      () => true,
-      (e) => {
-        if (e instanceof Unsafe && e.reason === 'window') return false
-        throw e
-      },
-    ),
-    ownAnchor(s),
-  ])
-  return available
+export function restoreSlot(value = slot, discover = false) {
+  const ticket = ++revision
+  return withStrip(() => refresh(value, discover, ticket))
 }
 
-export async function restoreSlot(value = slot, discover = false) {
-  const ticket = ++revision
+async function refresh(value: Slot | undefined, discover: boolean, ticket: number) {
   const candidates = value ? [value] : discover ? await idleWindows() : []
-  let visible: Slot | undefined
+  let open: Slot | undefined
   for (const candidate of candidates) {
-    let background
+    let state
     try {
-      background = await minimized(candidate)
+      ;[state] = await Promise.all([identity(candidate, 'manual'), ownAnchor(candidate)])
     } catch {
       continue
     }
     if (ticket !== revision) return
-    if (background) {
+    if (!state.visible) {
       if (slot !== candidate) await park(candidate)
-      else ready = true
+      else {
+        ready = true
+        visible = false
+      }
       return
     }
-    visible ??= candidate
+    open ??= candidate
   }
   if (ticket !== revision) return
-  if (visible !== slot || (!visible && value)) await park(visible, false)
-  else ready = false
+  // An invalid live window must not be replaced underneath another task.
+  if (!open && members.size) {
+    ready = false
+    visible = false
+    return
+  }
+  if (open !== slot || (!open && value)) await park(open, false)
+  else visible = !!open
 }
 export async function invalidateSlot(win: number) {
   if (win === slot?.win) await park()
 }
-export async function releaseSlot() {
+
+export async function releaseSlot(onFinish?: () => boolean) {
   const s = slot
   if (!s) return
-  await ownAnchor(s)
-  await identity(s)
-  if (slot !== s) throw new Unsafe('moved')
-  await park()
-  await chrome.tabs.remove(s.anchor)
+  await withStrip(async () => {
+    if (slot !== s || members.size) throw new Unsafe('moved')
+    await ownAnchor(s)
+    await identity(s, onFinish ? 'manual' : 'minimized')
+    if (slot !== s || members.size || (onFinish && !onFinish())) throw new Unsafe('moved')
+    await chrome.tabs.remove(s.anchor)
+    if (slot === s) await park()
+  })
 }
 
-// Only an explicit setup action can prepare a window. CLI commands cannot
-// create a window. Reuse this inert extension tab after each successful finish.
-export async function prepareSlot(selected?: Slot) {
-  if (selected) {
-    // A recovery click can only minimize the exact local document clicked.
+// Chrome may restore several standby documents. Only a singleton extension
+// tab, or the current workspace with its original groups, can be closed.
+// A stopped task belongs to the user even if its group is still present.
+async function disconnectTargets(pages: Identity[]) {
+  const candidates = await idleWindows()
+  const targets = await Promise.all(
+    candidates.map(async (s) => {
+      try {
+        const current = slot?.win === s.win
+        if (current && (slot?.anchor !== s.anchor || slot.url !== s.url)) return
+        const active = pages.filter((p) => current && p.win === s.win)
+        const win = await chrome.windows.get(s.win, { populate: true })
+        const tabs = win.tabs
+        if (
+          win.id !== s.win ||
+          win.type !== 'normal' ||
+          win.incognito ||
+          !tabs ||
+          tabs.length !== active.length + 1
+        )
+          return
+        const anchor = tabs.find((tab) => tab.id === s.anchor)
+        if (
+          !anchor ||
+          anchor.windowId !== s.win ||
+          anchor.groupId !== -1 ||
+          anchor.pinned ||
+          anchor.incognito ||
+          anchor.discarded ||
+          anchor.frozen ||
+          (anchor.pendingUrl && anchor.pendingUrl !== s.url)
+        )
+          return
+        for (const p of active) {
+          const tab = tabs.find((tab) => tab.id === p.tab)
+          if (!tab || p.anchor !== s.anchor || p.url !== s.url || !taskTab(p, tab)) return
+          const group = await chrome.tabGroups.get(p.group)
+          if (group.id !== p.group || group.windowId !== s.win || group.shared) return
+        }
+        await ownAnchor(s)
+        const ids = active.map((p) => p.tab).sort((a, b) => a - b)
+        return { ...s, ids: [...ids, s.anchor] }
+      } catch {
+        // An unverifiable or already closed window is never a deletion target.
+        return
+      }
+    }),
+  )
+  return targets.filter((target) => target !== undefined).sort((a, b) => a.win - b.win)
+}
+
+export async function planWindowClosure(pages: Identity[]) {
+  const targets = await withStrip(() => disconnectTargets(pages))
+  return {
+    count: targets.length,
+    tabs: targets.reduce((n, target) => n + target.ids.length - 1, 0),
+    close(begin: () => void) {
+      return withStrip(async () => {
+        const current = await disconnectTargets(pages)
+        if (JSON.stringify(current) !== JSON.stringify(targets)) throw Error('stale')
+        const ids = current.flatMap((target) => target.ids)
+        const before = slot
+        begin()
+        if (!ids.length) return
+        // Never use windows.remove: it could also close a new personal tab.
+        await chrome.tabs.remove(ids)
+        if (before && before === slot && ids.includes(before.anchor)) await park()
+      })
+    },
+  }
+}
+
+// Hiding a verified window is independent of task ownership. Keep the same
+// anchor, groups and handoffs, even when the native host is disconnected.
+export function minimizeStandby(selected: Slot) {
+  const current = slot
+  return withStrip(async () => {
     if (
       !idleAddress(selected.url) ||
-      (slot && (slot.win !== selected.win || slot.anchor !== selected.anchor))
+      (current
+        ? current.win !== selected.win ||
+          current.anchor !== selected.anchor ||
+          current.url !== selected.url
+        : members.size > 0)
     )
       throw new Unsafe('moved')
-    await restoreSlot(selected)
-    if (slot !== selected) throw new Unsafe('moved')
-  } else await restoreSlot()
+    const [state] = await Promise.all([identity(selected, 'manual'), ownAnchor(selected)])
+    if (slot !== current || !state.tab.active) throw new Unsafe('moved')
+    if (state.visible) await chrome.windows.update(selected.win, { state: 'minimized' })
+    await waitMinimized(selected)
+    await ownAnchor(selected)
+    if (slot !== current) throw new Unsafe('moved')
+    // Recovery after an unpacked extension reload, only for an empty window.
+    if (!current) return park(selected)
+    ready = true
+    visible = false
+  })
+}
+
+// A task can prepare an empty workspace, never hide an existing visible window.
+export async function prepareSlot(automatic = false) {
+  if (members.size) throw new Unsafe('moved')
+  await restoreSlot()
   if (!slot) await restoreSlot(undefined, true)
   if (slot) {
-    if (ready) return
-    // Only a user clicking "Minimize & resume" can minimize this window.
-    const s = slot
-    await Promise.all([ownAnchor(s), identity(s, false)])
-    if (slot !== s) throw new Unsafe('moved')
-    await chrome.windows.update(s.win, { state: 'minimized' })
-    await waitMinimized(s)
-    await ownAnchor(s)
-    if (slot !== s) throw new Unsafe('moved')
-    ready = true
-    return
+    if (ready && (!visible || automatic)) return
+    if (automatic) throw new Unsafe('window')
+    return minimizeStandby(slot)
   }
-  const before = await chrome.windows.getLastFocused()
+  await park(await createSlot())
+}
+
+async function createSlot(): Promise<Slot> {
+  // With no Chrome windows open there may be no last-focused window.
+  // Window metadata is enough to check focus without reading personal tabs.
+  const before = await chrome.windows.getAll()
+  const focused = before.find((w) => w.focused)
   const url = chrome.runtime.getURL('idle.html') + '?slot=' + random(12)
-  const win = await chrome.windows.create({ type: 'normal', url, state: 'minimized', focused: false })
+  const win = await chrome.windows.create({
+    type: 'normal',
+    url,
+    state: 'minimized',
+    focused: false,
+  })
   const anchor = win?.tabs?.[0]?.id
   if (
     win?.id === undefined ||
     anchor === undefined ||
     win.tabs?.length !== 1 ||
-    win.id === before.id ||
+    before.some((w) => w.id === win.id) ||
     win.incognito ||
     win.focused
   )
     throw new Unsafe('window')
-  const fresh = { win: win.id, anchor, url }
+  const fresh: Slot = { win: win.id, anchor, url }
   if (win.state !== 'minimized') {
     // Some macOS builds initially return a normal unfocused window.
-    await identity(fresh, false)
+    await identity(fresh, 'manual')
     if ((await chrome.windows.get(win.id)).focused) throw new Unsafe('window')
     await chrome.windows.update(win.id, { state: 'minimized' })
   }
   await waitMinimized(fresh)
-  const after = await chrome.windows.getLastFocused()
-  if (after.focused && (after.id !== before.id || after.id === fresh.win)) throw new Unsafe('window')
+  const after = (await chrome.windows.getAll()).find((w) => w.focused)
+  if (after && (after.id !== focused?.id || after.id === fresh.win)) throw new Unsafe('window')
   for (let i = 0; i < 20; i++) {
     try {
       await ownAnchor(fresh)
@@ -203,7 +416,7 @@ export async function prepareSlot(selected?: Slot) {
     }
   }
   await identity(fresh)
-  await park(fresh)
+  return fresh
 }
 async function access(origin: string) {
   if (sites.denies(new URL(origin).hostname)) throw new Unsafe('site_blocked')
@@ -211,11 +424,45 @@ async function access(origin: string) {
     throw new Unsafe('permission')
 }
 
-async function check(page: Identity, origin: string) {
-  const [tab] = await Promise.all([identity(page), access(origin), ownAnchor(page)])
-  if (tab.status === 'loading' || tab.pendingUrl) throw new Unsafe('loading')
-  if (!sameOrigin(tab.url, origin)) throw new Unsafe('scope')
+async function check(page: Identity, origin: string, displayOnly = false) {
+  const [state] = await Promise.all([
+    identity(page, displayOnly ? 'manual' : 'task'),
+    access(origin),
+    ownAnchor(page),
+  ])
+  const { tab } = state
+  const shown = !state.minimized
+  // Reuse this verified window snapshot on the next broadcast. Chrome may
+  // restore the same active tab without emitting a focus or bounds event.
+  if (slot?.win === page.win && slot.anchor === page.anchor) visible = shown
+  if (displayOnly && (!shown || !tab.active)) throw new Unsafe('window')
   if (tab.discarded || tab.frozen) throw new Unsafe('blocked')
+  // An inactive new tab can go from loading to unloaded and back while
+  // Chrome starts its renderer. It has no committed document to inspect yet.
+  if (tab.pendingUrl) throw new Unsafe('loading')
+  // A committed document can be interactive long before images or video finish.
+  if (tab.status !== 'complete' && !(tab.status === 'loading' && tab.url)) throw new Unsafe('loading')
+  if (!sameOrigin(tab.url, origin)) throw new Unsafe('scope')
+  return state
+}
+
+// Run under withStrip. Selecting a tab can change its document, trigger a
+// redirect or race a takeover. Check the actual tab again before dispatch.
+async function selectForCommand(page: Identity, origin: string, guard: Guard) {
+  guard()
+  const state = await check(page, origin)
+  guard()
+  if (state.tab.active || !state.canSelect) return state.tab.url
+  await chrome.tabs.update(page.tab, { active: true })
+  guard()
+  const selected = await check(page, origin)
+  guard()
+  if (!selected.tab.active) throw new Unsafe('loading')
+  return selected.tab.url
+}
+
+export function checkStrip(page: Identity, origin: string) {
+  return withStrip(() => check(page, origin, true))
 }
 
 async function waitMinimized(page: Slot | Identity) {
@@ -231,7 +478,7 @@ async function waitMinimized(page: Slot | Identity) {
   throw new Unsafe('window')
 }
 
-async function withinDeadline<T>(work: Promise<T>): Promise<T> {
+export async function withinDeadline<T>(work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const limit = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Unsafe('unknown')), 4000)
@@ -243,74 +490,228 @@ async function withinDeadline<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-export const browser: PageBridge = {
-  async begin(url, guard) {
-    const s = prepared()
-    if (!s) throw new Unsafe('window')
-    const origin = new URL(url).origin
-    const [before] = await Promise.all([
-      chrome.windows.getLastFocused(),
-      access(origin),
-      ownAnchor(s),
-      identity(s),
-    ])
+const colors = ['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red'] as const
+let nextColor = 0
+
+// A background tab may still be committing its initial about:blank when
+// grouping finishes. Racing that commit can cancel the first navigation.
+async function readyBlank(page: Identity, guard: Guard) {
+  for (const delay of [10, 20, 40, 80, 160, 320, 400, 0]) {
+    const { tab } = await identity(page, 'task')
     guard()
-    if (prepared() !== s) throw new Unsafe('moved')
-    await park()
+    if (tab.discarded || tab.frozen) throw new Unsafe('blocked')
+    if ((tab.url && tab.url !== 'about:blank') || (tab.pendingUrl && tab.pendingUrl !== 'about:blank'))
+      throw new Unsafe('moved')
+    if (tab.status === 'complete' && !tab.pendingUrl) return
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+  }
+  throw new Unsafe('loading')
+}
+
+async function begin(url: string, guard: Guard, title: string) {
+  guard()
+  const s = prepared()
+  if (!s) throw new Unsafe('window')
+  const origin = new URL(url).origin
+  const [state] = await Promise.all([identity(s, 'task'), access(origin), ownAnchor(s)])
+  guard()
+  if (prepared() !== s) throw new Unsafe('moved')
+  // The renderer inherits visibility at creation. Activating a previously
+  // inactive tab in a minimized window may never deliver visibilitychange.
+  const tab = await chrome.tabs.create({ windowId: s.win, url: 'about:blank', active: state.canSelect })
+  const id = tab.id
+  if (id === undefined || tab.windowId !== s.win) throw new Unsafe('moved')
+  try {
     guard()
-    const tab = await chrome.tabs.create({ windowId: s.win, url: 'about:blank', active: true })
-    if (tab.id === undefined || tab.windowId !== s.win) throw new Unsafe('moved')
-    const page = { ...s, tab: tab.id }
-    // Do not navigate unless the new, still empty window is really in the background.
-    await waitMinimized(page)
-    const after = await chrome.windows.getLastFocused()
-    if (after.id !== before.id || (after.id === page.win && after.focused)) throw new Unsafe('window')
-    await Promise.all([sites.bind(page.tab), access(origin), ownAnchor(page), identity(page)])
+    await identity(s, 'task', id)
     guard()
+    const group = await chrome.tabs.group({ tabIds: id, createProperties: { windowId: s.win } })
+    if (
+      !Number.isSafeInteger(group) ||
+      group < 0 ||
+      [...members.values()].some((p) => p.group === group)
+    )
+      throw new Unsafe('moved')
+    const page = { ...s, tab: id, group }
+    members.set(id, page)
+    await identity(page, 'task')
+    guard()
+    await chrome.tabGroups.update(group, {
+      title,
+      color: colors[nextColor++ % colors.length],
+    })
+    await Promise.all([sites.bind(id), readyBlank(page, guard)])
+    const [ready] = await Promise.all([identity(page, 'task'), access(origin), ownAnchor(page)])
+    guard()
+    if (prepared() !== s || members.get(id) !== page) throw new Unsafe('moved')
     if (sites.denies(new URL(origin).hostname)) throw new Unsafe('site_blocked')
-    await chrome.tabs.update(page.tab, { url })
+    await chrome.tabs.update(id, {
+      url,
+      ...(!ready.tab.active && ready.canSelect ? { active: true } : {}),
+    })
     return page
-  },
-  async show(page, guard) {
-    await Promise.all([ownAnchor(page), identity(page, false)])
+  } catch (e) {
+    members.delete(id)
+    await sites.unbind(id).catch(() => {})
+    // Never remove a tab whose identity or contents are now uncertain.
+    // A leftover tab prevents further automated access until removed.
+    throw e
+  }
+}
+
+// Showing a verified group and changing who controls it are separate operations.
+async function reveal(page: Identity, guard: Guard) {
+  const [state] = await Promise.all([identity(page, 'manual'), ownAnchor(page)])
+  guard()
+  if (!state.tab.active) {
+    await chrome.tabs.update(page.tab, { active: true })
+    const [selected] = await Promise.all([identity(page, 'manual'), ownAnchor(page)])
+    if (!selected.tab.active) throw new Unsafe('moved')
     guard()
-    await chrome.windows.update(page.win, { state: 'normal', focused: true })
+  }
+  await chrome.windows.update(page.win, {
+    ...(state.visible ? {} : { state: 'normal' as const }),
+    focused: true,
+  })
+  visible = true
+  return state.visible
+}
+
+export const browser: PageBridge = {
+  begin(url, guard, title) {
+    return withStrip(() => begin(url, guard, title))
   },
-  async minimize(page, origin, guard) {
-    const [tab] = await Promise.all([identity(page, false), ownAnchor(page), access(origin)])
-    if (!sameOrigin(tab.url, origin) || tab.pendingUrl || tab.status === 'loading')
-      throw new Unsafe('scope')
-    guard()
-    await chrome.windows.update(page.win, { state: 'minimized' })
-    await waitMinimized(page)
+  watch(page, guard) {
+    return withStrip(async () => {
+      await reveal(page, guard)
+      // An explicit request to watch keeps the window open after any pending returns.
+      raisedForTakeover.delete(page.win)
+    })
   },
-  check,
-  async close(page, origin, guard) {
-    await check(page, origin)
-    guard()
-    await chrome.tabs.remove(page.tab)
-    const s = { win: page.win, anchor: page.anchor, url: page.url }
-    await restoreSlot(s)
+  show(page, guard) {
+    return withStrip(async () => {
+      const wasVisible = await reveal(page, guard)
+      // If the user was watching already, keep their window open on return.
+      if (!wasVisible && !hasController(page.win)) raisedForTakeover.add(page.win)
+      controlled.set(page.tab, page)
+    })
+  },
+  minimize(page, origin, guard) {
+    return withStrip(async () => {
+      const [{ tab }] = await Promise.all([identity(page, 'manual'), ownAnchor(page), access(origin)])
+      if (
+        controlled.get(page.tab) !== page ||
+        !sameOrigin(tab.url, origin) ||
+        tab.pendingUrl ||
+        tab.status !== 'complete'
+      )
+        throw new Unsafe('scope')
+      guard()
+      const other = [...controlled.values()].reverse().find((p) => p.win === page.win && p !== page)
+      // A return for an inactive tab must never hide the tab being watched.
+      if (tab.active && other) {
+        await identity(other, 'manual')
+        guard()
+        await chrome.tabs.update(other.tab, { active: true })
+      } else if (tab.active && raisedForTakeover.has(page.win)) {
+        await chrome.windows.update(page.win, { state: 'minimized' })
+        await waitMinimized(page)
+        visible = false
+      }
+      releaseControl(page)
+    })
+  },
+  async check(page, origin) {
+    await withStrip(() => check(page, origin))
+  },
+  close(page, origin, guard, discardRedirect = false) {
+    return withStrip(async () => {
+      // Closing an owned tab requires its live binding and original grant,
+      // never a committed document, visible controls or an active renderer.
+      guard()
+      // Bound the read-only preflight itself. A late query must never
+      // continue to the removal after the shared tab queue has moved on.
+      const [{ tab }] = await withinDeadline(
+        Promise.all([identity(page, 'task'), ownAnchor(page), access(origin)]),
+      )
+      if (!agentTab(page, tab) || page.tab === page.anchor || page.group < 0) throw new Unsafe('moved')
+      if (!discardRedirect) {
+        const blank = !tab.url || tab.url === 'about:blank'
+        if (
+          (tab.pendingUrl && !sameOrigin(tab.pendingUrl, origin)) ||
+          (blank ? !tab.pendingUrl && tab.status !== 'loading' : !sameOrigin(tab.url, origin))
+        )
+          throw new Unsafe('scope')
+      }
+      guard()
+      // No selection, navigation, injection, group or window deletion. A
+      // beforeunload prompt can leave a tab alive after a removal request.
+      await withinDeadline(chrome.tabs.remove(page.tab))
+      const win = await withinDeadline(chrome.windows.get(page.win, { populate: true }))
+      if (win.id !== page.win || !win.tabs || win.tabs.some((t) => t.id === page.tab))
+        throw new Unsafe('unknown')
+      members.delete(page.tab)
+    })
   },
   async execute(page, input, guard, documentId, url) {
     // The isolated reader checks top-level origin before it touches the DOM.
     // Bind writes only to the exact document returned by that read.
-    const reading = input.mode === 'read' || input.mode === 'check'
+    const reading = input.mode === 'read' || input.mode === 'check' || input.mode === 'receipt'
     if (!reading && !documentId) throw new Unsafe('scope')
-    await check(page, input.origin)
-    guard()
-    // A frozen tab must never replay a queued write when it wakes. The page
-    // checks the deadline before acting, including after a delayed injection.
-    const [done] = await withinDeadline(
-      chrome.scripting.executeScript({
-        target: documentId
-          ? { tabId: page.tab, documentIds: [documentId] }
-          : { tabId: page.tab, frameIds: [0] },
-        world: 'ISOLATED',
-        func: execute,
-        args: [{ ...input, deadline: Date.now() + 3000 }],
-      }),
-    )
+    const { pending, initialUrl } = await withStrip(async () => {
+      const initialUrl = await selectForCommand(page, input.origin, guard)
+      guard()
+      // Start the injection before another task selects its own tab. Wait
+      // outside the strip queue so a slow renderer cannot block another tab.
+      const pending = withinDeadline(
+        chrome.scripting.executeScript({
+          target: documentId
+            ? { tabId: page.tab, documentIds: [documentId] }
+            : { tabId: page.tab, frameIds: [0] },
+          world: 'ISOLATED',
+          injectImmediately: true,
+          func: input.mode === 'upload' ? executeUpload : execute,
+          args: [
+            {
+              ...input,
+              checkOwnership: true,
+              deadline: Math.min(input.deadline ?? Infinity, Date.now() + protocolLimits.injectionMs),
+            },
+          ],
+        }),
+      )
+      return { pending, initialUrl }
+    })
+    const [done] = await pending.catch((error: unknown) => {
+      // Chrome can reject an injection on its own network error page. The
+      // exception may contain a private URL. Never pass its message through.
+      guard()
+      if (reading && !(error instanceof Unsafe)) throw new Unsafe('page_unavailable')
+      throw error
+    })
+    // A same-origin navigation can destroy the old execution context.
+    // Retry only unbound observations. A write may already have happened.
+    if (done?.frameId === 0 && done.documentId && done.result === null) {
+      const current = await withStrip(async () => {
+        guard()
+        const { tab } = await check(page, input.origin)
+        guard()
+        return tab.url
+      })
+      // A null script result alone is not evidence of a redirect.
+      if (input.mode !== 'check' || documentId) {
+        if (
+          !initialUrl ||
+          !current ||
+          initialUrl === current ||
+          (documentId && documentId !== done.documentId)
+        )
+          throw new Unsafe('scope')
+        if (!reading) throw new Unsafe('unknown')
+        if (documentId) return { ok: false, code: 'stale', documentId }
+      }
+      throw new Unsafe('loading')
+    }
     if (
       !done?.result ||
       !done.documentId ||
@@ -319,12 +720,27 @@ export const browser: PageBridge = {
       done.result.code === 'scope'
     )
       throw new Unsafe('scope')
+    if (reading && done.result.code === 'loading') throw new Unsafe('loading')
     if (input.mode === 'open' && done.result.ok && url) {
-      await check(page, input.origin)
-      guard()
-      await chrome.tabs.update(page.tab, { url })
+      await withStrip(async () => {
+        await selectForCommand(page, input.origin, guard)
+        guard()
+        await chrome.tabs.update(page.tab, { url })
+      })
     }
     guard()
-    return { ...done.result, documentId: done.documentId }
+    // A click still checks the exact cached href in the isolated document.
+    // Only expose references that passed the same URL policy as open.
+    const { links, ...result } = done.result
+    if ((input.mode === 'receipt' || input.mode === 'check') && result.urls) {
+      result.urls = result.urls.filter((url) => !sites.denies(new URL(url).hostname))
+      if (result.currentUrl && !result.urls.includes(result.currentUrl)) delete result.currentUrl
+      if (!result.urls.length) return { ok: false, code: 'no_public_link', documentId: done.documentId }
+    }
+    if (result.page)
+      result.page.controls = result.page.controls.filter(
+        (c) => c.role !== 'link' || safeNavigation(links?.[c.ref], input.origin),
+      )
+    return { ...result, documentId: done.documentId }
   },
 }

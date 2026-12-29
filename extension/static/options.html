@@ -3,106 +3,288 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title id="pageTitle">DriveMyTab</title>
+    <title id="pageTitle">Tabnip</title>
     <link rel="icon" href="icons/32.png" />
     <link rel="stylesheet" href="options.css" />
     <script type="module" src="options.js"></script>
   </head>
   <body>
     <header>
-      <img src="icons/48.png" width="30" height="30" alt="" />
-      <strong>DriveMyTab</strong>
-      <span id="version"></span>
-      <span id="connection" role="status"></span>
-    </header>
-    <main hidden>
-      <h1 id="title"></h1>
-      <div class="layout">
-        <div class="controls">
-          <section aria-labelledby="autoTitle">
-            <label class="row" for="automatic">
-              <span><strong id="autoTitle"></strong><small id="autoHint"></small></span>
-              <input type="checkbox" role="switch" id="automatic" aria-describedby="autoHint" />
-            </label>
-            <label class="row" for="notify">
-              <span><strong id="notifyTitle"></strong><small id="notifyHint"></small></span>
-              <input type="checkbox" role="switch" id="notify" aria-describedby="notifyHint" />
-            </label>
-            <div class="row">
-              <div>
-                <h2 id="windowTitle"></h2>
-                <small id="windowHint"></small>
-              </div>
-              <button id="window" class="light"></button>
-            </div>
-          </section>
-          <section id="policy" aria-labelledby="blockTitle">
-            <h2 id="blockTitle"></h2>
-            <small id="blockHint"></small>
-            <form id="addSite" autocomplete="off">
-              <input
-                id="site"
-                type="text"
-                inputmode="url"
-                maxlength="2048"
-                spellcheck="false"
-                autocapitalize="none"
-                placeholder="example.com"
-                aria-labelledby="blockTitle"
-                aria-describedby="blockHint"
-              />
-              <button id="add" type="submit"></button>
-            </form>
-            <p id="feedback" role="status"></p>
-            <ul id="blocked"></ul>
-          </section>
+      <div class="frame bar">
+        <h1><img src="icons/48.png" srcset="icons/128.png 2x" width="33" height="33" alt="" />Tabnip</h1>
+        <div class="totals">
+          <button id="running" aria-pressed="false"></button>
+          <button id="pending" aria-pressed="false"></button>
         </div>
-        <aside>
-          <section aria-labelledby="runtimeTitle">
-            <h2 id="runtimeTitle"></h2>
-            <div class="metrics">
-              <div><small>CPU</small><strong id="cpu">—</strong></div>
-              <div><small id="memory"></small><strong id="rss">—</strong></div>
-            </div>
-            <small id="scope"></small>
-            <dl>
-              <div>
-                <dt id="stateTitle"></dt>
-                <dd id="state"></dd>
-              </div>
-              <div>
-                <dt id="tabsTitle"></dt>
-                <dd id="tabs"></dd>
-              </div>
-              <div>
-                <dt id="clientTitle"></dt>
-                <dd id="clients">—</dd>
-              </div>
-              <div>
-                <dt id="waitingTitle"></dt>
-                <dd id="waiting"></dd>
-              </div>
-              <div>
-                <dt id="commandsTitle"></dt>
-                <dd id="commands">—</dd>
-              </div>
-              <div>
-                <dt id="latencyTitle"></dt>
-                <dd id="latency">—</dd>
-              </div>
-              <div>
-                <dt id="storageTitle"></dt>
-                <dd id="storage">—</dd>
-              </div>
-            </dl>
-          </section>
-          <div class="profile">
-            <span id="profile"></span>
-            <button class="quiet" id="disconnect"></button>
-          </div>
-        </aside>
+        <button id="switchView" aria-controls="stats" aria-expanded="false">
+          <i class="icon pulse"></i>
+        </button>
+        <button id="settings" disabled>
+          <i class="icon tune"></i><span data-text="settings"></span>
+        </button>
       </div>
-      <p role="alert" id="error"></p>
+    </header>
+
+    <main class="frame" hidden>
+      <div id="list" class="panel" tabindex="0">
+        <div class="listHead">
+          <h2 id="currentHeading"><i class="icon window"></i><span data-text="current"></span></h2>
+          <label class="search"
+            ><i class="icon lens"></i><input id="query" type="search" autocomplete="off" maxlength="100"
+          /></label>
+        </div>
+        <section id="now" aria-labelledby="currentHeading">
+          <div id="tasks"></div>
+          <div id="idle" hidden>
+            <span id="state"></span>
+            <button id="window" class="quiet" hidden></button>
+          </div>
+        </section>
+        <section id="archive" aria-labelledby="historyTitle">
+          <div class="heading">
+            <h2 id="historyTitle"><i class="icon history"></i><span data-text="history"></span></h2>
+            <div id="historyTools" hidden>
+              <label class="search">
+                <i class="icon lens"></i>
+                <input id="historyQuery" type="search" autocomplete="off" maxlength="100" />
+              </label>
+              <label class="select"><select id="range"></select></label>
+            </div>
+          </div>
+          <p id="historyError" class="warning" role="alert" hidden></p>
+          <div id="entries"></div>
+          <div id="empty">
+            <img src="icons/48.png" srcset="icons/128.png 2x" width="36" height="36" alt="" />
+            <span id="emptyText"></span>
+          </div>
+          <footer class="historyFoot">
+            <span class="retention"><i class="icon clock"></i><span id="kept"></span></span>
+            <span class="push" id="total" role="status"></span>
+          </footer>
+        </section>
+      </div>
+
+      <aside id="stats">
+        <section class="panel graph" aria-labelledby="scope">
+          <h2 id="scope"><i class="icon pulse"></i><span data-text="host"></span></h2>
+          <p data-text="scope"></p>
+          <div class="metrics">
+            <button id="memory" aria-pressed="true">
+              <span data-text="memory"></span><strong id="rss">—</strong>
+            </button>
+            <button id="processor" aria-pressed="false">
+              <span data-text="cpu"></span><strong id="cpu">—</strong>
+            </button>
+          </div>
+          <div class="plot" aria-hidden="true">
+            <div class="chart">
+              <svg preserveAspectRatio="none" viewBox="0 0 300 100">
+                <defs>
+                  <linearGradient id="fade" x1="0" x2="0" y1="0" y2="1">
+                    <stop offset="0" stop-color="currentColor" stop-opacity=".22" />
+                    <stop offset="1" stop-color="currentColor" stop-opacity="0" />
+                  </linearGradient>
+                </defs>
+                <path id="area" fill="url(#fade)"></path>
+                <path
+                  id="line"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  vector-effect="non-scaling-stroke"
+                  fill="none"
+                ></path>
+                <circle id="point" cx="299" cy="50" r="3.5" fill="currentColor" />
+              </svg>
+              <span id="chartHint"></span>
+            </div>
+            <div class="scale"><span id="high"></span><span id="low"></span></div>
+            <div class="times">
+              <span data-text="minute"></span><span data-text="half"></span><span data-text="now"></span>
+            </div>
+          </div>
+          <p id="sampling"></p>
+        </section>
+        <section class="panel info" aria-labelledby="session">
+          <div class="heading">
+            <h2 id="session"><i class="icon console"></i><span data-text="session"></span></h2>
+            <span id="connection" role="status"></span>
+          </div>
+          <dl>
+            <div>
+              <dt data-text="tabs"></dt>
+              <dd id="tabs"></dd>
+            </div>
+            <div>
+              <dt data-text="commands"></dt>
+              <dd id="commands">—</dd>
+            </div>
+            <div>
+              <dt data-text="latency"></dt>
+              <dd id="latency">—</dd>
+            </div>
+            <div>
+              <dt data-text="clients"></dt>
+              <dd id="clients">—</dd>
+            </div>
+            <div>
+              <dt data-text="storage"></dt>
+              <dd id="storage">—</dd>
+            </div>
+          </dl>
+        </section>
+      </aside>
     </main>
+    <footer class="frame bottom">Tabnip<span id="version"></span></footer>
+    <div id="error" role="alert" hidden></div>
+
+    <dialog id="preferences" aria-labelledby="title">
+      <div class="heading">
+        <h2 id="title"><i class="icon tune"></i><span data-text="settings"></span></h2>
+        <button id="close" class="quiet square"><i class="icon close"></i></button>
+      </div>
+      <nav>
+        <button
+          id="generalTab"
+          aria-pressed="true"
+          aria-controls="general"
+          data-text="common"
+          autofocus
+        ></button>
+        <button id="sitesTab" aria-pressed="false" aria-controls="sites">
+          <span data-text="blocked"></span><span id="siteCount"></span>
+        </button>
+        <button
+          id="advancedTab"
+          aria-pressed="false"
+          aria-controls="advanced"
+          data-text="advanced"
+        ></button>
+      </nav>
+      <div class="content">
+        <section id="general">
+          <h3 data-text="automation"></h3>
+          <div class="setting">
+            <label for="taskMinutes" data-text="durationTask"></label>
+            <label class="select"><select id="taskMinutes"></select></label>
+          </div>
+          <div class="setting" id="durationField" hidden>
+            <label for="minutes" data-text="durationCustom"></label>
+            <input type="number" id="minutes" />
+          </div>
+          <label id="applyDuration" hidden>
+            <input type="checkbox" id="includeCurrent" />
+            <span data-text="includeCurrent"></span>
+          </label>
+          <label class="setting">
+            <span
+              ><strong data-text="auto"></strong><small data-text="autoHint" id="autoHint"></small
+              ><small id="autoWarning" class="danger" hidden></small
+            ></span>
+            <input
+              type="checkbox"
+              role="switch"
+              id="automatic"
+              aria-describedby="autoHint autoWarning"
+            />
+          </label>
+          <div class="setting" id="scopeField" hidden>
+            <label for="automaticScope" data-text="autoScope"></label>
+            <small id="insecure" data-text="insecure" hidden></small>
+            <span class="select">
+              <select id="automaticScope" aria-describedby="insecure">
+                <option value="both">HTTP + HTTPS</option>
+                <option value="https" data-text="https"></option>
+                <option value="http" data-text="http"></option>
+              </select>
+            </span>
+          </div>
+          <label class="setting">
+            <span
+              ><strong data-text="notify"></strong><small data-text="notifyHint" id="notifyHint"></small
+            ></span>
+            <input type="checkbox" role="switch" id="notify" aria-describedby="notifyHint" />
+          </label>
+          <label class="setting">
+            <span>
+              <strong data-text="autoCloseWindow"></strong>
+              <small data-text="autoCloseHint" id="autoCloseHint"></small>
+            </span>
+            <input type="checkbox" role="switch" id="autoCloseWindow" aria-describedby="autoCloseHint" />
+          </label>
+          <h3 data-text="history"></h3>
+          <div class="setting">
+            <label for="days" data-text="duration"></label>
+            <label class="select"><select id="days"></select></label>
+          </div>
+          <div class="setting" id="custom" hidden>
+            <label for="customDays" data-text="customDays"></label>
+            <input type="number" id="customDays" />
+          </div>
+          <p data-text="privacy"></p>
+          <div class="clear">
+            <span id="savedCount"></span><button id="clear" class="quiet danger"></button>
+          </div>
+        </section>
+        <section id="advanced" hidden>
+          <div class="heading">
+            <h3 data-text="taskLimits"></h3>
+            <button type="button" id="resetLimits" class="quiet" data-text="defaults"></button>
+          </div>
+          <div id="taskLimits" class="numbers"></div>
+          <h3 data-text="activityLimits"></h3>
+          <div id="activityLimits" class="numbers"></div>
+        </section>
+        <section id="sites" hidden>
+          <div class="siteInput">
+            <label class="search"
+              ><i class="icon lens"></i
+              ><input type="search" autocomplete="off" maxlength="2048" spellcheck="false" id="site"
+            /></label>
+            <button class="primary" id="add" data-text="add"></button>
+          </div>
+          <div id="batch" hidden>
+            <textarea
+              id="domains"
+              rows="3"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="65536"
+            ></textarea>
+            <div class="actions">
+              <button id="dismissAdd" class="quiet" data-text="cancel"></button
+              ><button id="insert" class="primary" data-text="insert"></button>
+            </div>
+          </div>
+          <div id="bulk">
+            <label><input type="checkbox" id="selectMatches" /><span id="siteTotal"></span></label>
+            <span id="blockHint" data-text="blockHint"></span>
+            <button id="remove" class="quiet danger" hidden></button>
+            <button id="undo" class="quiet" data-text="undo" hidden></button>
+          </div>
+          <div id="siteList" tabindex="0" role="region" aria-labelledby="sitesTab">
+            <ul id="blocked"></ul>
+            <p id="none" role="status"></p>
+          </div>
+        </section>
+      </div>
+      <p role="alert" id="feedback" hidden></p>
+      <footer class="actions">
+        <button id="disconnect" class="quiet"></button>
+        <button id="cancel" class="push" data-text="cancel"></button>
+        <button id="save" class="primary" data-text="save"></button>
+      </footer>
+    </dialog>
+    <dialog id="confirmation" aria-labelledby="question" aria-describedby="consequences">
+      <h2 id="question"></h2>
+      <p id="consequences"></p>
+      <label id="closeChoice" hidden>
+        <input type="checkbox" id="closeWindows" />
+        <span id="closeLabel"></span>
+      </label>
+      <footer class="actions">
+        <button id="reject" class="push" data-text="cancel" autofocus></button>
+        <button id="continue" class="primary"></button>
+      </footer>
+    </dialog>
   </body>
 </html>

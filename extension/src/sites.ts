@@ -1,6 +1,5 @@
 // Site restrictions are local to one Chrome profile. Never expose the list
 // to a host request, a content script or a toolbar preview.
-export const allSites = 'https://*/*'
 
 export function hostname(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 2048) return
@@ -20,9 +19,15 @@ export function hostname(value: unknown): string | undefined {
   }
 }
 
+function checkTab(tab: number) {
+  if (!Number.isSafeInteger(tab) || tab < 0) throw new Error('Invalid task tab')
+}
+
 export class Sites {
   private domains: string[] = []
-  private tab?: number
+  private lookup = new Set<string>()
+  private tabs = new Set<number>()
+  private pending = new Map<number, Promise<void>>()
   private installed = false
   private queue = Promise.resolve()
 
@@ -31,60 +36,108 @@ export class Sites {
   }
 
   denies(host: string) {
-    const name = host.toLowerCase().replace(/\.$/, '')
-    return this.domains.some((site) => name === site || name.endsWith('.' + site))
+    if (!this.lookup.size) return false
+    let name = host.toLowerCase().replace(/\.$/, '')
+    for (;;) {
+      if (this.lookup.has(name)) return true
+      const dot = name.indexOf('.')
+      if (dot < 0) return false
+      name = name.slice(dot + 1)
+    }
   }
 
-  async restore(value: unknown, tab?: number) {
-    if (value !== undefined) {
-      if (!Array.isArray(value) || value.some((s) => typeof s !== 'string' || hostname(s) !== s))
-        throw new Error('Invalid site policy')
-      this.domains = [...new Set<string>(value)]
-    }
-    // Session rules survive a worker restart. Remove a stale tab binding.
-    this.installed = true
-    await this.bind(tab)
+  async restore(value: unknown = [], tabs: number[] = []) {
+    if (!Array.isArray(tabs)) throw new Error('Invalid task tabs')
+    for (const tab of tabs) checkTab(tab)
+    if (!Array.isArray(value) || value.some((s) => typeof s !== 'string' || hostname(s) !== s))
+      throw new Error('Invalid site policy')
+    const domains = [...new Set<string>(value)]
+    const active = new Set(tabs)
+    await this.enqueue(async () => {
+      // Session rules survive a worker restart. Replace all stale bindings.
+      this.domains = domains
+      this.lookup = new Set(domains)
+      this.tabs = active
+      this.installed = true
+      await this.apply()
+    })
   }
 
   async edit(site: string, add: boolean) {
     if (!site || hostname(site) !== site) throw new Error('Invalid domain')
-    const next = new Set(this.domains)
-    if (add) next.add(site)
-    else next.delete(site)
-    if (next.size === this.domains.length) return
+    await this.enqueue(async () => {
+      const next = new Set(this.domains)
+      if (add) next.add(site)
+      else next.delete(site)
+      if (next.size === this.domains.length) return
+      await this.save(next)
+    })
+  }
+
+  async replace(domains: readonly string[]) {
+    if (!Array.isArray(domains) || domains.some((d) => !d || hostname(d) !== d))
+      throw Error('invalidSite')
+    const next = new Set(domains)
+    await this.enqueue(() => this.save(next))
+  }
+
+  private async save(next: Set<string>) {
     const blocked = [...next].sort()
     await chrome.storage.local.set({ blocked })
     this.domains = blocked
-    await this.bind(this.tab)
+    this.lookup = next
+    await this.apply()
   }
 
-  // Use only a session rule bound to the verified task tab. No persistent
-  // browser-wide filters, even while navigating or following a redirect.
-  bind(tab?: number) {
-    this.tab = tab
-    const run = this.queue.then(async () => {
-      const active = this.tab
-      const domains = this.domains
-      if (!this.installed && (active === undefined || !domains.length)) return
-      const dnr = chrome.declarativeNetRequest
-      const rules: chrome.declarativeNetRequest.Rule[] = []
-      if (active !== undefined && domains.length) {
-        if (!Number.isSafeInteger(active) || active < 0) throw new Error('Invalid task tab')
-        rules.push({
-          id: 1,
-          action: { type: 'block' },
-          condition: {
-            tabIds: [active],
-            requestDomains: domains,
-            resourceTypes: Object.values(dnr.ResourceType),
-          },
-        })
-      }
-      await dnr.updateSessionRules({ removeRuleIds: [1], addRules: rules })
-      this.installed = Boolean(rules.length)
+  async bind(tab: number) {
+    checkTab(tab)
+    const prior = this.pending.get(tab)
+    if (prior) return prior
+    const run = this.enqueue(async () => {
+      // A cancelled task must not add a tab after it has already been released.
+      if (this.pending.get(tab) !== run) return
+      this.pending.delete(tab)
+      if (this.tabs.has(tab)) return
+      await this.apply([...this.tabs, tab])
+      this.tabs.add(tab)
     })
+    this.pending.set(tab, run)
+    return run
+  }
+
+  async unbind(tab: number) {
+    checkTab(tab)
+    this.pending.delete(tab)
+    await this.enqueue(async () => {
+      this.tabs.delete(tab)
+      await this.apply()
+    })
+  }
+
+  private enqueue(work: () => Promise<void>) {
+    const run = this.queue.then(work)
     this.queue = run.catch(() => {})
     return run
+  }
+
+  // Atomically replace the session rule, scoped to verified task tabs only.
+  private async apply(tabIds = [...this.tabs]) {
+    if (!this.installed && (!tabIds.length || !this.domains.length)) return
+    const dnr = chrome.declarativeNetRequest
+    const rules: chrome.declarativeNetRequest.Rule[] = []
+    if (tabIds.length && this.domains.length) {
+      rules.push({
+        id: 1,
+        action: { type: 'block' },
+        condition: {
+          tabIds,
+          requestDomains: this.domains,
+          resourceTypes: Object.values(dnr.ResourceType),
+        },
+      })
+    }
+    await dnr.updateSessionRules({ removeRuleIds: [1], addRules: rules })
+    this.installed = Boolean(rules.length)
   }
 }
 

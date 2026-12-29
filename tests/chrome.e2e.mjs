@@ -2,6 +2,8 @@ import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { environment } from './native.mjs'
 import { popup } from './popup.mjs'
+import { stabilityChecks } from './stability.mjs'
+import { publishingChecks } from './publishing.mjs'
 import { inspectSettings, muteNotifications, checkStandby, checkReload } from './settings.mjs'
 import { cp, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -9,14 +11,14 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 // Opt-in, disposable, headless macOS integration test. The product never
 // imports Playwright. All pages and user credentials here are synthetic.
-assert.equal(process.env.DMT_ISOLATED_TEST, '1', 'Requires DMT_ISOLATED_TEST=1')
+assert.equal(process.env.TABNIP_ISOLATED_TEST, '1', 'Requires TABNIP_ISOLATED_TEST=1')
 assert.equal(process.platform, 'darwin')
-const count = Number(process.env.DMT_LOOPS || 1)
+const count = Number(process.env.TABNIP_LOOPS || 1)
 assert.ok(Number.isInteger(count) && count >= 1 && count <= 100)
-const idleSeconds = Number(process.env.DMT_BACKGROUND_SECONDS || 0)
+const idleSeconds = Number(process.env.TABNIP_BACKGROUND_SECONDS || 0)
 assert.ok(Number.isInteger(idleSeconds) && idleSeconds >= 0 && idleSeconds <= 600)
-const smoke = process.env.DMT_MANIFEST_ONLY === '1'
-const automatic = process.env.DMT_AUTO_TEST === '1'
+const smoke = process.env.TABNIP_MANIFEST_ONLY === '1'
+const automatic = process.env.TABNIP_AUTO_TEST === '1'
 assert.ok(!smoke || !automatic)
 assert.ok(!smoke || !idleSeconds, 'The idle check needs an approved fixture task')
 const e = await environment()
@@ -29,27 +31,22 @@ try {
   const out = resolve('dist/test-results')
   await mkdir(out, { recursive: true })
   const manifest = JSON.parse(await readFile(join(extensionPath, 'manifest.json')))
-  assert.equal(manifest.host_permissions, undefined)
-  assert.deepEqual(manifest.optional_host_permissions, ['https://*/*'])
-  // Only the temporary copy gets test grants. Native permission sheets
-  // remain a manual check. The fixture profile never reaches the network.
-  if (!smoke) {
-    manifest.host_permissions = [automatic ? 'https://*/*' : 'https://catalog.test/*']
-    await writeFile(join(extensionPath, 'manifest.json'), JSON.stringify(manifest))
-  }
+  assert.equal(manifest.optional_host_permissions, undefined)
+  assert.deepEqual(manifest.host_permissions, ['https://*/*', 'http://*/*'])
+  // All fixtures use the packaged manifest. Network access stays isolated.
   const env = { ...e.env }
-  delete env.DRIVEMYTAB_LANG
-  if (['en', 'zh'].includes(process.env.DMT_LANGUAGE)) env.DRIVEMYTAB_LANG = process.env.DMT_LANGUAGE
+  delete env.TABNIP_LANG
+  if (['en', 'zh'].includes(process.env.TABNIP_LANGUAGE)) env.TABNIP_LANG = process.env.TABNIP_LANGUAGE
   const cft = chromium.executablePath()
   ctx = await chromium.launchPersistentContext(chromeDir, {
     env,
     headless: true,
     executablePath: cft,
-    colorScheme: process.env.DMT_DARK ? 'dark' : 'light',
+    colorScheme: process.env.TABNIP_DARK ? 'dark' : 'light',
     viewport: null,
     timeout: 20000,
     args: [
-      ...(process.env.DMT_DARK ? ['--force-dark-mode'] : []),
+      ...(process.env.TABNIP_DARK ? ['--force-dark-mode'] : []),
       '--disable-extensions-except=' + extensionPath,
       '--load-extension=' + extensionPath,
       '--no-first-run',
@@ -92,6 +89,50 @@ try {
     if (route.request().url().startsWith('chrome-extension://')) return route.continue()
     if (route.request().url().startsWith('https://blocked.test/'))
       return route.fulfill({ contentType: 'text/plain', body: 'fixture' })
+    if (route.request().url() === 'https://mirror.test/editor')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><body><script>
+          function mount() {
+            if (document.visibilityState !== 'visible' || document.querySelector('button')) return
+            const picker = document.createElement('input')
+            picker.type = 'file'
+            picker.hidden = true
+            picker.setAttribute('aria-label', 'Media')
+            const button = document.createElement('button')
+            button.textContent = 'Preview'
+            const result = document.createElement('p')
+            let clicks = 0
+            button.onclick = () => {
+              result.textContent = 'Preview ' + ++clicks + ' ' + document.visibilityState
+            }
+            document.body.append(picker, button, result)
+          }
+          document.addEventListener('visibilitychange', mount)
+          mount()
+        </script></body>`,
+      })
+    if (route.request().url() === 'https://mirror.test/lookup')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><form method="get" action="/results">
+          <input type="search" aria-label="Keywords" name="q"><button>Search</button>
+        </form>`,
+      })
+    if (route.request().url() === 'https://mirror.test/results?q=Books')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><h1>Book matches</h1>
+          <a href="/next?page=2#list">Next</a><a href="/next?q=item&code=unsafe">Hidden link</a>`,
+      })
+    if (route.request().url().startsWith('https://mirror.test/fields?'))
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!DOCTYPE html><p>Field sample</p>
+        <input aria-label="Category"><textarea aria-label="Notes"></textarea>
+        <label><input type="checkbox">In stock</label>
+        <label><input name="size" type="radio">Large</label>`,
+      })
     if (['catalog.test', 'mirror.test'].includes(new URL(route.request().url()).hostname))
       return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture })
     return route.abort()
@@ -101,24 +142,32 @@ try {
   await daily.bringToFront()
 
   const grants = await worker.evaluate(() => chrome.permissions.getAll())
-  assert.deepEqual(grants.origins ?? [], smoke ? [] : manifest.host_permissions)
+  assert.deepEqual([...(grants.origins ?? [])].sort(), [...manifest.host_permissions].sort())
   const { open: popupOpen, read, click, until, buttons, shot } = await popup(ctx, worker, out)
   await popupOpen()
   await until('!!document.getElementById("connect")')
   await shot('welcome')
   await click('connect')
-  const pin = await until('document.querySelector(".pin")?.textContent')
-  assert.equal((await e.cli(['pair'], pin)).code, 'paired')
-  await until('!!document.querySelector("#prepare:not(:disabled)")')
+  await until('!!document.getElementById("confirmPair")')
+  await click('confirmPair')
+  await until('document.body.dataset.phase==="idle"')
   const doctor = await e.cli(['doctor'])
   assert.equal(doctor.code, 'connected')
+  assert.equal(doctor.prepared, false)
   for (const key of ['cliVersion', 'hostVersion', 'extensionVersion'])
     assert.equal(doctor[key], manifest.version)
-  await shot('ready')
-  await click('prepare')
-  await until('document.body.dataset.phase==="idle"&&!document.getElementById("prepare")')
-  await shot('standby')
-  await checkStandby({ ctx, worker, daily, e, popupOpen, click, read, until, shot })
+  await checkStandby({ ctx, worker, daily, e, popupOpen, click, read, until, buttons, shot })
+  // Close just the fixture's standby. Status must leave it closed until start.
+  const closeStandby = async () => {
+    const standby = ctx
+      .pages()
+      .find((p) => p.url().startsWith(worker.url().replace('worker.js', 'idle.html?slot=')))
+    assert.ok(standby)
+    await standby.close()
+  }
+  await closeStandby()
+  assert.equal((await e.cli(['status'])).prepared, false)
+  assert.equal(await worker.evaluate(async () => (await chrome.windows.getAll()).length), 1)
   const initial = await daily.evaluate(() => [
     document.head.innerHTML,
     location.href,
@@ -127,12 +176,12 @@ try {
   const start = await e.cli([
     'start',
     'https://catalog.test/query',
-    env.DRIVEMYTAB_LANG === 'en' ? 'Browse the catalog' : '查看商品目录',
+    env.TABNIP_LANG === 'en' ? 'Browse the catalog' : '查看商品目录',
     '--interact',
   ])
   const notices = () => worker.evaluate(() => globalThis.notices)
   assert.deepEqual(await notices(), [])
-  await until('!!document.getElementById("approve")')
+  await until('!!document.querySelector("[data-op=approve]")')
   await worker.evaluate(() => {
     globalThis.windowsLog = []
     chrome.windows.onFocusChanged.addListener((id) => globalThis.windowsLog.push(['focus', id]))
@@ -156,11 +205,19 @@ try {
         ]),
       }
     })
+  const rebuilt = await brief()
+  assert.equal(start.state, 'approval')
+  assert.equal(rebuilt.list.length, 2)
+  assert.deepEqual(rebuilt.list[1].slice(1), ['minimized', false, 1])
+  assert.ok(!ctx.pages().some((p) => p.url().includes('/query')))
   await shot('approve')
-  assert.equal(await read('document.querySelector("#site bdi").textContent'), 'catalog.test/query')
+  assert.equal(await read('document.querySelector(".site bdi").textContent'), 'catalog.test/query')
   if (smoke) {
-    assert.equal(start.state, 'approval')
     await click('stop')
+    assert.equal((await e.cli(['status', start.task])).state, 'approval')
+    await click('cancel')
+    await click('stop')
+    await click('confirm')
     await sleep(150)
     assert.equal((await e.cli(['status'])).state, 'idle')
     assert.ok(!ctx.pages().some((p) => p.url().includes('/query')))
@@ -168,9 +225,14 @@ try {
     assert.equal(ctx.pages().length, 1)
     console.log('Unmodified extension smoke test passed')
   } else {
+    // Closing the local window during review must not add a second click.
+    await closeStandby()
+    assert.equal((await e.cli(['status'])).prepared, false)
+    await until('!!document.querySelector("[data-op=approve]:not(:disabled)")')
     await click('approve')
     const cli = (op, ...args) => e.cli([op, start.task, ...args])
-    assert.equal((await cli('wait', '5')).state, 'running')
+    assert.equal((await cli('wait', '1000')).state, 'running')
+    assert.equal((await cli('status')).maxActions, 1000)
     const active = ctx.pages().find((p) => p !== daily && !p.url().startsWith('chrome-extension:'))
     assert.ok(active)
     await active.waitForURL('https://catalog.test/query')
@@ -193,15 +255,28 @@ try {
     await sleep(150)
     const clicked = await cli('click', query.ref, 'query1')
     assert.equal(clicked.code, 'dispatched')
-    await until('!!document.querySelector(".viewport.click")')
+    await until(
+      '!!document.querySelector(".list-view .tile:is([data-motion=click],[data-motion=verify])")',
+    )
+    const english = (await read('document.documentElement.lang')) === 'en'
+    assert.equal(
+      await read('document.querySelector("#taskCount").innerText'),
+      english ? '1 task' : '1 个任务',
+    )
+    async function checkTaskStatus(kind, label) {
+      assert.deepEqual(
+        await read(
+          '(() => { const s = document.querySelector("#taskStatus"); return [s.dataset.kind, s.innerText] })()',
+        ),
+        [kind, label],
+      )
+    }
+    await checkTaskStatus('running', english ? 'Running' : '运行中')
     await sleep(280)
     await shot('preview')
     assert.ok(await read('document.body.scrollWidth<=innerWidth && document.body.offsetHeight<=580'))
-    assert.equal(
-      await read('getComputedStyle(document.getElementById("preview")).pointerEvents'),
-      'none',
-    )
-    assert.equal(await read('document.getElementById("preview").innerText.includes("Alpha")'), false)
+    assert.ok(await read('!!document.querySelector(".tile [data-op=watch]")'))
+    assert.equal(await read('document.querySelector(".tile").innerText.includes("Alpha")'), false)
     const verified = await cli('expect', 'New results')
     assert.ok(verified.ok)
     assert.equal(await active.evaluate(() => window.attempts), 1)
@@ -210,20 +285,28 @@ try {
     const ignored = finalRead.page.controls.find((c) => c.label === 'Search details')
     assert.equal((await cli('click', ignored.ref, 'query2')).code, 'dispatched')
     const required = await cli('expect', 'Manual result', '1')
-    assert.equal(required.code, 'manual')
+    assert.equal(required.code, 'timeout')
+    assert.equal((await cli('status')).state, 'running')
+    assert.equal((await notices()).length, 0)
+    const waiting = cli('handoff', 'confirm', '15')
+    await until('!!document.querySelector(".waiting i")')
     assert.equal((await notices()).length, 1)
     assert.doesNotMatch((await notices())[0], /catalog|https:|Alpha|Manual result|\.test/i)
     assert.equal(await active.evaluate(() => window.attempts), 2)
-    const waiting = cli('wait', '15')
-    await until('!!document.querySelector("#waiting i")')
+    await checkTaskStatus('pending', english ? 'Needs help' : '待接管')
     await shot('takeover')
-    assert.equal(await read('document.getElementById("preview").childElementCount'), 0)
+    assert.equal(await read('document.querySelector(".tile [data-op=watch]") === null'), true)
     await click('take')
     await sleep(800)
     assert.equal((await cli('read')).code, 'manual')
     await active.getByRole('button', { name: 'Search details' }).click()
     await popupOpen()
-    await until('!!document.getElementById("give")')
+    await until('!!document.querySelector("[data-op=give]")')
+    await checkTaskStatus('human', english ? 'With you' : '已接管')
+    assert.equal(
+      await read('document.querySelector("[data-op=give]").innerText'),
+      english ? 'Return' : '交还',
+    )
     await shot('return')
     await click('give')
     const returned = await waiting
@@ -238,7 +321,105 @@ try {
       initial,
     )
     assert.equal(await active.evaluate(() => window.attempts), 3)
-    assert.ok((await cli('finish')).ok)
+    // Only synthetic local files and the routed in-memory catalog are involved.
+    const clip = join(e.dir, 'test clip.mp4')
+    const notes = join(e.dir, '备注.txt')
+    await writeFile(clip, Buffer.alloc(525000, 203))
+    await writeFile(notes, '样本')
+    await active.evaluate(() => {
+      const picker = document.createElement('input')
+      picker.type = 'file'
+      picker.hidden = picker.multiple = true
+      picker.id = 'media'
+      picker.onchange = () => {
+        picker.dataset.changes = String(Number(picker.dataset.changes || 0) + 1)
+      }
+      const post = document.createElement('button')
+      post.textContent = 'Publish'
+      post.onclick = () => {
+        post.textContent = 'Posted'
+      }
+      document.body.prepend(picker, post)
+    })
+    const picker = (await cli('read')).page.controls.find((c) => c.role === 'file')
+    assert.ok((await cli('upload', picker.ref, 'files1', clip, notes)).ok)
+    assert.deepEqual(
+      await active.evaluate(async () => {
+        const el = document.getElementById('media')
+        const [video, text] = el.files
+        return [
+          el.dataset.changes,
+          video.name,
+          video.type,
+          video.size,
+          new Uint8Array(await video.arrayBuffer()).every((byte) => byte === 203),
+          text.name,
+          await text.text(),
+        ]
+      }),
+      ['1', 'test clip.mp4', 'video/mp4', 525000, true, '备注.txt', '样本'],
+    )
+    const publish = (await cli('read')).page.controls.find((c) => c.label === 'Publish')
+    const post = await cli('click', publish.ref, 'post1')
+    assert.deepEqual([post.state, post.ok, post.submission], ['running', false, 'unknown'])
+    assert.ok((await cli('read')).page.text.includes('Posted'))
+
+    // A second group may have an empty document until it is first shown. Leave
+    // all task-tab selection to Tabnip and keep the ordinary window in front.
+    await daily.bringToFront()
+    await popupOpen()
+    const prior = await brief()
+    const logIndex = await worker.evaluate(() => globalThis.windowsLog.length)
+    // Headless automation can report document.visibilityState === 'visible'
+    // for an inactive tab. Verify the actual Chrome selection as well.
+    const selectedTab = () =>
+      worker.evaluate(
+        async (win) => (await chrome.tabs.query({ windowId: win, active: true }))[0].id,
+        prior.list[1][0],
+      )
+    const catalogTab = await selectedTab()
+    const draft = await e.cli(['start', 'https://mirror.test/editor', 'Preview media', '--interact'])
+    assert.equal(draft.state, 'approval')
+    await until(`!!document.querySelector('.tile[data-task="${draft.task}"] [data-op=approve]:enabled')`)
+    await click('approve', draft.task)
+    const editor = (op, ...args) => e.cli([op, draft.task, ...args])
+    assert.equal((await editor('wait', '10')).state, 'running')
+    const editorTab = await selectedTab()
+    assert.notEqual(editorTab, catalogTab)
+    const rendered = await editor('read')
+    assert.ok(rendered.ok, JSON.stringify(rendered))
+    assert.ok(rendered.page.controls.some((c) => c.role === 'file'))
+    const preview = rendered.page.controls.find((c) => c.label === 'Preview')
+    assert.ok(preview)
+    // Switch tasks between observation and dispatch. The editor must become
+    // visible again for the click without replaying it or affecting the catalog.
+    assert.ok((await cli('read')).page.text.includes('Posted'))
+    assert.equal(await selectedTab(), catalogTab)
+    assert.equal((await editor('click', preview.ref, 'preview1')).code, 'dispatched')
+    assert.equal(await selectedTab(), editorTab)
+    assert.match((await editor('read')).page.text, /Preview 1 visible/)
+    assert.equal((await editor('finish')).kept, false)
+    await publishingChecks({ ctx, e, click, until, popupOpen })
+    await stabilityChecks({ ctx, e, click, until, popupOpen, out })
+    assert.equal((await cli('status')).state, 'running')
+    assert.equal(await active.evaluate(() => window.attempts), 3)
+    const afterEditor = await brief()
+    assert.equal(afterEditor.last, prior.last)
+    assert.deepEqual(afterEditor.list, prior.list)
+    const editorEvents = await worker.evaluate((i) => globalThis.windowsLog.slice(i), logIndex)
+    assert.ok(!editorEvents.some(([op, win]) => op === 'focus' && win === prior.list[1][0]))
+    // The page changed its button text, but supplied no posting receipt.
+    // Even after other tasks finish, do not discard a potential submission.
+    const held = await cli('finish')
+    assert.deepEqual(
+      [held.ok, held.kept, held.submission],
+      [false, true, 'unknown'],
+      JSON.stringify(held),
+    )
+    assert.equal((await cli('status')).state, 'running')
+    assert.equal((await cli('stop')).kept, true)
+    assert.equal(active.isClosed(), false)
+    await active.close() // The fixture owner cleans up its own retained mock page.
     await sleep(350)
     assert.equal(ctx.pages().length, 2)
     assert.ok(ctx.pages().includes(daily))
@@ -261,7 +442,7 @@ try {
       ])
       const task = before.task
       assert.equal(before.state, 'approval')
-      await until('!!document.getElementById("approve")')
+      await until('!!document.querySelector("[data-op=approve]")')
       await click('approve')
       const startWait = await e.cli(['wait', task, '4'])
       assert.equal(startWait.state, 'running')
@@ -323,7 +504,7 @@ try {
         await popupOpen(slotInfo.list[0][0])
       }
       const handoff = e.cli(['handoff', task, 'confirm', '10'])
-      await until('!!document.querySelector("#waiting i")&&!!document.getElementById("take")')
+      await until('!!document.querySelector(".waiting i")&&!!document.querySelector("[data-op=take]")')
       assert.equal((await e.cli(['status', task])).state, 'manual')
       assert.equal((await notices()).length, i + 2)
       assert.equal((await brief()).list[1][1], 'minimized')
@@ -331,7 +512,7 @@ try {
       for (let k = 0; k < 40 && (await brief()).list[1][1] !== 'normal'; k++) await sleep(30)
       assert.equal((await e.cli(['status', task])).state, 'human')
       await popupOpen()
-      await until('!!document.getElementById("give")')
+      await until('!!document.querySelector("[data-op=give]")')
       const startAt = performance.now()
       await click('give')
       const receipt = await handoff
@@ -373,7 +554,7 @@ try {
     const example = await e.cli(['start', url, 'Read a public page'])
     assert.equal(example.state, 'approval')
     const pending = e.cli(['wait', example.task, '10'])
-    await until('!!document.getElementById("approve")')
+    await until('!!document.querySelector("[data-op=approve]")')
     assert.equal((await e.cli(['snapshot', example.task, 'text'])).code, 'approval')
     assert.ok(!ctx.pages().some((page) => page.url() === url))
     await click('approve')
@@ -388,17 +569,31 @@ try {
     await until('document.body.dataset.phase==="idle"')
     console.log('Read-only quick start passed')
     assert.equal((await notices()).length, count + 1)
-    await inspectSettings({ ctx, worker, popupOpen, click, out, daily, e, automatic, smoke })
+    await inspectSettings({
+      ctx,
+      worker,
+      popupOpen,
+      click,
+      out,
+      daily,
+      e,
+      automatic,
+      smoke,
+      until,
+      shot,
+    })
     assert.equal((await brief()).list.length, 1)
     assert.equal(ctx.pages().length, 1)
     await popupOpen(slotInfo.list[0][0])
     const declined = await e.cli(['start', 'https://catalog.test/query', 'Only a request'])
     assert.equal(declined.state, 'approval')
-    await until('!!document.getElementById("prepare")')
-    assert.equal((await brief()).list.length, 1)
-    assert.ok((await buttons()).find((item) => item.id === 'prepare'))
-    assert.ok(!(await buttons()).find((item) => item.id === 'approve'))
+    await until('!!document.querySelector(".tile [data-op=approve]")')
+    assert.equal((await brief()).list.length, 2)
+    assert.deepEqual((await brief()).list[1].slice(1), ['minimized', false, 1])
+    assert.ok(!(await buttons()).find((item) => item.id === 'prepare'))
+    assert.ok((await buttons()).find((item) => item.id === 'approve'))
     await click('stop')
+    await click('confirm')
     await sleep(120)
     assert.equal((await e.cli(['status'])).state, 'idle')
     if (automatic) await checkReload({ ctx, worker, e, click })

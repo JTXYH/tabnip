@@ -1,5 +1,5 @@
 {
-  "name": "drivemytab",
+  "name": "tabnip",
   "version": "0.0.1",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
@@ -17,7 +17,9 @@
     "format": "prettier --write extension/src extension/static/*.html extension/static/*.css scripts tests perf/bench/*.mjs",
     "format:check": "prettier --check extension/src extension/static/*.html extension/static/*.css scripts tests perf/bench/*.mjs",
     "bench": "cargo build --release --locked && node tests/performance.mjs",
-    "package": "npm run check && npm run build && node scripts/package.mjs"
+    "verify:package": "node scripts/verify-package.mjs",
+    "package": "npm run check && npm run build && node scripts/package.mjs",
+    "release": "npm run format:check && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && npm test && npm run test:bridge && npm audit --audit-level=low && npm run package -- --universal --release && TABNIP_PACKAGE=1 node --test tests/*.integration.mjs"
   },
   "devDependencies": {
     "@material/web": "2.4.1",

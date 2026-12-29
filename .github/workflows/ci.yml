@@ -25,7 +25,9 @@ jobs:
       - run: cargo test --locked
       - run: npm test
       - run: npm run test:bridge
-      - run: npm run package
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: npm run package -- --universal
+      - run: TABNIP_PACKAGE=1 node --test tests/*.integration.mjs
       - run: cd dist && shasum -a 256 -c SHA256SUMS
       - run: npm audit --audit-level=low
   security:
