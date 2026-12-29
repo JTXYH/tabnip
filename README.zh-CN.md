@@ -16,10 +16,19 @@
   <a href="#参与贡献">参与贡献</a>
 </p>
 
+<p align="center">
+  <img src="docs/media/tabnip-zh.webp" width="672" height="378" alt="Tabnip 同时运行两个 Chrome 任务。你接管其中一个标签页，登录后交还给 AI，另一个任务继续运行。">
+</p>
+
+<details>
+<summary>播放完整演示（24 秒，含声音）</summary>
+
 https://github.com/user-attachments/assets/9e0db118-3ea2-448a-9a0e-a03887c666ec
 
+</details>
+
 <p align="center">
-  <a href="docs/media/tabnip-zh.mp4?raw=true">下载 1080p MP4（24 秒）</a> ·
+  <a href="docs/media/tabnip-zh.mp4?raw=true">下载 1080p MP4</a> ·
   <a href="docs/media/tabnip-zh.gif">动图预览</a>
 </p>
 

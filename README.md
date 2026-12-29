@@ -16,10 +16,19 @@
   <a href="#contributing">Contributing</a>
 </p>
 
+<p align="center">
+  <img src="docs/media/tabnip-en.webp" width="672" height="378" alt="Tabnip runs two Chrome tasks in parallel. Take over one tab to sign in, then hand it back while the other task keeps running.">
+</p>
+
+<details>
+<summary>Watch the full demo with sound (24 seconds)</summary>
+
 https://github.com/user-attachments/assets/f78fbe6a-2669-4441-afb2-54e487479e86
 
+</details>
+
 <p align="center">
-  <a href="docs/media/tabnip-en.mp4?raw=true">Download 1080p MP4 (24 seconds)</a> ·
+  <a href="docs/media/tabnip-en.mp4?raw=true">Download 1080p MP4</a> ·
   <a href="docs/media/tabnip-en.gif">GIF preview</a>
 </p>
 

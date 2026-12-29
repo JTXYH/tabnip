@@ -107,6 +107,9 @@ test('each README embeds a distinct GitHub video with local MP4 and GIF links be
   ]) {
     const intro = read(file).split(/^## /m)[0]
     const path = 'docs/media/tabnip-' + locale
+    const preview = intro.indexOf('src="' + path + '.webp"')
+    assert.ok(preview >= 0 && preview < intro.indexOf('<details>'), file)
+    assert.ok(readFileSync(path + '.webp').includes('ANIM'), file)
     // GitHub renders an attachment as a player when its URL occupies a paragraph.
     const players = intro
       .split('\n\n')
