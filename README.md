@@ -64,6 +64,28 @@ Check the setup outside any project, then verify the connection and card with on
 3. Click **Copy ID** in the Tabnip popup in Chrome. Check and register that ID in the Mac app. Click **Connect** in the popup and **Confirm pairing** the first time.
 4. Ask your assistant to [configure this client](AI_INSTALL.md#configure-this-client) for daily use and [chat cards](docs/tabnip-card.md#connect-the-client). You can start here if Tabnip is already installed.
 
+### Check the connection on your Mac
+
+Open **Connection** in Tabnip. When you see **Chrome connected** and a green checkmark, you can start a task. If several Chrome profiles are connected, use **Chrome profile** to select the ID shown in the extension popup.
+
+<p align="center">
+  <img src="docs/images/mac-connection-dark.png" width="528" alt="The Mac app shows Tabnip connected to Chrome, with the Chrome profile and an option to export the extension below">
+  <br>
+  <em>The screenshot uses a sample profile ID.</em>
+</p>
+
+Click **Refresh Status** at the bottom left to check the connection now. Expand **Chrome Extension** to see the registered extension ID. **Quit Tabnip** at the bottom right closes the Mac app and leaves Chrome tasks running.
+
+<details>
+<summary>Adjust Mac icons and the refresh interval</summary>
+
+In **Settings**, turn the Dock and menu bar icons on or off independently and choose how often Tabnip checks the connection. If you enable the menu bar icon, click the cat to open or restore the window.
+
+<p align="center">
+  <img src="docs/images/mac-settings-dark.png" width="528" alt="Mac settings for the Dock and menu bar icons, refresh interval, local bridge updates and pairing reset">
+</p>
+</details>
+
 ### First read
 
 ```text
@@ -189,8 +211,6 @@ Each task is scoped to the URL scheme, host and effective port. A redirect can p
 ## Verify a change
 
 A click alone returns `code: "dispatched"`, `outcome: "unknown"` and a nonzero exit. Check the [expected result](skills/tabnip/publishing.md) before continuing. Use `field TASK REF` for one control. On a Pinterest draft, expand **More options** and run `pin TASK --timing` to compare the copy before publishing. After a timeout, `expect TASK --resume` rechecks an available condition without repeating the action.
-
-Click the menu bar cat to open the Mac manager directly. **Quit Tabnip** is inside the window.
 
 ## Guides
 

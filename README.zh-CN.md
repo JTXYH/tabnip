@@ -61,6 +61,28 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 3. 在 Chrome 的 Tabnip 弹窗点「复制 ID」，回到 Mac 应用核对并登记。再回弹窗点「连接本机」，首次连接时由你点「确认配对」。
 4. 让助手按[用户级配置指南](AI_INSTALL.zh-CN.md#配置当前客户端)补齐日常指令和[对话卡片](docs/tabnip-card.md#连接客户端)。已有安装可以直接做这一步。
 
+### 在 Mac 上检查连接
+
+打开 Tabnip 的「连接」页。看到 **Chrome 已连接** 和绿色对勾，就可以开始任务。若有多个 Chrome 配置在线，在「Chrome 配置」里切换，核对编号是否与扩展弹窗一致。
+
+<p align="center">
+  <img src="docs/images/mac-connection.png" width="472" alt="Mac 连接页显示 Tabnip 与 Chrome 已连接，下方可查看 Chrome 配置和导出扩展">
+  <br>
+  <em>图中使用示例配置编号。</em>
+</p>
+
+点左下角「刷新状态」可立即检查连接。展开「Chrome 扩展」可查看已登记的扩展 ID。点右下角「退出 Tabnip」不会中断 Chrome 里的任务。
+
+<details>
+<summary>调整 Mac 图标和刷新间隔</summary>
+
+在「设置」中可分别开关程序坞和菜单栏图标，也可以调整连接状态的刷新间隔。开启菜单栏图标后，点一下小猫就能打开或还原窗口。
+
+<p align="center">
+  <img src="docs/images/mac-settings.png" width="472" alt="Mac 设置页可调整图标和刷新间隔，更新本机程序或重置配对">
+</p>
+</details>
+
 ### 第一次使用
 
 ```text
@@ -183,8 +205,6 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 ## 核对操作结果
 
 单独点击后，命令以非零状态退出，返回 `code: "dispatched"` 和 `outcome: "unknown"`。先[核对结果](docs/cli.md#等待目标出现)，再继续。用 `field TASK REF` 回读单个控件。Pinterest 创建页可展开「更多选项」，运行 `pin TASK --timing`，在发布前逐项比对文案。等待超时后，`expect TASK --resume` 只继续核对仍有效的条件，不重复操作。
-
-点菜单栏小猫可直接打开 Mac 管理窗口。「退出 Tabnip」在窗口右下角。
 
 ## 常用指南
 

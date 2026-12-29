@@ -169,16 +169,20 @@ private struct Manager: View {
   private var health: Installation? { current?.health }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
+    VStack(alignment: .leading, spacing: 16) {
       if tab == .connection {
         overview
         if let state = current {
           if !installed || replacing {
             enrollment
-            enrollmentActions
           } else {
-            if let profile = state.profile { session(state, profile) }
-            extensionRow
+            group {
+              if let profile = state.profile {
+                session(state, profile)
+                Divider()
+              }
+              extensionRow
+            }
           }
         }
       } else {
@@ -193,21 +197,32 @@ private struct Manager: View {
           .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
       }
       HStack {
-        if tab == .settings && installed {
-          Button(text("卸载 Tabnip…", "Uninstall Tabnip…"), role: .destructive) { prompt = .remove }
-            .disabled(!canEdit)
+        Button {
+          run(.inspect)
+        } label: {
+          HStack(spacing: 6) {
+            if pending {
+              ProgressView().controlSize(.small).frame(width: 16)
+            } else {
+              Image(systemName: "arrow.clockwise").frame(width: 16)
+            }
+            Text(text("刷新状态", "Refresh Status"))
+          }
         }
+        .buttonStyle(.borderless)
+        .keyboardShortcut("r")
         Spacer()
         Button(text("退出 Tabnip", "Quit Tabnip")) {
           NSApp.terminate(nil)
         }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
         .keyboardShortcut("q")
         .help(text("退出管理应用，Chrome 任务继续运行。", "Quit the manager and keep Chrome tasks running."))
         .accessibilityIdentifier("quitManager")
       }
     }
-    .padding(.horizontal, 24).padding(.vertical, 20)
-    // Allow for both English segment labels without hiding Refresh in the overflow menu.
+    .padding(.horizontal, 22).padding(.vertical, 18)
     .frame(width: usesChinese ? 472 : 528, alignment: .topLeading)
     .disabled(pending)
     .toolbar {
@@ -217,19 +232,6 @@ private struct Manager: View {
           Text(text("设置", "Settings")).tag(Tab.settings)
         }.labelsHidden().pickerStyle(.segmented).fixedSize()
           .accessibilityLabel(text("页面", "View"))
-      }
-      ToolbarItem(placement: .primaryAction) {
-        Button {
-          run(.inspect)
-        } label: {
-          if pending {
-            ProgressView().controlSize(.small)
-          } else {
-            Image(systemName: "arrow.clockwise")
-          }
-        }
-        .help(text("刷新状态", "Refresh Status")).accessibilityLabel(text("刷新状态", "Refresh Status"))
-        .keyboardShortcut("r").disabled(pending)
       }
     }
     .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: replacing)
@@ -263,12 +265,31 @@ private struct Manager: View {
     .alert(item: $prompt, content: confirmation)
   }
 
-  private var summary: (String, String, Color) {
+  private enum LinkStatus: String {
+    case checking = "ellipsis.circle.fill"
+    case setup = "link.circle.fill"
+    case waiting = "clock.fill"
+    case connected = "checkmark.circle.fill"
+    case warning = "exclamationmark.circle.fill"
+    case unavailable = "xmark.circle.fill"
+
+    var color: Color {
+      switch self {
+      case .checking: .secondary
+      case .setup: .accentColor
+      case .waiting, .warning: .orange
+      case .connected: .green
+      case .unavailable: .red
+      }
+    }
+  }
+
+  private var summary: (String, String, LinkStatus) {
     if current == nil {
       return (
         !inspectionError.isEmpty
           ? text("无法检查连接", "Connection unavailable") : text("正在检查连接", "Checking connection"),
-        "", .secondary
+        "", inspectionError.isEmpty ? .checking : .unavailable
       )
     }
     if !installed {
@@ -276,7 +297,7 @@ private struct Manager: View {
         text("连接 Chrome", "Connect Chrome"),
         text(
           "在 Chrome 加载 Tabnip 扩展后，核对弹窗里的扩展 ID。",
-          "Load Tabnip in Chrome, then check the ID in its popup."), .blue
+          "Load Tabnip in Chrome, then check the ID in its popup."), .setup
       )
     }
     if replacing {
@@ -286,7 +307,8 @@ private struct Manager: View {
           ? disconnectHint
           : text(
             "换过扩展目录？请用新扩展弹窗里的 ID 重新登记。",
-            "Use the ID from the new extension’s popup after moving folders."), .orange
+            "Use the ID from the new extension’s popup after moving folders."),
+        online ? .warning : .setup
       )
     }
     if pairing {
@@ -295,14 +317,15 @@ private struct Manager: View {
         text(
           "在 Chrome 中点击 Tabnip，选择「确认配对」。",
           "Open Tabnip in Chrome and click Confirm pairing."),
-        .orange
+        .waiting
       )
     }
     if connected {
       if health?.hostVersion != version || health?.extensionVersion != version {
         return (
           text("需要更新", "Update needed"),
-          text("请更新扩展和本机程序，使版本一致。", "Update the extension and bridge to the same version."), .orange
+          text("请更新扩展和本机程序，使版本一致。", "Update the extension and bridge to the same version."),
+          .warning
         )
       }
       let count = health?.taskCount ?? 0
@@ -311,73 +334,97 @@ private struct Manager: View {
         ? text("正在处理 \(count) 个任务", "\(count) active " + (count == 1 ? "task" : "tasks"))
         : health?.prepared == true
           ? text("任务窗口已就绪。", "The task window is ready.")
-          : text("下次开始任务时会自动准备窗口。", "Tabnip will prepare the window when your next task starts.")
-      return (text("Chrome 已连接", "Chrome connected"), detail, .green)
+          : text("开始任务时会自动准备窗口。", "Tabnip prepares the window when a task starts.")
+      return (text("Chrome 已连接", "Chrome connected"), detail, .connected)
     }
     if online {
       return (
         text("连接需要检查", "Check connection"),
-        text("请重新连接 Chrome 扩展，再刷新状态。", "Reconnect the extension, then refresh."), .orange
+        text("请重新连接 Chrome 扩展，再刷新状态。", "Reconnect the extension, then refresh."), .warning
       )
     }
     return (
       text("等待 Chrome 连接", "Waiting for Chrome"),
       text(
         "点击 Chrome 工具栏里的 Tabnip，选择「连接本机」。", "Click Tabnip in Chrome’s toolbar, then choose Connect."
-      ), .orange
+      ), .waiting
     )
   }
 
+  // Read the installed app's icon once. Chrome may not be installed during setup.
+  private static let chromeIcon = NSWorkspace.shared.urlForApplication(
+    withBundleIdentifier: "com.google.Chrome"
+  ).map { NSWorkspace.shared.icon(forFile: $0.path) }
+
   private var overview: some View {
-    let (title, detail, color) = summary
-    return VStack(spacing: 8) {
-      Image(nsImage: NSApplication.shared.applicationIconImage)
-        .resizable().frame(width: 68, height: 68).accessibilityHidden(true)
-        .overlay(alignment: .bottomTrailing) {
-          if !pairing {
-            Circle().fill(color).frame(width: 13, height: 13)
-              .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2.5))
-              .padding(5)
-          }
+    let (title, detail, status) = summary
+    let line = Capsule().fill(status.color.opacity(0.42)).frame(width: 28, height: 2)
+    return VStack(spacing: 9) {
+      HStack(spacing: 5) {
+        Image(nsImage: NSApplication.shared.applicationIconImage)
+          .resizable().frame(width: 64, height: 64)
+        line
+        Image(systemName: status.rawValue)
+          .font(.system(size: 21, weight: .medium))
+          .foregroundStyle(status.color)
+        line
+        if let icon = Self.chromeIcon {
+          Image(nsImage: icon).resizable().frame(width: 64, height: 64)
+        } else {
+          Image(systemName: "globe").font(.system(size: 44))
+            .foregroundStyle(.secondary).frame(width: 64, height: 64)
         }
-      VStack(spacing: 6) {
-        Text(title).font(.title2.weight(.semibold))
+      }
+      .accessibilityHidden(true)
+      VStack(spacing: 5) {
+        Text(title).font(.title.weight(.semibold)).accessibilityAddTraits(.isHeader)
         if !detail.isEmpty {
           Text(detail).foregroundStyle(.secondary).lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
         }
       }
     }
-    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.bottom, 4)
   }
 
-  private func group<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-    GroupBox {
-      VStack(alignment: .leading, spacing: 11, content: content)
-        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+  private struct RowLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+      HStack(spacing: 8) {
+        configuration.icon.frame(width: 18).foregroundStyle(Color.accentColor)
+        configuration.title
+      }
+      .font(.body)
     }
   }
 
+  private func group<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 10, content: content)
+      .labelStyle(RowLabelStyle())
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 14).padding(.vertical, 12)
+      .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 14))
+      .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.quaternary))
+  }
+
   private var extensionRow: some View {
-    VStack(spacing: 12) {
-      Divider()
+    VStack(spacing: 10) {
       HStack {
         Button {
           withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
             showsRegistration.toggle()
           }
         } label: {
-          HStack(spacing: 7) {
+          HStack(spacing: 6) {
+            Label(text("Chrome 扩展", "Chrome Extension"), systemImage: "puzzlepiece.extension")
             Image(systemName: "chevron.right")
               .font(.caption.weight(.semibold))
+              .foregroundStyle(.secondary)
               .rotationEffect(.degrees(showsRegistration ? 90 : 0))
-            Text(text("Chrome 扩展", "Chrome Extension"))
-          }.contentShape(Rectangle())
+          }.frame(maxWidth: .infinity, minHeight: 22, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).foregroundStyle(.secondary)
+        .buttonStyle(.plain)
         .accessibilityValue(showsRegistration ? text("已展开", "Expanded") : text("已折叠", "Collapsed"))
-        Spacer()
-        exportButton.buttonStyle(.link)
+        exportButton
       }
       if showsRegistration {
         VStack(alignment: .leading, spacing: 8) {
@@ -394,7 +441,7 @@ private struct Manager: View {
             message = ""
             suggestExport()
           }.disabled(!canEdit)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 14)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 26)
       }
     }
   }
@@ -455,39 +502,59 @@ private struct Manager: View {
               "Check the ID in Chrome. Only register a trusted copy of Tabnip."))
         }
       }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Divider()
+      enrollmentActions
     }
     .disabled(current == nil)
   }
 
   @ViewBuilder private func session(_ state: ConnectionState, _ profile: String) -> some View {
-    VStack(spacing: 12) {
-      HStack(spacing: 6) {
-        Label(text("Chrome 配置", "Chrome profile"), systemImage: "person.crop.circle")
-        if state.profiles.count > 1 {
-          Picker(
-            "",
-            selection: Binding(
-              get: { profile },
-              set: { next in
-                run(.inspect, selecting: next)
-              })
-          ) {
-            ForEach(state.profiles, id: \.self) { Text($0).tag($0) }
-          }.labelsHidden().frame(width: 170).accessibilityLabel(text("选择配置", "Select profile"))
-        } else {
-          Text(profile).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-        }
-      }.font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-      if connected {
-        ForEach(state.returns, id: \.task) { task in
-          Divider()
-          HStack {
-            Text(task.task).monospaced()
-            Spacer()
-            Button(text("确认交还", "Confirm Return")) { run(.confirmReturn(profile, task)) }
-          }
-        }
+    HStack {
+      Label(text("Chrome 配置", "Chrome profile"), systemImage: "person.crop.circle")
+      Spacer()
+      if state.profiles.count > 1 {
+        Picker(
+          "",
+          selection: Binding(
+            get: { profile },
+            set: { next in
+              run(.inspect, selecting: next)
+            })
+        ) {
+          ForEach(state.profiles, id: \.self) { Text($0).tag($0) }
+        }.labelsHidden().fixedSize().accessibilityLabel(text("选择配置", "Select profile"))
+      } else {
+        Text(profile).font(.system(.callout, design: .monospaced))
+          .foregroundStyle(.secondary).textSelection(.enabled)
       }
+    }.frame(minHeight: 22)
+    if connected && !state.returns.isEmpty {
+      Divider()
+      returnRows(state.returns, profile)
+    }
+  }
+
+  @ViewBuilder private func returnRows(_ tasks: [TaskStatus], _ profile: String) -> some View {
+    // Keep the window controls in reach without cutting through the last visible row.
+    let visibleRows = 4
+    let rowHeight: CGFloat = 30
+    let rows = LazyVStack(spacing: 0) {
+      ForEach(tasks, id: \.task) { task in
+        HStack {
+          Label(task.task, systemImage: "arrow.uturn.left.circle").monospaced()
+          Spacer()
+          Button(text("确认交还", "Confirm Return")) { run(.confirmReturn(profile, task)) }
+            .controlSize(.small)
+        }
+        .frame(minHeight: rowHeight)
+      }
+    }
+    if tasks.count > visibleRows {
+      ScrollView { rows.padding(.trailing, 12) }
+        .frame(height: rowHeight * CGFloat(visibleRows))
+        .id(profile)
+    } else {
+      rows
     }
   }
 
@@ -576,6 +643,9 @@ private struct Manager: View {
             }
           }.padding(.top, 6)
         }
+        Divider()
+        Button(text("卸载 Tabnip…", "Uninstall Tabnip…"), role: .destructive) { prompt = .remove }
+          .buttonStyle(.borderless).disabled(!canEdit)
       }
     }
   }
