@@ -10,7 +10,7 @@
 </p>
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#follow-progress-in-chat">Chat cards</a> ·
+  <a href="#follow-progress-in-chat">Codex MCP cards</a> ·
   <a href="#use-tabnip-by-default">Agent prompt</a> ·
   <a href="#permissions-and-privacy">Permissions and privacy</a> ·
   <a href="#contributing">Contributing</a>
@@ -96,23 +96,38 @@ Clean up your test task even if the read fails, provided it is still under assis
 
 ## Follow progress in chat
 
-<p align="center">
-  <img src="docs/images/card-progress-dark.png" width="498" alt="A progress card waiting for the result of step 2 of 3, with the cat on the right">
-</p>
-
-When your assistant follows the [Tabnip guide](skills/tabnip/SKILL.md) in a connected client, you can see progress even while a task awaits approval. A batch shows the current step and total. Otherwise you see the number of recorded steps. The cat on the right turns pages, searches or types as the task changes.
+In a Codex client that supports MCP Apps, [connect the `tabnip_card` service](docs/tabnip-card.md#connect-the-client). When your assistant follows the [Tabnip guide](skills/tabnip/SKILL.md), you can **track Chrome tasks in the conversation** even while they await approval.
 
 <p align="center">
-  <img src="docs/images/card-group-dark.png" width="498" alt="An expanded chat card showing progress and status for several numbered tasks">
+  <img src="docs/images/card-progress-dark.png" width="560" alt="Tabnip is waiting for the result of step 2 of 3">
 </p>
+
+For a single task, the card shows what the assistant is doing, such as reading a page, finding content or waiting for a result. A batch shows the current step and total. Otherwise you see the number of recorded steps. The cat on the right turns pages, searches or types along with the assistant.
 
 **Tasks in the same conversation share one card.** New tasks join automatically. Expand the summary to see each task’s progress by number. Clients without a conversation ID get a separate card for each task. [How grouping works](docs/tabnip-card.md#view-progress-and-take-over)
 
 <p align="center">
-  <img src="docs/images/card-handoff-dark.png" width="498" alt="Sign-in needed. The cat raises a paw beside the Take over button">
+  <img src="docs/images/card-group-dark.png" width="560" alt="Task 1 has ended, task 2 is awaiting takeover and task 3 is finding content">
 </p>
 
-When the assistant needs you, click **Take over** for the task you want. Chrome brings its tab forward. The assistant pauses reads and actions on that task until you click **Return** in Chrome. Other tasks can continue. The card receives no page images or form entries. The screenshots above show local sample tasks.
+| Card status | What to do |
+| --- | --- |
+| Awaiting approval | Review the site and permissions in the Tabnip popup before approving. |
+| Running | Expand the card to see what the assistant is doing or checking. |
+| Awaiting takeover | Click **Take over** on the task to sign in or confirm a step in Chrome. |
+| Under your control | The assistant has paused work on this tab. Click **Return** in Chrome when done. |
+| Paused | Check Chrome for a prompt. Ask the assistant if the task can resume. |
+| Reconnecting | Keep the task open while the card reconnects. |
+| Unavailable | Ask the assistant to [check the connection and the original task](docs/tabnip-card.md#refresh-and-recovery). |
+| Ended | The task has stopped. Check the assistant’s report to confirm the result. |
+
+<p align="center">
+  <img src="docs/images/card-handoff-dark.png" width="560" alt="Sign-in needed. The cat raises a paw beside the Take over button">
+</p>
+
+Taking over affects only the task you choose. Other tasks can continue. You sign in and confirm actions in Chrome. The card receives no page images or form entries. The screenshots above show local sample tasks.
+
+**MCP enabled but no card?** `codex mcp get tabnip_card` shows the service configuration. Check that the current chat has loaded `tabnip_card_show`. [Troubleshoot a missing card](docs/tabnip-card.md#refresh-and-recovery)
 
 ### Use Tabnip by default
 
@@ -137,8 +152,8 @@ This preference leaves your system browser and Chrome’s automatic task approva
 ## Parallel tasks and handoff
 
 <p align="center">
-  <img src="docs/images/preview-dark.png" width="318" alt="Catalog and guide tasks each have Preview and Stop buttons">
-  <img src="docs/images/return-dark.png" width="318" alt="You control the catalog while the assistant keeps reading the guide">
+  <img src="docs/images/preview-dark.png" width="368" alt="Catalog and guide tasks each have Preview and Stop buttons">
+  <img src="docs/images/return-dark.png" width="368" alt="You control the catalog while the assistant keeps reading the guide">
 </p>
 
 | Goal | In Chrome |
@@ -148,7 +163,7 @@ This preference leaves your system browser and Chrome’s automatic task approva
 | End access and keep the tab | Click **Stop** and confirm. To close the tab as well, ask the assistant to finish the task. |
 | Manage multiple tasks | Open settings from the popup to see active tasks, windows and history. |
 
-<p align="center"><img src="docs/images/strip-dark.png" width="450" alt="The bottom bar shows the assistant typing, with Take over and Stop controls"></p>
+<p align="center"><img src="docs/images/strip-dark.png" width="516" alt="The bottom bar shows the assistant typing, with Take over and Stop controls"></p>
 
 <details>
 <summary>See the task manager</summary>

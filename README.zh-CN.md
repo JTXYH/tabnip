@@ -10,7 +10,7 @@
 </p>
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
-  <a href="#在对话里看进度">对话卡片</a> ·
+  <a href="#在对话里看进度">Codex MCP 进度卡</a> ·
   <a href="#让-ai-默认使用-tabnip">给 AI 的提示词</a> ·
   <a href="#权限与隐私">权限与隐私</a> ·
   <a href="#参与贡献">参与贡献</a>
@@ -92,23 +92,38 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 
 ## 在对话里看进度
 
-<p align="center">
-  <img src="docs/images/card-progress.png" width="498" alt="对话中的进度卡片正在等待第 2 步的结果，右边的小猫举着放大镜">
-</p>
-
-助手加载 [Tabnip 操作指南](skills/tabnip/SKILL.md) 且客户端支持卡片后，等待审批时就能看到进度。执行批次时显示「第几步，共几步」，总步数未知时显示已执行的步数。右边的小猫跟着任务翻书、查找、打字。
+在支持 MCP Apps 的 Codex 客户端里，[连接 `tabnip_card` 服务](docs/tabnip-card.md#连接客户端)。助手按 [Tabnip 操作指南](skills/tabnip/SKILL.md)启动任务后，你就能在对话里看到 **Chrome 任务的实时状态**，包括还在等待批准的任务。
 
 <p align="center">
-  <img src="docs/images/card-group.png" width="498" alt="展开对话进度卡片，按编号查看多个任务的状态和进度">
+  <img src="docs/images/card-progress.png" width="560" alt="Tabnip 进度卡正在等待第 2 步的结果，共 3 步">
 </p>
+
+只有一项任务时，卡片显示助手正在做什么，比如读取页面、查找内容或等待结果。批量执行时显示「第几步，共几步」，总步数未知时显示已执行的步数。右边的小猫也会跟着翻书、查找或打字。
 
 **同一对话的任务共用一张卡片。** 新任务自动加入，点开汇总就能按编号查看每项进度。客户端没有提供对话标识时，每个任务单独显示。[了解分组方式](docs/tabnip-card.md#查看进度和接管)
 
 <p align="center">
-  <img src="docs/images/card-handoff.png" width="498" alt="任务需要确认，小猫举爪，卡片显示接管按钮">
+  <img src="docs/images/card-group.png" width="560" alt="任务 1 已结束，任务 2 待接管，任务 3 正在查找内容">
 </p>
 
-需要你操作时，点对应任务的「接管」切到它的 Chrome 标签页。助手暂停这个任务的读写，其他任务可以继续。完成后在 Chrome 的 Tabnip 里点「交还」。卡片不传网页画面或输入内容。以上截图均来自本机示例任务。
+| Tabnip 卡片状态 | 下一步怎么做 |
+| --- | --- |
+| 待批准 | 在 Tabnip 弹窗核对网站和权限，再决定是否批准。 |
+| 进行中 | 展开卡片，查看助手正在做什么、核对什么。 |
+| 待接管 | 点对应任务的「接管」，在 Chrome 登录或确认。 |
+| 由你操作 | 助手已暂停读写这个标签页。完成后在 Chrome 点「交还」。 |
+| 已暂停 | 查看 Chrome 中的提示，请助手核对任务能否继续。 |
+| 重连中 | 卡片正在恢复连接。保留原任务，等进度刷新。 |
+| 需检查 | 暂时无法确认任务状态。请助手[检查连接和原任务](docs/tabnip-card.md#刷新和恢复)。 |
+| 已结束 | 任务已停止运行。操作是否成功，以助手核对的结果为准。 |
+
+<p align="center">
+  <img src="docs/images/card-handoff.png" width="560" alt="任务需要确认，小猫举爪，卡片显示接管按钮">
+</p>
+
+接管只影响你选中的任务，其他任务可以继续。登录和确认都在 Chrome 里完成，卡片不会收到网页画面或输入内容。以上截图均来自本机示例任务。
+
+**MCP 已启用，对话里却没有卡片？** 用 `codex mcp get tabnip_card` 查看服务配置，再确认当前对话是否加载了 `tabnip_card_show` 工具。[排查卡片显示问题](docs/tabnip-card.md#刷新和恢复)
 
 ### 让 AI 默认使用 Tabnip
 
@@ -131,8 +146,8 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 ## 并行任务与人工接管
 
 <p align="center">
-  <img src="docs/images/preview.png" width="318" alt="商品和文档两个任务分别提供预览和停止按钮">
-  <img src="docs/images/handoff.png" width="318" alt="商品页等待登录，文档任务继续运行">
+  <img src="docs/images/preview.png" width="368" alt="商品和文档两个任务分别提供预览和停止按钮">
+  <img src="docs/images/handoff.png" width="368" alt="商品页等待登录，文档任务继续运行">
 </p>
 
 | 你想做什么 | 在 Chrome 中怎么做 |
@@ -142,7 +157,7 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 | 停止并保留页面 | 点「停止」并确认。若想结束并关页，请让助手完成任务。 |
 | 管理多个任务 | 点弹窗右上角的设置图标，查看当前任务、窗口和历史。 |
 
-<p align="center"><img src="docs/images/strip.png" width="450" alt="网页底部的操作条显示助手正在输入文字，可接管或停止"></p>
+<p align="center"><img src="docs/images/strip.png" width="516" alt="网页底部的操作条显示助手正在输入文字，可接管或停止"></p>
 
 <details>
 <summary>查看任务管理页</summary>
