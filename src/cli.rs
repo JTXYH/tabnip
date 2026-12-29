@@ -7,7 +7,7 @@ use std::{
     os::unix::net::UnixStream,
     path::Path,
     process::ExitCode,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 fn help() {
@@ -39,8 +39,8 @@ fn help() {
         ),
         (
             "start URL SUMMARY [--interact] [--agent NAME] [--name NAME]",
-            "Start read-only by default. Use --name for the tab group. Agents show progressCard once per task.",
-            "默认只读。用 --name 指定标签组名。支持卡片的助手按 progressCard 为每个任务展示一次进度。",
+            "Read-only by default. Use --name for the tab group. Show progressCard once per chat group.",
+            "默认只读。用 --name 指定标签组名。按 progressCard 在同一对话中共用一张进度卡。",
         ),
         (
             "status [TASK]",
@@ -556,13 +556,20 @@ fn arguments(parts: &[&str]) -> Result<Value> {
 }
 
 fn exchange(dir: &Path, p: &str, value: &Value, seconds: u64) -> Result<Value> {
+    exchange_with_timeout(dir, p, value, Duration::from_secs(seconds + 6))
+}
+
+fn exchange_with_timeout(dir: &Path, p: &str, value: &Value, timeout: Duration) -> Result<Value> {
+    if timeout.is_zero() {
+        return Err("timeout");
+    }
     let mut stream = UnixStream::connect(files::socket(dir, p)?).map_err(|_| "offline")?;
     host::verify_peer(&stream)?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(seconds + 6)))
+        .set_read_timeout(Some(timeout))
         .map_err(|_| "socket")?;
     stream
-        .set_write_timeout(Some(Duration::from_secs(3)))
+        .set_write_timeout(Some(timeout.min(Duration::from_secs(3))))
         .map_err(|_| "socket")?;
     wire::send(&mut stream, value)?;
     let mut reply = wire::receive(&mut stream, wire::LIMIT).map_err(|code| {
@@ -651,7 +658,21 @@ fn check_tag_receipt(op: &str, args: &Value, reply: &mut Value) {
     }
 }
 
-fn request(dir: &Path, p: &str, parts: &[&str]) -> Result<Value> {
+pub fn card_status(dir: &Path, profile: &str, task: &str, deadline: Instant) -> Value {
+    let mut info =
+        request(dir, profile, &["status", task, "--card"], Some(deadline)).unwrap_or_else(error);
+    if let Some(obj) = info.as_object_mut() {
+        obj.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "ok" | "code" | "task" | "round" | "state" | "reason" | "card"
+            )
+        });
+    }
+    info
+}
+
+fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Result<Value> {
     let key = files::read_private(&dir.join(format!("{p}.key"))).map_err(|_| "unpaired")?;
     if !wire::is_hex(&key, 64) {
         return Err("unpaired");
@@ -747,7 +768,12 @@ fn request(dir: &Path, p: &str, parts: &[&str]) -> Result<Value> {
     }
     msg["task"] = json!(task);
     msg["grant"] = json!(grant);
-    let send = |msg: &Value| exchange(dir, p, msg, crate::request_seconds(op, &msg["args"]));
+    let send = |msg: &Value| match deadline {
+        Some(end) => {
+            exchange_with_timeout(dir, p, msg, end.saturating_duration_since(Instant::now()))
+        }
+        None => exchange(dir, p, msg, crate::request_seconds(op, &msg["args"])),
+    };
     let mut file_count = 0;
     let mut reply = if op == "upload" {
         let files = if args["expected"].is_object() {
@@ -799,9 +825,11 @@ fn request(dir: &Path, p: &str, parts: &[&str]) -> Result<Value> {
             Some("approval" | "running" | "paused")
         )
     {
-        reply["progressCard"] = json!({
-            "name": "tabnip_card_show",
-            "arguments": { "task": task, "profile": p }
+        reply["progressCard"] = crate::cards::register(dir, p, &task).unwrap_or_else(|| {
+            json!({
+                "name": "tabnip_card_show",
+                "arguments": { "task": task, "profile": p }
+            })
         });
     }
     if op == "start"
@@ -833,11 +861,11 @@ fn request(dir: &Path, p: &str, parts: &[&str]) -> Result<Value> {
         reply["profile"] = json!(p);
         return Ok(reply);
     }
-    if (op == "start" && reply["ok"] != true)
+    let retire = (op == "start" && reply["ok"] != true)
         || (matches!(op, "finish" | "stop") && reply["ok"] == true)
-        || reply["code"] == "ended"
-    {
-        let _ = fs::remove_file(path);
+        || reply["code"] == "ended";
+    if retire && fs::remove_file(path).is_ok() && op != "start" {
+        let _ = crate::cards::remove(dir, p, Some(&task));
     }
     Ok(reply)
 }
@@ -932,6 +960,24 @@ fn execute(parts: &[&str]) -> Result<Value> {
         ["switch-extension", ..] => return Err("usage"),
         ["uninstall"] => return files::uninstall(),
         ["forget", p] => return files::forget(&files::root()?, p),
+        ["card-list", group, ms, rest @ ..] => {
+            let anchor = match rest {
+                [] => None,
+                [profile, task] => Some((*profile, *task)),
+                _ => return Err("usage"),
+            };
+            let budget = ms
+                .parse::<u64>()
+                .ok()
+                .filter(|&n| n > 0 && n <= crate::REQUEST_SECONDS * 1000)
+                .ok_or("usage")?;
+            return crate::cards::list(
+                &files::root()?,
+                group,
+                anchor,
+                Duration::from_millis(budget),
+            );
+        }
         _ => {}
     }
     let dir = files::root()?;
@@ -953,7 +999,7 @@ fn execute(parts: &[&str]) -> Result<Value> {
     if cmd.is_empty() {
         return Err("usage");
     }
-    request(&dir, &profile, cmd)
+    request(&dir, &profile, cmd, None)
 }
 
 pub fn run(args: &[String]) -> ExitCode {

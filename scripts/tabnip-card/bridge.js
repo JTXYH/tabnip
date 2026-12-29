@@ -1,4 +1,4 @@
-// This widget can read one task's progress and accept a pending handoff.
+// One progress stream per card. A takeover always targets one pending handoff.
 // No page, canvas, input, wheel listener or local network connection.
 ;(() => {
   const el = (name) => document.getElementById(name)
@@ -53,6 +53,7 @@
     error: ['暂时无法刷新进度', 'Progress temporarily unavailable'],
   }
   const active = new Set([
+    'group',
     'running',
     'verify',
     'approval',
@@ -119,15 +120,17 @@
     if (op === 'upload') return 'select'
     return op
   }
-  let recorded
-  function render(v) {
+  const counts = new Map()
+  const pending = (v) => v.phase === 'manual' || v.phase === 'paused'
+  const canTake = (v) => pending(v) && token(v.button)
+  function describe(v) {
+    if (number(v.count)) counts.set(v.index, v.count)
+    const recorded = counts.get(v.index)
     let title = label(labels, v.phase),
       motion = Object.hasOwn(phases, v.phase) ? phases[v.phase] : 'error',
       status = '',
       ratio
-    const pending = v.phase === 'manual' || v.phase === 'paused'
     if (v.phase === 'running' || v.phase === 'verify') {
-      if (number(v.count)) recorded = v.count
       const p = v.progress
       if (number(p?.step) && number(p.total) && p.step <= p.total && label(steps, p.op)) {
         title = label(steps, p.op)
@@ -145,7 +148,7 @@
         if (number(v.count))
           status = say('已执行 ' + v.count + ' 步', v.count === 1 ? '1 step' : v.count + ' steps')
       }
-    } else if (pending) {
+    } else if (pending(v)) {
       if (v.reason === 'login') title = say('需要你登录', 'Sign-in needed')
       else if (v.reason === 'confirm') title = say('需要你确认', 'Please confirm')
       if (['login', 'confirm', 'blocked'].includes(v.reason)) motion = v.reason
@@ -160,14 +163,146 @@
         recorded === 1 ? '1 step recorded' : recorded + ' steps recorded',
       )
     }
-    const text = (name, value) => {
-      if (el(name).textContent !== value) el(name).textContent = value
+    return { title: title || label(labels, 'error'), motion, status, ratio }
+  }
+  const text = (node, value) => {
+    if (node.textContent !== value) node.textContent = value
+  }
+  const list = el('tasks')
+  list.setAttribute('aria-label', say('任务进度', 'Task progress'))
+  const earlier = document.createElement('li')
+  earlier.id = 'earlier'
+  earlier.setAttribute('role', 'presentation')
+  const toggle = document.createElement('button')
+  toggle.id = 'toggle'
+  toggle.type = 'button'
+  toggle.setAttribute('aria-controls', 'tasks')
+  toggle.setAttribute('aria-expanded', 'false')
+  function reveal(target) {
+    if (
+      target &&
+      (target.offsetTop < list.scrollTop ||
+        target.offsetTop + target.offsetHeight > list.scrollTop + list.clientHeight)
+    )
+      list.scrollTop = target.offsetTop
+  }
+  toggle.addEventListener('click', () => {
+    list.hidden = !list.hidden
+    toggle.setAttribute('aria-expanded', String(!list.hidden))
+    // Reveal a pending handoff even if many earlier tasks have ended. Never
+    // move the list during polling while the user is choosing a button.
+    if (!list.hidden)
+      reveal(
+        list.querySelector('[data-kind="take"]') ||
+          list.querySelector('[data-index]:not([data-kind="ended"])'),
+      )
+  })
+  const totals = {
+    take: ['待接管', 'awaiting takeover'],
+    approval: ['待批准', 'awaiting approval'],
+    paused: ['已暂停', 'paused'],
+    human: ['由你操作', 'under your control'],
+    error: ['需检查', 'unavailable'],
+    reconnecting: ['重连中', 'reconnecting'],
+    running: ['进行中', 'running'],
+    ended: ['已结束', 'ended'],
+  }
+  function kind(v) {
+    if (pending(v)) return canTake(v) ? 'take' : 'paused'
+    if (['verify', 'returned'].includes(v.phase)) return 'running'
+    return Object.hasOwn(totals, v.phase) ? v.phase : 'error'
+  }
+  const rows = new Map()
+  function createRow(index) {
+    const item = el('row').content.firstElementChild.cloneNode(true)
+    item.dataset.index = index
+    const name = say('任务 ', 'Task ') + index
+    item.querySelector('.number').textContent = name
+    const title = item.querySelector('.title')
+    const status = item.querySelector('.status')
+    const button = item.querySelector('button')
+    button.textContent = el('action').textContent
+    button.setAttribute('aria-label', say('接管', 'Take over ') + name)
+    button.addEventListener('click', (e) => accept(e, button, index))
+    list.append(item)
+    const row = { item, title, status, button }
+    rows.set(index, row)
+    return row
+  }
+  function renderGroup({ tasks, total = tasks.length }, opening) {
+    const groups = new Map()
+    const current = new Set()
+    for (const task of tasks) {
+      current.add(task.index)
+      const row = rows.get(task.index) || createRow(task.index)
+      const state = kind(task)
+      const details = describe(task.index === opening?.index ? { phase: 'opening' } : task)
+      if (!groups.has(state)) groups.set(state, { count: 0, motion: details.motion })
+      groups.get(state).count++
+      if (row.item.dataset.kind !== state) row.item.dataset.kind = state
+      text(row.title, details.title)
+      text(row.status, details.status)
+      const hide = document.hidden || !canTake(task)
+      if (row.button.hidden !== hide) row.button.hidden = hide
+      if (row.button.disabled !== !!opening) row.button.disabled = !!opening
     }
-    text('step', title || label(labels, 'error'))
-    text('source', 'Tabnip')
-    text('count', status)
+    for (const [index, row] of rows) {
+      if (current.has(index)) continue
+      row.item.remove()
+      rows.delete(index)
+      counts.delete(index)
+    }
+    const omitted = total - tasks.length
+    if (omitted) {
+      const ended = groups.get('ended') || { count: 0, motion: 'done' }
+      ended.count += omitted
+      groups.set('ended', ended)
+      text(
+        earlier,
+        say(
+          '另有 ' + omitted + ' 项较早结束的任务未列出',
+          omitted === 1
+            ? '1 task that ended earlier is hidden'
+            : omitted + ' tasks that ended earlier are hidden',
+        ),
+      )
+      if (!earlier.isConnected) list.prepend(earlier)
+    } else earlier.remove()
+    // Attach only in multi-task mode, keeping the same toggle, rows, focus
+    // and expanded state between refreshes.
+    if (!toggle.isConnected) el('step').replaceChildren(toggle)
+    text(toggle, 'Tabnip · ' + total + say(' 个任务', total === 1 ? ' task' : ' tasks'))
+    take.hidden = track.hidden = el('source').hidden = true
+    list.hidden = toggle.getAttribute('aria-expanded') !== 'true'
+    const keys = Object.keys(totals).filter((key) => groups.has(key))
+    const count = el('count')
+    const labels = keys.map((key) => {
+      const n = groups.get(key).count
+      return say(totals[key][0] + ' ' + n, n + ' ' + totals[key][1])
+    })
+    if (count.textContent !== labels.join(' '))
+      count.replaceChildren(
+        ...keys.flatMap((key, i) => {
+          const entry = document.createElement('span')
+          entry.dataset.kind = key
+          entry.textContent = labels[i]
+          return i ? [' ', entry] : [entry]
+        }),
+      )
+    pose(opening ? 'open' : groups.get(keys[0]).motion)
+  }
+  function render(state, opening) {
+    const grouped = state.phase === 'group'
+    if (grouped && (state.tasks.length !== 1 || state.total > 1)) return renderGroup(state, opening)
+    const v = opening ? { phase: 'opening' } : grouped ? state.tasks[0] : state
+    const { title, motion, status, ratio } = describe(v)
+    list.hidden = true
+    el('source').hidden = false
+    text(el('step'), title)
+    text(el('source'), 'Tabnip')
+    text(el('count'), status)
     pose(motion)
-    take.hidden = document.hidden || !(pending && token(v.button))
+    take.hidden = document.hidden || !canTake(v)
     track.hidden = !ratio
     if (ratio) {
       track.setAttribute('aria-valuemax', String(ratio.total))
@@ -208,8 +343,23 @@
       const ms = view.intervalMs
       const period =
         Number.isInteger(ms) && ms >= refresh.min && ms <= refresh.max ? ms : refresh.initial
-      timer = setTimeout(() => poll(false), now ? 0 : period * 2 ** Math.min(failures, 3))
+      timer = setTimeout(() => poll(), now ? 0 : period * 2 ** Math.min(failures, 3))
     }
+  }
+  function validGroup(v) {
+    if (v.round !== 0 || !Array.isArray(v.tasks)) return false
+    const total = v.total === undefined ? v.tasks.length : v.total
+    if (!number(total) || total < v.tasks.length) return false
+    const seen = new Set()
+    for (const task of v.tasks) {
+      if (!number(task?.index) || seen.has(task.index)) return false
+      seen.add(task.index)
+      if (canTake(task)) {
+        if (!number(task.round) || seen.has(task.button)) return false
+        seen.add(task.button)
+      }
+    }
+    return true
   }
   function apply(v) {
     if (closed) return
@@ -222,7 +372,8 @@
       !token(v.session) ||
       (session && session !== v.session) ||
       !Number.isSafeInteger(v.round) ||
-      v.round < (view?.round ?? 0)
+      v.round < (view?.round ?? 0) ||
+      (v.phase === 'group' && !validGroup(v))
     ) {
       closed = true
       return render({ phase: 'stale' })
@@ -232,18 +383,23 @@
     failures = v.phase === 'reconnecting' ? failures + 1 : 0
     render(v)
   }
-  async function poll(accept) {
+  function current(index) {
+    if (view?.phase !== 'group') return view
+    if (index === undefined && view.tasks.length === 1) return view.tasks[0]
+    return view.tasks.find((task) => task.index === index)
+  }
+  async function poll(click) {
     if (closed || busy || document.hidden || !view) return
     clearTimeout(timer)
     busy = true
     try {
       const args = { session, round: view.round }
-      if (accept) {
-        args.button = view.button
-        render({ phase: 'opening' })
+      if (click) {
+        args.button = click.button
+        render(view, click)
       }
       const result = await rpc('tools/call', {
-        name: accept ? 'tabnip_card_request' : 'tabnip_card_state',
+        name: click ? 'tabnip_card_request' : 'tabnip_card_state',
         arguments: args,
       })
       if (result?.isError || !result?._meta?.state) throw Error('host')
@@ -254,20 +410,41 @@
         apply({ phase: 'reconnecting', session, round: view.round, intervalMs: view.intervalMs })
     } finally {
       busy = false
-      const click = queued
+      const next = queued
       queued = undefined
-      if (click && !closed && click === view?.button && !document.hidden) void poll(true)
+      const task = next && current(next.index)
+      if (
+        task &&
+        !closed &&
+        !document.hidden &&
+        canTake(task) &&
+        next.index === task.index &&
+        next.round === task.round &&
+        next.button === task.button
+      )
+        void poll(next)
       else schedule()
     }
   }
-  take.addEventListener('click', (e) => {
-    if (!e.isTrusted || take.hidden || !token(view?.button) || closed || document.hidden) return
+  function accept(e, button, index) {
+    if (
+      !e.isTrusted ||
+      button.hidden ||
+      button.disabled ||
+      (index !== undefined && list.hidden) ||
+      closed ||
+      document.hidden
+    )
+      return
+    const task = current(index)
+    if (!task || !canTake(task)) return
     // Keep a real click that coincides with a refresh, only for that same button.
     if (busy) {
-      queued = view.button
-      render({ phase: 'opening' })
-    } else void poll(true)
-  })
+      queued = task
+      render(view, task)
+    } else void poll(task)
+  }
+  take.addEventListener('click', (e) => accept(e, take))
   window.addEventListener('message', (e) => {
     const m = e.data
     if (e.source !== window.parent || m?.jsonrpc !== '2.0') return
@@ -288,6 +465,7 @@
     if (document.hidden) {
       clearTimeout(timer)
       take.hidden = true
+      for (const row of rows.values()) row.button.hidden = true
       queued = undefined
     } else if (ready) schedule(true)
   })
@@ -309,6 +487,7 @@
       post({ method: 'ui/notifications/initialized', params: {} })
       if (window.ResizeObserver)
         new ResizeObserver(() => {
+          if (!list.hidden) reveal(document.activeElement?.closest('#tasks li'))
           const height = Math.ceil(document.body.getBoundingClientRect().height)
           if (height > 0) post({ method: 'ui/notifications/size-changed', params: { height } })
         }).observe(document.body)

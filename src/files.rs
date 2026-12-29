@@ -124,6 +124,10 @@ fn check_private(file: &File) -> Result<()> {
 }
 
 pub fn read_private(path: &Path) -> Result<String> {
+    read_private_bounded(path, 8192)
+}
+
+pub fn read_private_bounded(path: &Path, limit: u64) -> Result<String> {
     let mut f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -136,7 +140,7 @@ pub fn read_private(path: &Path) -> Result<String> {
             }
         })?;
     check_private(&f)?;
-    if f.metadata().map_err(|_| "state_file")?.len() > 8192 {
+    if f.metadata().map_err(|_| "state_file")?.len() > limit {
         return Err("state_file");
     }
     let mut s = String::new();
@@ -158,7 +162,7 @@ pub fn save_new(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
-fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+pub fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let temp = path.with_file_name(format!(".tabnip-{}.tmp", random_hex(8)?));
     save_new(&temp, bytes, mode)?;
     fs::rename(&temp, path).map_err(|_| {
@@ -425,6 +429,7 @@ pub fn forget(dir: &Path, p: &str) -> Result<Value> {
             fs::remove_file(item.path()).map_err(|_| "state_file")?;
         }
     }
+    crate::cards::remove(dir, p, None)?;
     Ok(json!({"ok":true,"code":"forgotten"}))
 }
 
@@ -437,11 +442,12 @@ pub fn prune_tasks(dir: &Path, profile: &str, active: &[Value], started: std::ti
     let prefix = format!("{profile}.");
     for item in entries.flatten() {
         let name = item.file_name();
-        if name
+        if let Some(task) = name
             .to_str()
             .and_then(|s| s.strip_prefix(&prefix))
             .and_then(|s| s.strip_suffix(".task"))
-            .is_some_and(|s| is_hex(s, 12) && !active.iter().any(|v| v == s))
+            && is_hex(task, 12)
+            && !active.iter().any(|v| v == task)
             && item
                 .path()
                 .symlink_metadata()
@@ -450,8 +456,9 @@ pub fn prune_tasks(dir: &Path, profile: &str, active: &[Value], started: std::ti
                 .and_then(|stamp| started.duration_since(stamp).ok())
                 .is_some_and(|age| age.as_secs() > 2 * crate::REQUEST_SECONDS)
             && read_private(&item.path()).is_ok_and(|value| is_hex(&value, 64))
+            && fs::remove_file(item.path()).is_ok()
         {
-            let _ = fs::remove_file(item.path());
+            let _ = crate::cards::remove(dir, profile, Some(task));
         }
     }
 }
@@ -476,6 +483,7 @@ pub fn uninstall() -> Result<Value> {
             let _ = fs::remove_file(dir.join(format!("{p}.lock")));
         }
     }
+    crate::cards::uninstall(&dir)?;
     if let Some(link) = managed_link(&exe) {
         fs::remove_file(link).map_err(|_| "state_file")?;
     }

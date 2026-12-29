@@ -101,7 +101,7 @@ for (const file of inventory) {
   const path = relative('.', file)
   assert.doesNotMatch(
     path,
-    /(?:^|\/)(?:\.env(?:\.|$)|id_(?:rsa|ed25519)|.*\.(?:key|pem|p12|pfx|sock|task|crx|mobileprovision))$/i,
+    /(?:^|\/)(?:\.env(?:\.|$)|id_(?:rsa|ed25519)|.*\.(?:key|pem|p12|pfx|sock|task|cards|crx|mobileprovision))$/i,
   )
   const content = readFileSync(file)
   if (homedir().length > 2) assert.ok(!content.includes(homedir()), 'Home directory in ' + path)

@@ -39,6 +39,9 @@ export async function environment({ maxClients, lowFiles = false } = {}) {
   // Keep the socket under Darwin's 104-byte sun_path limit, even on CI.
   const dir = await mkdtemp('/tmp/tabnip-')
   const env = { ...process.env, HOME: dir, TABNIP_LANG: 'en' }
+  // Simulate a plain shell unless a fixture opts into a specific chat.
+  delete env.CODEX_THREAD_ID
+  delete env.TABNIP_CARD_CHAT
   const root = join(dir, 'Library/Application Support/Tabnip')
   const manifest = join(
     dir,

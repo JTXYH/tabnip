@@ -31,7 +31,11 @@ Tabnip 的 CLI 和扩展在本机工作，没有自有云服务、广告、分�
 
 使用 AI 安装提示词时，助手会在当前客户端的用户级配置中保存卡片服务的启动路径和日常浏览指令。其他项目也可以使用这些设置。设置里无需保存任务号、配对信息或网页内容。Mac 应用卸载后，客户端设置会保留。
 
-在已连接卡片服务的兼容客户端中，遵循 Tabnip 指南的助手默认每项任务显示一张卡片。你可要求助手只用文字。调用工具时，助手传入任务号和 Chrome 配置编号。卡片只查询这项任务的状态、动作类型、步数、批次进度和交接提示。卡片使用临时标识区分任务和交接轮次。客户端可能保存调用参数和返回结果。
+在已连接卡片服务的兼容客户端中，同一对话的任务共用一张卡片。没有有效的对话标识时，助手逐项显示。你可要求助手只用文字。调用工具时，助手传入任务号、Chrome 配置编号和可选的随机分组编号。客户端可能保存调用参数和返回结果。
+
+本机命令行根据 `CODEX_THREAD_ID` 或客户端单独提供的 `TABNIP_CARD_CHAT` 识别对话。不要在多个对话里共用标识。命令行在 `~/Library/Application Support/Tabnip` 的私有 `.cards` 文件中保存对话指纹、随机分组编号、累计任务数和组内序号对应的配置编号及任务号，不写入原始对话标识、任务名称或授权凭据。删除任务凭据时同步移除对应的任务和配置编号。空组保留指纹、组号和计数，方便后续任务沿用原卡。登记新任务时，若其他空组达到 256 个，程序按修改时间从最早的开始清理，直至不足 256 个。卸载时删除已识别的分组文件。
+
+卡片界面按序号显示状态、动作类型、步数、批次进度和交接提示，使用临时标识区分卡片和交接轮次。界面不接收对话标识、分组编号、任务号、配置编号或任务名称。
 
 卡片通过本机标准输入输出通信，不监听网络端口，不接收网页画面、网址、正文、控件或表单输入。需要你操作时，点「接管」会打开对应的 Chrome 标签页。在 Chrome 中填写或确认后，点 Tabnip 的「交还」。接管期间助手不得查看或操作这个页面。
 
@@ -81,6 +85,10 @@ The local program stores the executable, locks, sockets, pairing files and task 
 
 The AI setup prompt asks your assistant to save the card service paths and daily browsing instructions in the client's user-level settings across projects. These settings need no task IDs, pairing data or page content. They remain in the client after the Mac app is uninstalled.
 
-In a compatible client connected to the card service, assistants following the Tabnip guide show one card per task by default. You can request text-only updates. The assistant passes the task and Chrome profile IDs. The card queries status, action types, step counts, batch progress and handoff prompts for that task. Temporary identifiers distinguish card sessions and handoffs. The client may retain tool arguments and results.
+In a compatible client connected to the card service, tasks in the same conversation share one card. Without a valid conversation ID, each task gets its own card. You can request text-only updates. The assistant passes the task and Chrome profile IDs and an optional random group ID. The client may retain tool arguments and results.
+
+The CLI identifies a chat using `CODEX_THREAD_ID` or a client-supplied `TABNIP_CARD_CHAT`. Never share a value across chats. Private `.cards` files under `~/Library/Application Support/Tabnip` store a conversation fingerprint, a random group ID, a cumulative task count and each member’s row number, profile ID and task ID. They omit raw conversation IDs, task names and grants. Removing a task grant also removes its profile and task IDs from the group. Empty groups retain the fingerprint, group ID and count so later tasks can reuse the card. When registering a task, if there are at least 256 other empty groups, the CLI removes the oldest by modification time until fewer than 256 remain. Uninstall removes recognized group files.
+
+The widget shows status, action types, step counts, batch progress and handoff prompts by row number. Temporary identifiers distinguish card sessions and handoffs. The widget receives no conversation, group, task or profile IDs or task names.
 
 The card uses local standard input and output. It opens no listening port and receives no page images, URLs, page text, controls or form values. Clicking **Take over** brings the matching Chrome tab forward. Complete the step there and click **Return** in Tabnip. The assistant must leave that page alone while you have control.

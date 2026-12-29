@@ -1,5 +1,6 @@
 //! Tabnip has two entry points. Chrome supplies its extension origin as argv[1].
 //! No browser launch, HTTP listener, or runtime shell interpreter is needed.
+mod cards;
 mod cli;
 mod evidence;
 mod files;

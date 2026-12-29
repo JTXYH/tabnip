@@ -122,6 +122,36 @@ test('each README embeds a distinct GitHub video with local MP4 and GIF links be
   assert.equal(videos.size, 2)
 })
 
+test('daily instructions group cards by chat and keep a fallback for ungrouped starts', () => {
+  for (const [file, image, grouped, fallback] of [
+    ['README.md', 'card-group-dark.png', /once per group/i, /without a group/i],
+    ['README.zh-CN.md', 'card-group.png', /同一 group/, /没有 group/],
+  ]) {
+    const home = read(file)
+    const daily = prompts(home).find((p) => p.includes('tabnip_card_show'))
+    assert.match(daily, grouped)
+    assert.match(daily, fallback)
+    assert.ok(daily.includes('progressCard.arguments') && daily.includes('progressCard.index'))
+    assert.ok(home.includes('src="docs/images/' + image + '"'))
+  }
+})
+
+test('the grouped CLI example keeps routing hints outside the arguments sent to the tool', () => {
+  const examples = read('docs/cli.md').matchAll(/^```json\n([\s\S]*?)^```$/gm)
+  const sample = Array.from(examples, (match) => match[1]).find((s) => s.includes('tabnip_card_show'))
+  const card = JSON.parse(sample)
+  assert.equal(card.name, 'tabnip_card_show')
+  assert.deepEqual(Object.keys(card.arguments).sort(), ['group', 'profile', 'task'])
+  assert.match(card.arguments.group, /^[a-f0-9]{32}$/)
+  assert.equal(card.index, 2)
+  assert.equal(card.reuse, true)
+  for (const file of ['skills/tabnip/SKILL.md', 'docs/tabnip-card.md']) {
+    const guide = read(file)
+    for (const term of ['progressCard.arguments', 'progressCard.index', 'progressCard.reuse'])
+      assert.ok(guide.includes(term), file + ': ' + term)
+  }
+})
+
 test('each setup guide is self-contained for a read-only check and keeps the card before the wait', () => {
   for (const name of ['AI_INSTALL.md', 'AI_INSTALL.zh-CN.md']) {
     const guide = read(name)

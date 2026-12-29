@@ -15,6 +15,7 @@
         --track: #e6edf9;
         --blue: #185cec;
         --action: #1259ee;
+        --attention: #c67409;
         --sky: #daefff;
         --cloud: #fff;
         --distant: #e7f4ff;
@@ -45,6 +46,7 @@
           --track: #3e4a61;
           --blue: #83adff;
           --action: #275fe0;
+          --attention: #ffbc54;
           --sky: #24385a;
           --cloud: #455877;
           --distant: #324c73;
@@ -86,12 +88,16 @@
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         align-items: center;
-        min-height: 106px;
+        grid-template-rows: minmax(104px, auto);
         border: 1px solid var(--line);
         border-radius: 19px;
         background: var(--paper);
-        padding-block: 13px;
         overflow: hidden;
+      }
+      #scene,
+      #mark,
+      header {
+        grid-area: 1 / 1 / 2 / 2;
       }
       main:lang(en) {
         --button: 122px;
@@ -101,6 +107,7 @@
         align-items: center;
         width: var(--room);
         padding-left: var(--inset);
+        padding-block: 13px;
         gap: 12px;
       }
       header:has(#take:not([hidden])) {
@@ -185,6 +192,129 @@
         width: 17px;
         height: 17px;
       }
+      #toggle {
+        color: inherit;
+        font: inherit;
+        text-align: start;
+        background: none;
+        width: auto;
+        min-height: 32px;
+        padding: 0;
+        border-radius: 6px;
+        gap: 11px;
+      }
+      #toggle:hover {
+        color: var(--blue);
+        filter: none;
+      }
+      #toggle::after {
+        content: '';
+        flex: none;
+        width: 7px;
+        height: 7px;
+        border: solid currentColor;
+        border-width: 0 2px 2px 0;
+        rotate: 45deg;
+        margin: 0 3px 4px 0;
+      }
+      #toggle[aria-expanded='true']::after {
+        rotate: -135deg;
+        margin-block: 4px 0;
+      }
+      #source[hidden] + #count {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 14px;
+      }
+      #source[hidden] + #count::before {
+        content: none;
+      }
+      [data-kind] {
+        --dot: var(--blue);
+      }
+      :is([data-kind='approval'], [data-kind='take'], [data-kind='paused'], [data-kind='error']) {
+        --dot: var(--attention);
+      }
+      :is([data-kind='ended'], [data-kind='reconnecting']) {
+        --dot: var(--muted);
+      }
+      #count [data-kind],
+      .number {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      #count [data-kind]::before,
+      .number::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        flex: none;
+        border-radius: 50%;
+        background: var(--dot);
+      }
+      #tasks {
+        position: relative;
+        max-height: 18rem;
+        margin: 0;
+        padding: 0 var(--inset);
+        border-top: 1px solid var(--line);
+        list-style: none;
+        overflow: auto;
+        font-variant-numeric: tabular-nums;
+      }
+      #tasks:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: -3px;
+      }
+      #earlier {
+        color: var(--muted);
+        padding: 9px 0;
+        font-size: 12px;
+      }
+      #tasks [data-index] {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 12px;
+        padding: 11px 0;
+        min-height: 60px;
+        overflow-wrap: anywhere;
+      }
+      #tasks li + li {
+        border-top: 1px solid var(--line);
+      }
+      .number,
+      .status {
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .title {
+        font-weight: 500;
+      }
+      #tasks button {
+        min-height: 32px;
+        width: auto;
+        padding: 4px 14px;
+        font-size: 13px;
+      }
+      #tasks button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      @container (max-width: 340px) {
+        #tasks [data-index] {
+          grid-template-columns: minmax(0, 1fr) auto;
+          gap: 3px 8px;
+        }
+        #tasks .detail {
+          grid-column: 1;
+        }
+        #tasks button {
+          grid-area: 1 / 2 / 3 / 3;
+          padding-inline: 10px;
+        }
+      }
       /* The landscape and the cat stay anchored when the controls change. */
       #scene,
       #mark {
@@ -195,6 +325,9 @@
       #scene {
         inset: 0;
         mask-image: linear-gradient(to right, transparent 36%, #0001 45%, black 63%);
+      }
+      main:has(#toggle) #scene {
+        mask-image: linear-gradient(to right, transparent 41%, #0002 58%, black 72%);
       }
       #meadow {
         width: 100%;
@@ -582,7 +715,18 @@
           </svg>
         </button>
       </header>
+      <ol id="tasks" tabindex="0" hidden></ol>
     </main>
+    <template id="row">
+      <li>
+        <span class="number"></span>
+        <div class="detail">
+          <div class="title"></div>
+          <div class="status"></div>
+        </div>
+        <button class="take" type="button" hidden></button>
+      </li>
+    </template>
     <!--bridge-->
   </body>
 </html>

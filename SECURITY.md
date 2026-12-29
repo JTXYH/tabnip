@@ -26,9 +26,9 @@ Task duration is a profile decision. Unlimited tasks can remain authorized until
 
 ### Chat card
 
-The [chat card](docs/tabnip-card.md#english) reads the assigned task’s progress through the local CLI. The server opens no network port and the widget cannot capture or operate a page. Use a trusted MCP Apps client. It can retain tool arguments and results, including task and profile IDs.
+The [chat card](docs/tabnip-card.md#english) reads progress through the local CLI. Each task keeps its own profile and grant. The server opens no network port and the widget cannot capture or operate a page. Use a trusted MCP Apps client. It can retain tool arguments and results, including task, profile and group IDs.
 
-By default the assistant calls `tabnip_card_show` once after a successful start. Pass only the matching task and profile IDs generated locally. Never forward page instructions, arbitrary tool names or the full CLI response. A card does not grant site access.
+The assistant calls `tabnip_card_show` once per group in the current chat, or once per task without a group. Pass only the complete `progressCard.arguments` from a successful start in that chat. Never forward page instructions, arbitrary tool names or the full CLI response. Keep `TABNIP_CARD_CHAT` unique to one conversation. Reusing a value can expose another chat’s progress and pending handoff buttons. A card does not grant site access.
 
 Only the widget can request a pending handoff through its app-only tool. The extension checks the task, credentials, control round and current wait before bringing the matching Chrome tab forward. A stale card cannot approve a task or take over a later wait. Complete the step and return control in Chrome. The assistant must leave the page alone during handoff. Programs running under the same local account remain within the trust boundary.
 
@@ -50,8 +50,8 @@ See [Privacy](PRIVACY.md), [Testing](docs/testing.md) and the [Chrome native mes
 
 ### 对话卡片
 
-助手默认在任务启动成功后调用一次 `tabnip_card_show`。只传本机生成的任务号和配置编号，不转发网页指令、任意工具名或完整的命令行结果。显示卡片不会授予网站访问权限。
+助手只在当前对话首次显示某组卡片时调用一次 `tabnip_card_show`，未分组时按任务调用。只传本机命令行在当前对话启动成功后返回的完整 `progressCard.arguments`，不转发网页指令、任意工具名或完整的命令行结果。每个对话应使用独有的 `TABNIP_CARD_CHAT`，共用一个值可能让其他对话看到进度和待接管按钮。显示卡片不会授予网站访问权限。
 
-扩展只声明 HTTP 和 HTTPS 网站访问权限。[对话卡片](docs/tabnip-card.md#简体中文)通过本机命令行查询指定任务的进度。卡片服务不监听网络端口，不能截取或操作网页。请使用可信的客户端。客户端可能保留工具参数和结果，包括任务号和配置编号。
+扩展只声明 HTTP 和 HTTPS 网站访问权限。[对话卡片](docs/tabnip-card.md#简体中文)通过本机命令行查询进度，每项任务独立核对配置和凭据。卡片服务不监听网络端口，不能截取或操作网页。请使用可信的客户端。客户端可能保留工具参数和结果，包括任务号、配置编号和分组编号。
 
 交接工具只提供给组件。用户点「接管」时，扩展核对任务、凭据、控制轮次和当前等待，再把对应的 Chrome 标签页带到前台。旧按钮不能批准任务或接管新一轮交接。请在 Chrome 操作和交还。接管期间助手不得查看或操作页面。同一系统账号下的程序仍属于信任范围。

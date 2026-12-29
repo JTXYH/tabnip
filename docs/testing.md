@@ -86,8 +86,9 @@ With permission to run isolated Chrome for Testing, build the extension and nati
 1. Cancel and then confirm pairing. Show one card while approval is pending. Verify there is no takeover button yet. Approve the task and verify step 2 of a three-step batch on that same card. Scroll the conversation and check that the task remains minimized and unfocused.
 2. Request sign-in and confirmation in separate rounds. Reject synthetic clicks. An explicit **Take over** must bring the correct tab to the foreground. Return in the Chrome popup and verify the original task resumes and the window minimizes.
 3. Keep a second task running in the English test. Verify that only the final finish closes the window. Test disconnect confirmation, saved preferences, concurrent tasks and preserving unrelated tabs.
+4. Keep the card mounted after the first task ends. Start two more tasks in that chat and another in a different chat. Expand the original card and verify the three numbered rows. Only the waiting task should offer **Take over**. Check its active tab, return control in Chrome and confirm that the other tasks keep running.
 
-Report the real chat client separately. Follow the [card guide](tabnip-card.md#english) with an approved disposable task. Ask for a read without mentioning cards. Check that one card appears in this conversation before the first read, that scrolling leaves the task alone and that only a pending handoff offers a button. Test the Chrome handoff when required. Wait for **Return** and `running` before checking the result.
+Report the real chat client separately. Follow the [card guide](tabnip-card.md#english) with approved disposable tasks. Ask for two independent reads without mentioning cards. In a client with a conversation ID, verify one `tabnip_card_show` call before the first read and one card containing both tasks. Without a conversation ID, expect one card per task. Check that scrolling leaves the tasks alone and that only a pending handoff offers a button. Test the Chrome handoff when required. Wait for **Return** and `running` before checking the result.
 
 ## Optional browser fixture
 
@@ -179,7 +180,9 @@ Review the actual archive, permissions and state transitions even if every check
 
 检查取消和确认配对。等待审批时先显示一张卡片，此时没有「接管」按钮。批准后用同一张卡核对三步批次的第二步。滚动对话时窗口应保持最小化。分别发起登录和确认交接。脚本触发的点击应被忽略。用户点击「接管」后，只有对应任务页切到前台。在 Chrome 交还后，原任务恢复 `running`，窗口重新最小化。英文用例保留另一个并行任务。核对最后一项完成后关窗、保存偏好、取消断开、拒绝过期确认、关闭多个任务窗口及保留普通窗口。
 
-实际对话显示需要单独验证。按[进度卡片指南](tabnip-card.md#简体中文)使用获准的临时任务，发起只读任务时不提卡片。核对首次读取前只显示一张卡片、滚动对话不影响网页、需要交接时才显示按钮。需要接管时验证切换到 Chrome 的行为。用户交还且原任务恢复 `running` 后，助手再核对结果。
+首个任务结束后保持原卡可见。在同一对话再启动两项任务，在另一对话启动一项。展开原卡，核对只出现本对话的三项任务，编号保持不变。只有等待交接的任务可接管。在 Chrome 核对前台标签页并交还，确认其他任务继续运行。
+
+实际对话显示需要单独验证。按[进度卡片指南](tabnip-card.md#简体中文)发起两项获准的临时只读任务，不提卡片。客户端提供对话标识时，核对仅在首次读取前调用一次 `tabnip_card_show`，两项任务在同一张卡片里显示。没有对话标识时，每项任务单独显示。滚动对话不影响网页，需要交接时才显示按钮。用户交还且原任务恢复 `running` 后，助手再核对结果。
 
 用 `click` 和 `expect` 检查同源表单跳转。旧文档销毁时，Chrome 有时会给顶层核对脚本返回空结果。确认程序丢弃该结果，重新检查权限并读取新文档，点击只发送一次。若页面跳到另一来源，`status TASK` 应显示 `paused` 和原因 `scope`，后续读取应失败。
 

@@ -113,7 +113,7 @@ function files(path) {
   assert.ok(meta.isFile())
   assert.doesNotMatch(
     basename(path),
-    /^\.|[\r\n]|^(AGENTS\.md|\.env)|\.(?:key|pem|crx|task|p12|pfx|mobileprovision)$/i,
+    /^\.|[\r\n]|^(AGENTS\.md|\.env)|\.(?:key|pem|crx|task|cards|p12|pfx|mobileprovision)$/i,
   )
   utimesSync(path, epoch, epoch)
   return [path]

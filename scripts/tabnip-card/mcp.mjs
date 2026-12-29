@@ -2,8 +2,8 @@ import { createInterface } from 'node:readline'
 import { readFileSync } from 'node:fs'
 import { progressCards, refresh } from './progress.mjs'
 
-const uri = 'ui://tabnip/progress-v3.html'
-const previous = 'ui://tabnip/progress-v2.html'
+const uri = 'ui://tabnip/progress-v4.html'
+const previous = ['ui://tabnip/progress-v2.html', 'ui://tabnip/progress-v3.html']
 const resource = { uri, name: 'Tabnip', mimeType: 'text/html;profile=mcp-app' }
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8')
 
@@ -25,9 +25,11 @@ const hex = (size) => ({ type: 'string', pattern: '^[a-f0-9]{' + size + '}$' })
 const binding = { session: hex(24), round: { type: 'integer', minimum: 0 } }
 const invoke = progressCards()
 const instructions =
-  'Automatically call tabnip_card_show once in the current chat for each successful Tabnip start, before waiting for approval or reading the page. ' +
-  'Use only the matching task and profile from progressCard.arguments. With older CLIs use the returned task and selected profile. ' +
-  'Reuse that card through handoff and return. If the user opts out or cards are unavailable, give text updates and continue the same task.'
+  'Call tabnip_card_show once per group in this chat, before the first wait or page read, even for approval. ' +
+  'Pass only progressCard.arguments from a successful Tabnip start, including group when present. ' +
+  'Later starts with the same group appear automatically. Never call show again for them. ' +
+  'If group is absent, show once per task. Keep the card through retries, handoff and return. ' +
+  'If the user opts out or cards are unavailable, give text updates and continue the same task.'
 function tool(name, description, properties, required = Object.keys(properties)) {
   return {
     name: 'tabnip_card_' + name,
@@ -42,11 +44,11 @@ function tool(name, description, properties, required = Object.keys(properties))
 const tools = [
   tool(
     'show',
-    '每个 Tabnip 任务启动成功后，默认在当前对话调用一次，无需用户提醒。等待审批或读取网页前传入 progressCard.arguments 中的 task 和 profile。原卡片自动更新。Show once per new task, including pending approval. Reads progress only.',
-    { task: hex(12), profile: hex(12) },
+    '同一对话同一 group 仅首次调用一次，后续任务自动加入，不要重复调用。等待审批或首次读网页前传入完整的 progressCard.arguments。无 group 时每个任务调用一次。Show once per chat group. Reads progress only.',
+    { task: hex(12), profile: hex(12), group: hex(32) },
     ['task'],
   ),
-  tool('state', '刷新当前任务的进度和交接状态。', binding),
+  tool('state', '刷新当前卡片内各项任务的进度和交接状态。', binding),
   tool('request', '接受等待中的交接，在 Chrome 里打开对应任务。', { ...binding, button: hex(24) }),
 ]
 
@@ -72,7 +74,7 @@ async function handle(method, p) {
     case 'resources/templates/list':
       return { resourceTemplates: [] }
     case 'resources/read':
-      if (p.uri !== uri && p.uri !== previous) throw Error()
+      if (p.uri !== uri && !previous.includes(p.uri)) throw Error()
       return {
         contents: [
           {

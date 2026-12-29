@@ -29,9 +29,9 @@ const handoff = { ...base, phase: 'manual', reason: 'login', button: 'b'.repeat(
 const flush = () => new Promise((r) => setImmediate(r))
 function fixture(t, lang = 'zh-CN') {
   const messages = [],
+    clicks = new Map(),
     timers = new Map()
   let n = 0,
-    click,
     hidden = false
   const dom = new JSDOM(html, {
     pretendToBeVisual: true,
@@ -47,7 +47,7 @@ function fixture(t, lang = 'zh-CN') {
       w.clearTimeout = (id) => timers.delete(id)
       const listen = w.EventTarget.prototype.addEventListener
       w.EventTarget.prototype.addEventListener = function (name, cb, options) {
-        if (name === 'click' && this.id === 'take') click = cb
+        if (name === 'click') clicks.set(this, cb)
         return listen.call(this, name, cb, options)
       }
     },
@@ -89,7 +89,8 @@ function fixture(t, lang = 'zh-CN') {
     next,
     reply,
     timers,
-    click: () => click({ isTrusted: true }),
+    click: (node = el('take')) => clicks.get(node)({ isTrusted: true }),
+    row: (index) => el('tasks').querySelector('[data-index="' + index + '"]'),
     hide(value) {
       hidden = value
       w.document.dispatchEvent(new w.Event('visibilitychange'))
@@ -270,4 +271,163 @@ test('a pending reply received after hiding cannot reshow the takeover button', 
   await f.next(0)
   await f.reply(handoff)
   assert.ok(!f.el('take').hidden)
+})
+
+const group = (...tasks) => ({
+  phase: 'group',
+  session: base.session,
+  round: 0,
+  intervalMs: base.intervalMs,
+  tasks,
+})
+const reading = { index: 1, phase: 'running', round: 2, activity: 'read', count: 3 }
+const login = { index: 2, phase: 'manual', round: 3, reason: 'login', button: handoff.button }
+const confirm = { ...login, index: 3, reason: 'confirm', round: 7, button: 'c'.repeat(24) }
+const ended = (index) => ({ index, phase: 'ended' })
+test('one card discovers later tasks after idle, without polling a task per row', async (t) => {
+  const f = fixture(t)
+  await f.begin(group(reading))
+  assert.equal(f.el('step').textContent, '正在读取页面')
+  assert.equal(f.el('toggle'), null)
+  await f.next(0)
+  await f.reply(group(ended(1)))
+  assert.equal(f.el('step').textContent, '任务已结束')
+  assert.equal(f.el('count').textContent, '已记录 3 步')
+  await f.next(900)
+  const batch = { ...reading, index: 3, count: 9, progress: { step: 2, total: 4, op: 'expect' } }
+  await f.reply(group(ended(1), login, batch))
+  assert.equal(f.el('step').textContent, 'Tabnip · 3 个任务')
+  assert.match(f.el('count').textContent, /待接管 1.*进行中 1.*已结束 1/)
+  assert.equal(f.el('mark').dataset.motion, 'login')
+  assert.ok(f.el('take').hidden && f.el('track').hidden && f.el('tasks').hidden)
+  assert.equal(f.el('toggle').getAttribute('aria-expanded'), 'false')
+  f.el('toggle').click()
+  assert.ok(!f.el('tasks').hidden)
+  assert.equal(f.el('toggle').getAttribute('aria-expanded'), 'true')
+  assert.match(f.row(1).textContent, /已记录 3 步/)
+  assert.match(f.row(2).textContent, /需要你登录/)
+  assert.equal(f.row(3).querySelector('.title').textContent, '正在等待结果')
+  assert.equal(f.row(3).querySelector('.status').textContent, '第 2 步，共 4 步')
+  assert.equal(f.timers.size, 1)
+  await f.next(900)
+  await f.reply(group(ended(1), ended(2), ended(3)))
+  assert.equal(f.el('count').textContent, '已结束 3')
+  assert.equal(f.row(2).querySelector('.status').textContent, '')
+  assert.match(f.row(3).textContent, /已记录 9 步/)
+  assert.ok(!f.el('tasks').hidden)
+  assert.equal(f.el('mark').dataset.motion, 'done')
+  await f.next(900)
+  await f.reply(group(ended(1), ended(2), ended(3), { ...reading, index: 4 }))
+  assert.equal(f.el('tasks').children.length, 4)
+  const calls = f.messages.filter((m) => m.method === 'tools/call')
+  assert.equal(calls.length, 4)
+  for (const call of calls) {
+    assert.deepEqual(call.params, {
+      name: 'tabnip_card_state',
+      arguments: { session: base.session, round: 0 },
+    })
+  }
+})
+test('individual takeovers stay bound to their row across polls, hiding and return', async (t) => {
+  const f = fixture(t, 'en')
+  const approval = { ...reading, phase: 'approval', button: 'd'.repeat(24) }
+  const tasks = group(approval, login, confirm)
+  await f.begin(tasks)
+  assert.match(f.el('count').textContent, /2 awaiting takeover.*1 awaiting approval/)
+  const chosen = f.row(3).querySelector('button')
+  assert.equal(chosen.getAttribute('aria-label'), 'Take over Task 3')
+  const sent = () => f.messages.filter((m) => m.params?.name === 'tabnip_card_request')
+  f.click(chosen)
+  f.el('toggle').click()
+  assert.ok(f.row(1).querySelector('button').hidden)
+  chosen.click()
+  assert.equal(sent().length, 0)
+  await f.next(0)
+  f.click(chosen)
+  assert.match(f.row(3).textContent, /Opening Chrome/)
+  assert.match(f.row(2).textContent, /Sign-in needed/)
+  await f.reply(group(approval, login, { ...confirm, button: 'f'.repeat(24) }))
+  assert.equal(sent().length, 0)
+  await f.next(900)
+  await f.reply(tasks)
+  assert.equal(chosen, f.row(3).querySelector('button'))
+  await f.next(900)
+  f.click(chosen)
+  f.click(f.row(2).querySelector('button'))
+  await f.reply(tasks)
+  f.click(chosen)
+  assert.equal(sent().length, 1)
+  assert.deepEqual(sent()[0].params.arguments, {
+    session: base.session,
+    round: 0,
+    button: confirm.button,
+  })
+  await f.reply(group(approval, login, { index: 3, phase: 'human', round: 8 }))
+  assert.ok(chosen.hidden)
+  assert.match(f.row(3).textContent, /Return in Chrome/)
+  assert.ok(!f.row(2).querySelector('button').hidden)
+  f.hide(true)
+  assert.equal(f.timers.size, 0)
+  assert.ok(f.row(2).querySelector('button').hidden)
+  f.hide(false)
+  await f.next(0)
+  await f.reply(group(approval, login, { ...reading, index: 3, round: 9 }))
+  assert.match(f.row(3).textContent, /Reading page/)
+  assert.ok(!f.row(2).querySelector('button').hidden)
+  f.el('toggle').click()
+  assert.ok(f.el('tasks').hidden)
+})
+test('ambiguous group identities never expose a takeover action', async (t) => {
+  for (const other of [
+    { ...confirm, index: login.index },
+    { ...confirm, button: login.button },
+  ]) {
+    const f = fixture(t)
+    await f.begin(group(login, other))
+    assert.match(f.el('step').textContent, /重新打开/)
+    assert.ok(f.el('take').hidden && f.el('tasks').hidden)
+    assert.equal(f.timers.size, 0)
+  }
+})
+test('a timed-out group request refreshes the original list without replaying the click', async (t) => {
+  const f = fixture(t)
+  await f.begin(group(login))
+  assert.ok(!f.el('take').hidden)
+  await f.next(0)
+  f.click()
+  await f.reply(group(login, confirm))
+  assert.deepEqual(f.messages.at(-1).params, {
+    name: 'tabnip_card_request',
+    arguments: { session: base.session, round: 0, button: login.button },
+  })
+  f.el('toggle').click()
+  await f.next(8000)
+  assert.match(f.el('step').textContent, /重新连接/)
+  assert.ok(f.el('tasks').hidden && f.el('take').hidden)
+  await f.next(1800)
+  assert.equal(f.messages.at(-1).params.name, 'tabnip_card_state')
+  await f.reply(group({ index: 2, phase: 'human', round: 4 }, confirm))
+  assert.ok(!f.el('tasks').hidden)
+  assert.match(f.row(2).textContent, /Chrome 交还/)
+  assert.equal(f.messages.filter((m) => m.params?.name === 'tabnip_card_request').length, 1)
+})
+test('earlier ended tasks count toward the total without changing live row numbers', async (t) => {
+  const f = fixture(t)
+  await f.begin({ ...group(reading, ended(301), { ...login, index: 302 }), total: 302 })
+  f.el('toggle').click()
+  assert.equal(f.el('step').textContent, 'Tabnip · 302 个任务')
+  assert.match(f.el('count').textContent, /待接管 1.*进行中 1.*已结束 300/)
+  assert.match(f.el('earlier').textContent, /299 项较早结束/)
+  assert.ok(!f.row(302).querySelector('button').hidden)
+  assert.equal(f.row(2), null)
+  await f.next(0)
+  await f.reply({ ...group(ended(302)), total: 302 })
+  assert.equal(f.el('count').textContent, '已结束 302')
+  assert.match(f.el('earlier').textContent, /301 项较早结束/)
+  assert.equal(f.row(1), null)
+  assert.equal(f.el('tasks').querySelectorAll('[data-index]').length, 1)
+  await f.next(900)
+  await f.reply({ ...group(ended(1), ended(2)), total: 1 })
+  assert.match(f.el('step').textContent, /重新打开/)
+  assert.ok(f.el('tasks').hidden)
 })

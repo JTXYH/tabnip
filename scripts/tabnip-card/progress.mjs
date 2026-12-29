@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -7,7 +8,8 @@ import { join } from 'node:path'
 // control reference, field value or screenshot enters a card.
 // Installation always registers this binary. The optional shell shortcut can
 // be absent or owned by a different program.
-const cli = join(homedir(), 'Library/Application Support/Tabnip/tabnip')
+const root = join(homedir(), 'Library/Application Support/Tabnip')
+const cli = join(root, 'tabnip')
 const hex = (value, n) => typeof value === 'string' && value.length === n && /^[0-9a-f]+$/.test(value)
 const id = () => randomBytes(12).toString('hex')
 const phases = new Set(['approval', 'running', 'verify', 'manual', 'paused', 'human', 'returned'])
@@ -26,13 +28,18 @@ export function interval(raw = process.env.TABNIP_CARD_INTERVAL_MS) {
 
 export function run(args, body) {
   return new Promise((resolve) => {
-    const child = execFile(cli, args, { timeout: 5000, maxBuffer: 16384 }, (_err, out) => {
-      try {
-        resolve(JSON.parse(out))
-      } catch {
-        resolve({ ok: false, code: 'offline' })
-      }
-    })
+    const child = execFile(
+      cli,
+      args,
+      { timeout: 5000, maxBuffer: args[0] === 'card-list' ? 4 * 1024 * 1024 : 16384 },
+      (_err, out) => {
+        try {
+          resolve(JSON.parse(out))
+        } catch {
+          resolve({ ok: false, code: 'offline' })
+        }
+      },
+    )
     child.stdin?.on('error', () => {})
     child.stdin?.end(body ? JSON.stringify(body) : undefined)
   })
@@ -60,13 +67,29 @@ function fields(view, info) {
   return state
 }
 
-// Each widget is pinned to the requested task and Chrome profile, even when
-// the active tab, default profile or current conversation changes.
+// Private rosters are atomically replaced. An idle, visible card can detect
+// new members without spawning a helper or querying Chrome every second.
+async function revision(group) {
+  try {
+    const file = await lstat(join(root, group + '.cards'), { bigint: true })
+    if (file.isFile()) return file.ino + ':' + file.ctimeNs
+  } catch {
+    // The helper distinguishes an expired binding from a temporary failure.
+  }
+}
+
+// A grouped view owns its own member map. The widget receives only the public
+// projection and opaque, one-use buttons, never task IDs or profile choices.
 export function progressCards(invoke = run) {
   const views = new Map()
   function expired(view, phase) {
     // Chat hosts can remount a previous result after a scroll. Preserve
     // finality without keeping the task, its profile or a live button.
+    view.action = undefined
+    if (view.index) {
+      view.terminal = phase
+      return { phase }
+    }
     if (phase === 'ended') views.set(view.session, { ended: true })
     else views.delete(view.session)
     return { phase }
@@ -81,7 +104,13 @@ export function progressCards(invoke = run) {
     }
   }
   async function inspect(view, userInterface) {
-    const info = await invoke([...view.profileArgs, 'status', view.task, '--card'])
+    return project(
+      view,
+      userInterface,
+      await invoke([...view.profileArgs, 'status', view.task, '--card']),
+    )
+  }
+  function project(view, userInterface, info) {
     if (!info?.ok) {
       if (info?.code === 'ended' || info?.code === 'task')
         return expired(view, view.round ? 'ended' : 'missing')
@@ -107,12 +136,88 @@ export function progressCards(invoke = run) {
     } else view.action = undefined
     return state
   }
+  async function groupState(view, userInterface) {
+    const stamp = invoke === run ? await revision(view.group) : undefined
+    if (stamp && stamp === view.idleStamp) return view.idle
+    const args = ['card-list', view.group, String(view.intervalMs)]
+    if (view.anchor) args.push(...view.anchor)
+    const list = await invoke(args)
+    if (!list?.ok) {
+      for (const member of view.members.values()) member.action = undefined
+      if (list?.code === 'task') return expired(view, 'stale')
+      if (['usage', 'version'].includes(list?.code)) return expired(view, 'upgrade')
+      return retry(view)
+    }
+    const { total, members } = list
+    if (!positive(total) || total < view.total || !Array.isArray(members)) return expired(view, 'stale')
+    // Never reassign a number, resurrect an ended member, or follow a profile
+    // discovered outside the original local roster.
+    const live = new Map()
+    const pairs = new Set()
+    for (const row of members) {
+      if (!Array.isArray(row) || row.length !== 4) return expired(view, 'stale')
+      const [index, profile, task, info] = row
+      const key = profile + '.' + task
+      const known = view.members.get(index)
+      if (
+        !positive(index) ||
+        index > total ||
+        live.has(index) ||
+        pairs.has(key) ||
+        !hex(profile, 12) ||
+        !hex(task, 12) ||
+        (index <= view.total && (!known || known.task !== task || known.profileArgs[1] !== profile))
+      )
+        return expired(view, 'stale')
+      pairs.add(key)
+      live.set(index, {
+        member: known || { index, task, profileArgs: ['--profile', profile], round: 0 },
+        info,
+      })
+    }
+    if (view.anchor && !pairs.has(view.anchor.join('.'))) return expired(view, 'stale')
+    view.anchor = undefined
+    view.members.clear()
+    view.total = total
+    const tasks = []
+    for (const [index, { member, info }] of live) {
+      view.members.set(index, member)
+      const state = member.terminal ? { phase: member.terminal } : project(member, userInterface, info)
+      delete state.session
+      delete state.intervalMs
+      tasks.push({ index, ...state })
+    }
+    // Bound historical detail while retaining every live task and the true
+    // total. Gaps are retired by the CLI when it removes a task credential.
+    for (let i = Math.max(1, total - maxBindings + 1); i <= total; i++)
+      if (!live.has(i)) tasks.push({ index: i, phase: 'ended' })
+    tasks.sort((a, b) => a.index - b.index)
+    const state = {
+      phase: 'group',
+      session: view.session,
+      round: 0,
+      intervalMs: view.intervalMs,
+      total,
+      tasks,
+    }
+    view.idleStamp = live.size ? undefined : stamp
+    view.idle = view.idleStamp ? state : undefined
+    return state
+  }
+  async function take(view, button, round) {
+    const action = view.action
+    if (!action || action.round !== round || button !== action.button) return
+    // Consume before dispatch. Resolve a lost reply by reading status.
+    view.action = undefined
+    await invoke([...view.profileArgs, 'card-take', view.task], { round, handoff: action.grant })
+  }
   return async function call(op, args) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw Error('arguments')
     if (op === 'show') {
       if (
-        Object.keys(args).some((k) => k !== 'task' && k !== 'profile') ||
+        Object.keys(args).some((k) => k !== 'task' && k !== 'profile' && k !== 'group') ||
         !hex(args.task, 12) ||
+        (args.group !== undefined && (!hex(args.group, 32) || !hex(args.profile, 12))) ||
         (args.profile !== undefined && !hex(args.profile, 12))
       )
         throw Error('task')
@@ -124,16 +229,19 @@ export function progressCards(invoke = run) {
         if (info.profiles.length !== 1 || !hex(info.profiles[0], 12)) return { phase: 'profile' }
         profile = info.profiles[0]
       }
-      const view = {
-        session: id(),
-        task: args.task,
-        profileArgs: ['--profile', profile],
-        round: 0,
-        intervalMs: interval(),
+      const view = { session: id(), round: 0, intervalMs: interval() }
+      if (args.group) {
+        view.group = args.group
+        view.members = new Map()
+        view.total = 0
+        view.anchor = [profile, args.task]
+      } else {
+        view.task = args.task
+        view.profileArgs = ['--profile', profile]
       }
       if (views.size >= maxBindings) views.delete(views.keys().next().value)
       views.set(view.session, view)
-      return inspect(view, false)
+      return view.group ? groupState(view, false) : inspect(view, false)
     }
     const { session, round, button } = args
     if (
@@ -148,14 +256,14 @@ export function progressCards(invoke = run) {
     const view = views.get(session)
     if (view?.ended) return { phase: 'ended' }
     if (!view || round > view.round) return { phase: 'stale' }
-    if (op === 'request') {
-      const action = view.action
-      if (!action || action.round !== round || button !== action.button) return inspect(view, true)
-      // Consume before dispatch. A lost reply is resolved by reading status,
-      // never by sending a second takeover or starting another wait.
-      view.action = undefined
-      await invoke([...view.profileArgs, 'card-take', view.task], { round, handoff: action.grant })
+    if (view.group) {
+      if (op === 'request') {
+        const target = [...view.members.values()].find((v) => v.action?.button === button)
+        if (target) await take(target, button, target.round)
+      }
+      return groupState(view, true)
     }
+    if (op === 'request') await take(view, button, round)
     return inspect(view, true)
   }
 }

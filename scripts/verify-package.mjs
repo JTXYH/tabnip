@@ -32,7 +32,10 @@ function tree(root, sub = '') {
     const p = join(root, relative)
     const meta = lstatSync(p)
     assert.ok(!meta.isSymbolicLink(), 'Unexpected link: ' + relative)
-    assert.doesNotMatch(name, /^\.|^AGENTS\.md$|\.(?:key|pem|crx|p12|pfx|task|sock|mobileprovision)$/i)
+    assert.doesNotMatch(
+      name,
+      /^\.|^AGENTS\.md$|\.(?:key|pem|crx|p12|pfx|task|cards|sock|mobileprovision)$/i,
+    )
     if (meta.isDirectory()) Object.assign(result, tree(root, relative))
     else {
       assert.ok(meta.isFile())

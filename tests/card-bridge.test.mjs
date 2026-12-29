@@ -36,7 +36,7 @@ const accept = ({ session, round, button }) => ({ session, round, button })
 const tasks = [
   ['tools/list', {}],
   ['resources/list', {}],
-  ['resources/read', { uri: 'ui://tabnip/progress-v3.html' }],
+  ['resources/read', { uri: 'ui://tabnip/progress-v4.html' }],
 ]
 const rpc = (calls, server = 'scripts/tabnip-card/mcp.mjs') =>
   execFileSync(process.execPath, [server], {
@@ -238,4 +238,98 @@ test('older extensions and invalid task or profile choices fail closed', async (
   const multiple = progressCards(async () => ({ ok: true, profiles: [profile, task] }))
   assert.equal((await multiple('show', { task })).phase, 'profile')
   await assert.rejects(f.call('input', { session: task + profile, round: 4 }))
+})
+
+test('a group polls once, preserves short tasks and binds each button to one wait', async () => {
+  const group = 'a'.repeat(32)
+  const other = '4'.repeat(12)
+  const row = (index, task, grant) => [
+    index,
+    profile,
+    task,
+    { ok: true, task, round: 3, state: 'manual', card: { handoff: grant } },
+  ]
+  const list = { ok: true, total: 3, members: [row(1, task, secret), row(3, other, '5'.repeat(32))] }
+  const calls = []
+  const call = progressCards(async (args, body) => {
+    calls.push([args, body])
+    if (args[0] === 'card-list') return list
+    return { ok: false, code: 'timeout' }
+  })
+  for (const args of [
+    { task, group },
+    { task, profile, group: 'all' },
+    { task, profile, group, extra: 1 },
+  ])
+    await assert.rejects(call('show', args))
+  assert.equal(calls.length, 0)
+  const first = await call('show', { task, profile, group })
+  assert.equal(first.tasks[0].button, undefined)
+  assert.deepEqual(first.tasks[1], { index: 2, phase: 'ended' })
+  const binding = bound(first)
+  const next = await call('state', binding)
+  assert.deepEqual(
+    calls.map(([args]) => args),
+    [
+      ['card-list', group, String(first.intervalMs), profile, task],
+      ['card-list', group, String(first.intervalMs)],
+    ],
+  )
+  const [a, , b] = next.tasks
+  assert.ok(a.button && b.button && a.button !== b.button)
+  const request = ({ button }) => call('request', { ...binding, button })
+  list.members[0] = row(1, task, '6'.repeat(32))
+  const renewed = await call('state', binding)
+  assert.notEqual(renewed.tasks[0].button, a.button)
+  await request(a)
+  await request(b)
+  await request(b)
+  assert.deepEqual(
+    calls.filter(([args]) => args.includes('card-take')),
+    [[['--profile', profile, 'card-take', other], { round: 3, handoff: '5'.repeat(32) }]],
+  )
+  list.members = []
+  assert.ok((await call('state', binding)).tasks.every((v) => v.phase === 'ended'))
+  list.total = 301
+  list.members = [row(301, other, secret)]
+  const added = await call('state', binding)
+  assert.equal(added.total, 301)
+  assert.equal(added.tasks.at(-1).index, 301)
+  assert.equal(added.tasks.length, 256)
+  list.members = [row(301, task, secret)]
+  assert.equal((await call('state', binding)).phase, 'stale')
+  assert.equal((await request(added.tasks.at(-1))).phase, 'stale')
+})
+
+test('a slow or disconnected member cannot donate a takeover to a sibling', async () => {
+  const other = '6'.repeat(12),
+    group = '7'.repeat(32)
+  const calls = []
+  const list = {
+    ok: true,
+    total: 2,
+    members: [
+      [1, profile, task, { ...base, state: 'manual', card: { handoff: secret } }],
+      [2, profile, other, { ...base, task: other }],
+    ],
+  }
+  const call = progressCards(async (args) => {
+    calls.push(args)
+    return list
+  })
+  const initial = await call('show', { task, profile, group })
+  const binding = bound(initial)
+  const state = await call('state', binding)
+  const button = state.tasks[0].button
+  list.members[0][3] = { ok: false, code: 'offline' }
+  const lost = await call('state', binding)
+  assert.deepEqual(
+    lost.tasks.map((v) => v.phase),
+    ['reconnecting', 'running'],
+  )
+  assert.equal(lost.tasks[0].button, undefined)
+  await call('request', { ...binding, button })
+  assert.ok(calls.every((a) => a[0] === 'card-list'))
+  list.members[0][3] = base
+  assert.equal((await call('state', binding)).tasks[0].phase, 'running')
 })

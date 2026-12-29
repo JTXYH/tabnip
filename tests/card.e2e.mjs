@@ -1,5 +1,5 @@
-// Opt-in macOS test. Only the test browser's temporary profile, a local synthetic
-// task and a fixture MCP host participate. Never read or write the system clipboard.
+// Opt-in macOS test. Only the test browser's temporary profile, local synthetic
+// tasks and a fixture MCP host participate. Never read or write the system clipboard.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
@@ -9,7 +9,7 @@ import { once } from 'node:events'
 import { cp, readFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { cardServer, environment } from './native.mjs'
+import { cardServer, environment, hex } from './native.mjs'
 import { muteNotifications } from './settings.mjs'
 import { popup } from './popup.mjs'
 import { windowLifecycle } from './window-lifecycle.mjs'
@@ -21,6 +21,8 @@ const out = 'dist/test-results'
 await mkdir(out, { recursive: true })
 const runtime = cardServer()
 const e = await environment()
+delete e.env.CODEX_THREAD_ID
+delete e.env.TABNIP_CARD_CHAT
 if (process.env.TABNIP_LANGUAGE === 'zh') e.env.TABNIP_LANG = 'zh'
 let ctx, task
 const children = []
@@ -121,6 +123,8 @@ try {
     globalThis.focusHistory = []
     chrome.windows.onFocusChanged.addListener((id) => globalThis.focusHistory.push(id))
   })
+  const chat = hex(16)
+  e.env.TABNIP_CARD_CHAT = chat
   const created = await e.cli([
     'start',
     address,
@@ -136,6 +140,10 @@ try {
   assert.equal(created.progressCard.name, 'tabnip_card_show')
   assert.equal(created.progressCard.arguments.task, task)
   assert.equal(created.progressCard.arguments.profile, (await e.cli(['doctor'])).profile)
+  const { group } = created.progressCard.arguments
+  assert.match(group, /^[a-f0-9]{32}$/)
+  assert.notEqual(group, chat)
+  assert.equal(created.progressCard.index, 1)
   const mcp = run()
   const pending = new Map()
   let sequence = 0
@@ -154,13 +162,21 @@ try {
   await call('initialize', {})
   const { resources } = await call('resources/list', {})
   const { contents } = await call('resources/read', { uri: resources[0].uri })
-  const result = await call('tools/call', created.progressCard)
-  assert.equal(result._meta.state.phase, 'approval')
+  const result = await call('tools/call', {
+    name: 'tabnip_card_show',
+    arguments: created.progressCard.arguments,
+  })
+  const initial = result._meta.state
+  assert.equal(initial.phase, 'group')
+  assert.equal(initial.tasks.length, 1)
+  assert.equal(initial.tasks[0].phase, 'approval')
   // Give the fixture host its own local secure context, separate from the task.
   await client.goto('http://127.0.0.1:' + server.address().port + '/host')
   await client.exposeFunction('fixtureCall', async (method, p) => {
     assert.ok(['tabnip_card_state', 'tabnip_card_request'].includes(p.name))
     const reply = await call(method, p)
+    assert.equal(reply._meta.state.session, initial.session)
+    assert.ok(!JSON.stringify(reply).includes(group))
     assert.doesNotMatch(
       JSON.stringify(reply),
       /fixture title|fixture heading|Private|Next|Updated label|127\.0\.0\.1|image|frame|handoff/,
@@ -179,6 +195,7 @@ try {
         if (method === 'ui/initialize') reply({ id, result: {} })
         if (method === 'ui/notifications/initialized')
           reply({ method: 'ui/notifications/tool-result', params: result })
+        if (method === 'ui/notifications/size-changed') frame.style.height = params.height + 'px'
         if (method === 'tools/call') reply({ id, result: await window.fixtureCall(method, params) })
       })
       frame.srcdoc = html
@@ -331,6 +348,104 @@ try {
   assert.equal((await e.cli(['doctor'])).prepared, false)
   assert.ok(!client.isClosed())
   console.log('Card ended and only the last finish closed the managed window')
+
+  // Let the first task end before starting any more. Keep the host and iframe
+  // mounted. Every subsequent update must arrive through the original binding.
+  const launch = async (path, scope) => {
+    e.env.TABNIP_CARD_CHAT = scope
+    const url = new URL(path, address).href
+    const { task: id, state, progressCard } = await e.cli(['start', url, 'Private sample'])
+    assert.equal(state, 'approval')
+    await ui.open(await windowFor(client.url()), true)
+    await ui.until(
+      `!!document.querySelector('.tile[data-task="${id}"] [data-op=approve]:not(:disabled)')`,
+    )
+    await ui.click('approve', id)
+    const status = async () => (await e.cli(['status', id])).state
+    await untilTrue(async () => (await status()) === 'running', path + ' did not start')
+    await untilTrue(() => windowFor(url), path + ' tab missing')
+    return { id, url, status, progressCard }
+  }
+  const foreign = await launch('/different-chat', hex(16))
+  assert.notEqual(foreign.progressCard.arguments.group, group)
+  assert.equal(foreign.progressCard.index, 1)
+  const second = await launch('/second', chat)
+  const third = await launch('/third', chat)
+  for (const [index, { progressCard }] of [
+    [2, second],
+    [3, third],
+  ]) {
+    assert.equal(progressCard.arguments.group, group)
+    assert.equal(progressCard.index, index)
+    assert.equal(progressCard.reuse, true)
+  }
+  await untilTrue(
+    () =>
+      ctx
+        .pages()
+        .find((p) => p.url() === third.url)
+        ?.locator('h1')
+        .isVisible(),
+    'Third page not ready',
+  )
+  assert.ok((await e.cli(['find', third.id, 'Local fixture heading'])).ok)
+  const toggle = element('toggle')
+  const rows = element('tasks').locator('li')
+  const row = (n) => element('tasks').locator('[data-index="' + n + '"]')
+  await toggle.filter({ hasText: zh ? '3 个任务' : '3 tasks' }).waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.ok(await element('tasks').isHidden())
+  const waiting = e.cli(['handoff', second.id, 'confirm', '22'])
+  await element('count').locator('[data-kind="take"]').waitFor()
+  await toggle.click()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  const accept = row(2).locator('button')
+  await accept.waitFor()
+  assert.equal(await rows.count(), 3)
+  assert.equal(await row(1).getAttribute('data-kind'), 'ended')
+  assert.equal(await row(2).getAttribute('data-kind'), 'take')
+  assert.equal(await row(3).getAttribute('data-kind'), 'running')
+  await row(3)
+    .locator('.status')
+    .filter({ hasText: zh ? '步' : 'step' })
+    .waitFor()
+  assert.equal(await element('tasks').locator('button:visible').count(), 1)
+  await untilTrue(
+    () => card.locator('main').evaluate((el) => el.offsetHeight <= window.innerHeight),
+    'Expanded card clipped by host',
+  )
+  await snap('group')
+  await accept.click()
+  await untilTrue(async () => (await second.status()) === 'human', 'Second task not transferred')
+  await element('tasks').locator('[data-index="2"][data-kind="human"]').waitFor()
+  assert.match(await row(2).locator('.status').textContent(), /Chrome/)
+  assert.equal(await third.status(), 'running')
+  assert.equal(await foreign.status(), 'running')
+  const groupWindow = await windowFor(second.url)
+  assert.equal(
+    await worker.evaluate(
+      async (id) => (await chrome.tabs.query({ windowId: id, active: true }))[0]?.url,
+      groupWindow,
+    ),
+    second.url,
+  )
+  await ui.open(groupWindow, true)
+  await ui.until('!!document.querySelector("[data-op=give]:not(:disabled)")')
+  await ui.click('give', second.id)
+  assert.equal((await waiting).state, 'running')
+  await element('tasks').locator('[data-index="2"][data-kind="running"]').waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  await toggle.click()
+  assert.ok(await element('tasks').isHidden())
+  for (const { id } of [second, third, foreign]) assert.ok((await e.cli(['finish', id])).ok)
+  await element('count')
+    .filter({ hasText: zh ? '已结束 3' : '3 ended' })
+    .waitFor()
+  assert.equal(await rows.count(), 3)
+  assert.equal((await e.cli(['doctor'])).prepared, false)
+  console.log('One card followed three tasks, took over only the second and excluded a different chat')
+  await client.locator('iframe').evaluate((frame) => frame.remove())
+  delete e.env.TABNIP_CARD_CHAT
   await windowLifecycle({ ctx, worker, e, address, client, untilTrue, ui })
 } finally {
   for (const proc of children) {

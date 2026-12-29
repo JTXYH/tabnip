@@ -96,13 +96,19 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
   <img src="docs/images/card-progress.png" width="498" alt="对话中的进度卡片正在等待第 2 步的结果，右边的小猫举着放大镜">
 </p>
 
-助手加载 [Tabnip 操作指南](skills/tabnip/SKILL.md) 且客户端支持卡片后，**每个新任务默认显示一张卡片**，无需每次提醒。等待审批时卡片就会出现。执行批次时显示「第几步，共几步」，总步数未知时显示已执行的步数。小猫固定在右边，跟着任务翻书、查找、打字。
+助手加载 [Tabnip 操作指南](skills/tabnip/SKILL.md) 且客户端支持卡片后，等待审批时就能看到进度。执行批次时显示「第几步，共几步」，总步数未知时显示已执行的步数。右边的小猫跟着任务翻书、查找、打字。
+
+<p align="center">
+  <img src="docs/images/card-group.png" width="498" alt="展开对话进度卡片，按编号查看多个任务的状态和进度">
+</p>
+
+**同一对话的任务共用一张卡片。** 新任务自动加入，点开汇总就能按编号查看每项进度。客户端没有提供对话标识时，每个任务单独显示。[了解分组方式](docs/tabnip-card.md#查看进度和接管)
 
 <p align="center">
   <img src="docs/images/card-handoff.png" width="498" alt="任务需要确认，小猫举爪，卡片显示接管按钮">
 </p>
 
-需要你操作时，点卡片里的「接管」切到对应的 Chrome 标签页。你操作期间，助手暂停这个任务的读写。完成后在 Chrome 的 Tabnip 里点「交还」。卡片不传网页画面或输入内容。两张卡片图均来自本机示例任务。
+需要你操作时，点对应任务的「接管」切到它的 Chrome 标签页。助手暂停这个任务的读写，其他任务可以继续。完成后在 Chrome 的 Tabnip 里点「交还」。卡片不传网页画面或输入内容。以上截图均来自本机示例任务。
 
 ### 让 AI 默认使用 Tabnip
 
@@ -112,8 +118,10 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 除非我指定其他方式，浏览器任务默认用 Tabnip。
 日常任务跳过安装指南。先读 /Applications/Tabnip.app/Contents/Resources/skills/tabnip/SKILL.md，
 运行 tabnip doctor。
-每个目标各建一个后台任务，默认只读。启动成功后立即调用一次 tabnip_card_show，
-使用 progressCard.arguments 里的 task 和 profile。等审批、执行、接管和交还都沿用原卡。
+每个目标各建一个后台任务，默认只读。启动成功后检查当前对话是否已有同一 group 的卡片。
+有就自动加入，不重复调用。否则在等审批或读取前，用完整的 progressCard.arguments
+调用一次 tabnip_card_show。需要接管时，若有 progressCard.index，告诉我对应的任务编号。
+没有 group 时每个任务调用一次。重试、接管和交还都沿用原卡。
 没有卡片工具就用文字报告进度。需要我操作时等我在 Chrome 交还，期间不要读取或操作该页。
 结束时只清理本次任务，不动已有标签页。
 ```

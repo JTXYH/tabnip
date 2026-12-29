@@ -100,13 +100,19 @@ Clean up your test task even if the read fails, provided it is still under assis
   <img src="docs/images/card-progress-dark.png" width="498" alt="A progress card waiting for the result of step 2 of 3, with the cat on the right">
 </p>
 
-When your assistant follows the [Tabnip guide](skills/tabnip/SKILL.md) in a connected client, **each new task gets one card by default**, even while it awaits approval. A batch shows the current step and total. Otherwise you see the number of recorded steps. The cat on the right turns pages, searches or types as the task changes.
+When your assistant follows the [Tabnip guide](skills/tabnip/SKILL.md) in a connected client, you can see progress even while a task awaits approval. A batch shows the current step and total. Otherwise you see the number of recorded steps. The cat on the right turns pages, searches or types as the task changes.
+
+<p align="center">
+  <img src="docs/images/card-group-dark.png" width="498" alt="An expanded chat card showing progress and status for several numbered tasks">
+</p>
+
+**Tasks in the same conversation share one card.** New tasks join automatically. Expand the summary to see each task’s progress by number. Clients without a conversation ID get a separate card for each task. [How grouping works](docs/tabnip-card.md#view-progress-and-take-over)
 
 <p align="center">
   <img src="docs/images/card-handoff-dark.png" width="498" alt="Sign-in needed. The cat raises a paw beside the Take over button">
 </p>
 
-When the assistant needs you, click **Take over** to bring the matching Chrome tab forward. The assistant pauses reads and actions on that task until you click **Return** in Chrome. The card receives no page images or form entries. Both cards above show local sample tasks.
+When the assistant needs you, click **Take over** for the task you want. Chrome brings its tab forward. The assistant pauses reads and actions on that task until you click **Return** in Chrome. Other tasks can continue. The card receives no page images or form entries. The screenshots above show local sample tasks.
 
 ### Use Tabnip by default
 
@@ -116,9 +122,12 @@ The setup prompt above asks your assistant to save these instructions at user le
 Use Tabnip for browser tasks unless I specify another method.
 For routine tasks, skip the setup guides. Read
 /Applications/Tabnip.app/Contents/Resources/skills/tabnip/SKILL.md and run tabnip doctor.
-Start a separate background task per goal, read-only by default. Immediately after
-each successful start, call tabnip_card_show once with task and profile from
-progressCard.arguments. Keep that card through approval, work, handoff and return.
+Start a separate background task per goal, read-only by default. After a successful
+start, check progressCard.arguments. Call tabnip_card_show once per group in this
+chat, passing the complete progressCard.arguments before waiting or reading.
+Later tasks in the same group join automatically. Skip the call for those tasks.
+Without a group, call once per task. Keep the card through retries, handoff and return.
+When asking for help, give the task number from progressCard.index if available.
 Use text updates when cards are unavailable. If I take over, wait for Return in
 Chrome without reading or acting on that page. Clean up only your own tasks.
 ```

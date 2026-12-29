@@ -78,11 +78,11 @@ tabnip --version
 
 ### 对话卡片
 
-需要 Node.js 22.14+ 和支持 MCP Apps（对话内交互组件）的客户端。配置一次后，遵循 [Tabnip 指南](skills/tabnip/SKILL.md)的助手默认给每项任务显示一张卡片。卡片只显示步骤和进度，不获取网页画面、网址或表单内容。单独在终端执行命令不会向对话发消息。
+需要 Node.js 22.14+ 和支持 MCP Apps（对话内交互组件）的客户端。遵循 [Tabnip 指南](skills/tabnip/SKILL.md)的助手会把同一对话的任务放在一张卡片里。没有有效的对话标识时，每个任务单独显示。卡片不获取网页画面、网址或表单内容。单独在终端执行命令不会向对话发消息。
 
 1. AI 安装时，助手会[配置当前客户端](AI_INSTALL.zh-CN.md#配置当前客户端)。手动安装后也可让助手单独完成这一步。若自己配置，请在客户端的**用户级**设置添加本机服务 `tabnip_card`，选择 **stdio**。命令用 `command -v node` 返回的绝对路径，参数为 `/Applications/Tabnip.app/Contents/Resources/card/mcp.mjs`。按实际安装位置调整路径。
-2. 用 `"$HOME/Library/Application Support/Tabnip/tabnip" doctor` 检查连接。卡片直接用这个路径，快捷命令可省略。重启服务后，确认 `tabnip_card_show` 要求传入 `task`。让助手执行上面的只读任务，它在等待审批或读取前，用 `progressCard.arguments` 里的 `task` 和 `profile` 调用一次工具。若看不到卡片，先检查客户端工具列表，用文字继续汇报，避免重复创建任务。
-3. 需要批准任务时，在 Chrome 审核。助手发起交接后，点卡片的「接管」切到对应 Chrome 任务页。核对网站并完成操作，再在 Chrome 的 Tabnip 里点「交还」。原任务恢复 `running` 后助手继续。
+2. 用 `"$HOME/Library/Application Support/Tabnip/tabnip" doctor` 检查连接。卡片直接用这个路径，快捷命令可省略。重启服务后，确认 `tabnip_card_show` 的 `task` 必填、`group` 可选。让助手执行上面的只读任务。助手在等待审批或读取前，用完整的 `progressCard.arguments` 显示卡片。同一对话只在首次遇到该 `group` 时调用一次工具，后续同组任务自动加入。若看不到卡片，先检查工具列表，沿用原任务并用文字汇报。
+3. 需要批准任务时，在 Chrome 审核。助手发起交接后，若有多项任务，展开卡片，点对应行的「接管」切到 Chrome 任务页。核对网站并完成操作，再在 Chrome 的 Tabnip 里点「交还」。原任务恢复 `running` 后助手继续。
 4. 卡片默认每秒刷新。可将服务环境变量 `TABNIP_CARD_INTERVAL_MS` 设为 500 至 1500 之间的整数，单位为毫秒。无效时使用 1000。
 
 ### 设置与窗口恢复
@@ -184,11 +184,11 @@ tabnip --version
 
 ### Chat card
 
-Use Node.js 22.14+ and a client that renders MCP Apps. After one-time setup, assistants following the [Tabnip guide](skills/tabnip/SKILL.md) show a card for each task by default. The card shows progress without receiving page images, URLs or form values. A standalone terminal cannot post to chat.
+Use Node.js 22.14+ and a client that renders MCP Apps. Assistants following the [Tabnip guide](skills/tabnip/SKILL.md) show one card per conversation. Without a valid chat ID, each task gets a separate card. The card shows progress without receiving page images, URLs or form values. A standalone terminal cannot post to chat.
 
 1. AI-assisted setup [configures this client](AI_INSTALL.md#configure-this-client). Your assistant can also do this step alone after a manual install. For manual configuration, add a local **stdio** server named `tabnip_card` in the client's **user-level** settings. Use the absolute path from `command -v node` and the argument `/Applications/Tabnip.app/Contents/Resources/card/mcp.mjs`. Adjust the app path if needed.
-2. Check `"$HOME/Library/Application Support/Tabnip/tabnip" doctor`. The card uses this path directly. The shortcut is optional. Restart the service and check that `tabnip_card_show` requires `task`. Ask your assistant to perform the read-only check above. It calls the tool once with `task` and `profile` from `progressCard.arguments` before waiting or reading. If the card is missing, check the client’s tool list and continue with text updates on the same task.
-3. Review any approval prompt in Chrome. When the assistant requests help, click **Take over** on the card to bring the matching Chrome tab forward. Check the site, complete the step and click **Return** in Tabnip in Chrome. The assistant continues once the original task returns to `running`.
+2. Check `"$HOME/Library/Application Support/Tabnip/tabnip" doctor`. The card uses this path directly. The shortcut is optional. Restart the service and check that `tabnip_card_show` requires `task` and accepts `group`. Ask your assistant to perform the read-only check above. It passes the complete `progressCard.arguments` before waiting or reading. Call the tool once per `group` in this chat. Later tasks in the same group join automatically. If the card is missing, check the client’s tool list and continue with text updates on the same task.
+3. Review any approval prompt in Chrome. When the assistant requests help, expand the card if there are multiple tasks and click **Take over** for the task you want. Check the site, complete the step and click **Return** in Tabnip in Chrome. The assistant continues once the original task returns to `running`.
 4. The card refreshes once a second by default. Set the server environment variable `TABNIP_CARD_INTERVAL_MS` to an integer from 500 to 1500 milliseconds. Invalid values fall back to 1000.
 
 ### Settings and window recovery
