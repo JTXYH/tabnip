@@ -16,10 +16,10 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-https://github.com/user-attachments/assets/30903d56-96d6-45dc-acf2-7e6e1e5ee129
+https://github.com/user-attachments/assets/f78fbe6a-2669-4441-afb2-54e487479e86
 
 <p align="center">
-  <a href="docs/media/tabnip-en.mp4?raw=true">Download MP4 (24 seconds)</a> ·
+  <a href="docs/media/tabnip-en.mp4?raw=true">Download 1080p MP4 (24 seconds)</a> ·
   <a href="docs/media/tabnip-en.gif">GIF preview</a>
 </p>
 

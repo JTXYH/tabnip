@@ -6,7 +6,7 @@ Every real bug starts with a regression that fails on the old build. Run that ca
 
 ## Standard checks
 
-Run builds, tests and [security checks](#security-checks) locally. Pushes and pull requests do not trigger GitHub Actions. For an optional remote check, select **Actions → CI → Run workflow** on GitHub. This runs the macOS build and security scans without publishing artifacts or accessing real accounts.
+You can run builds, tests and [security checks](#security-checks) locally. GitHub Actions runs the macOS build and security scans on pull requests and pushes to `master`. To start a run manually, select **Actions → CI → Run workflow** on GitHub. The workflow does not publish artifacts or access real accounts.
 
 ```sh
 npm ci --ignore-scripts
@@ -165,7 +165,7 @@ Review the actual archive, permissions and state transitions even if every check
 
 ## 中文验证要点
 
-日常构建和测试在本机完成，按[常规检查](#standard-checks)和[安全检查](#security-checks)中的命令执行。推送代码和提交合并请求都不会自动运行 GitHub Actions。需要远端复验时，在 GitHub 选择 **Actions → CI → Run workflow**，手动启动 macOS 构建和安全扫描。工作流不会发布安装包或访问真实账号。
+本机验证可按[常规检查](#standard-checks)和[安全检查](#security-checks)中的命令执行。提交合并请求或推送到 `master` 时，GitHub Actions 会自动运行 macOS 构建和安全扫描。在 GitHub 选择 **Actions → CI → Run workflow** 也可以手动启动。工作流不会发布安装包或访问真实账号。
 
 真实故障先用隔离用例复现失败，再修复和回归。用 `TABNIP_STABILITY_LOOPS` 控制每次浏览器测试的轮数，按[稳定性验收表](stability.md)检查动作次数、回读、清理、阶段耗时和错误码。真实网站只做获得授权且无副作用的检查，结果单独记录。
 

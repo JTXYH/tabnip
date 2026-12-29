@@ -16,10 +16,10 @@
   <a href="#参与贡献">参与贡献</a>
 </p>
 
-https://github.com/user-attachments/assets/bc7ffd79-a73b-43c3-9038-9436f9f9b2c0
+https://github.com/user-attachments/assets/9e0db118-3ea2-448a-9a0e-a03887c666ec
 
 <p align="center">
-  <a href="docs/media/tabnip-zh.mp4?raw=true">下载 MP4（24 秒）</a> ·
+  <a href="docs/media/tabnip-zh.mp4?raw=true">下载 1080p MP4（24 秒）</a> ·
   <a href="docs/media/tabnip-zh.gif">动图预览</a>
 </p>
 
