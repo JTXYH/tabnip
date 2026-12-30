@@ -2,8 +2,8 @@ import { createInterface } from 'node:readline'
 import { readFileSync } from 'node:fs'
 import { progressCards, refresh } from './progress.mjs'
 
-const uri = 'ui://tabnip/progress-v4.html'
-const previous = ['ui://tabnip/progress-v2.html', 'ui://tabnip/progress-v3.html']
+const uri = 'ui://tabnip/progress-v5.html'
+const previous = [2, 3, 4].map((version) => `ui://tabnip/progress-v${version}.html`)
 const resource = { uri, name: 'Tabnip', mimeType: 'text/html;profile=mcp-app' }
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8')
 
@@ -49,7 +49,7 @@ const tools = [
     ['task'],
   ),
   tool('state', '刷新当前卡片内各项任务的进度和交接状态。', binding),
-  tool('request', '接受等待中的交接，在 Chrome 里打开对应任务。', { ...binding, button: hex(24) }),
+  tool('request', '在 Chrome 里预览运行中的任务，或接受等待中的交接。', { ...binding, button: hex(24) }),
 ]
 
 async function handle(method, p) {

@@ -32,6 +32,8 @@ function valid(s: unknown, origin: string): s is Step {
         (s.length < 3 || boundedText(b, 96))
       )
     case 'click':
+      return boundedText(a, 96) && (s.length === 2 || (s.length === 3 && b === 'cdp'))
+    case 'hover':
       return s.length === 2 && boundedText(a, 96)
     case 'open':
       return s.length === 2 && safeNavigation(a, origin)
@@ -118,13 +120,15 @@ export async function runBatch(
     if (op === 'expect') {
       const condition = s[1]
       const previous = steps[i - 1]?.[0]
+      if (previous === 'click' && steps[i - 1]?.[2] === 'cdp' && evidence(condition))
+        return { ...fail('batch'), at: i + 1 }
       const allowed = evidence(condition)
         ? 'saved' in condition
           ? ['click', 'fill', 'select']
           : 'uploaded' in condition
             ? []
             : ['click']
-        : ['click', 'open']
+        : ['click', 'hover', 'open']
       if (!allowed.includes(previous)) return { ...fail('batch'), at: i + 1 }
       budget += Number(s[2] ?? expectSeconds)
     }
@@ -176,7 +180,12 @@ export async function runBatch(
     } else {
       const controlsOnly =
         op === 'fill' || op === 'select' || op === 'scroll' || (op === 'read' && value === 'controls')
-      const find = op === 'click' || op === 'fill' || op === 'select' || (op === 'read' && !!extra)
+      const find =
+        op === 'click' ||
+        op === 'hover' ||
+        op === 'fill' ||
+        op === 'select' ||
+        (op === 'read' && !!extra)
       const next = steps[i + 1]
       const expected: Expectation | undefined = next?.[0] === 'expect' ? next[1] : undefined
       const read = await call('read', {
@@ -215,7 +224,11 @@ export async function runBatch(
         result = await call(op, {
           action,
           ref: matches[0]!.ref,
-          value: extra,
+          ...(op === 'click' && extra === 'cdp'
+            ? { inputMode: 'cdp' }
+            : extra !== undefined
+              ? { value: extra }
+              : {}),
           ...(commit ? { commit } : {}),
           ...(evidence(expected) ? { expected } : {}),
         })
@@ -233,8 +246,8 @@ export async function runBatch(
     onResult?.(op, result)
     if (!result.ok) return stopped(i, result)
     // A snapshot may still show the old page. Only an explicit check confirms
-    // the latest click or navigation, and the next dispatch resets that result.
-    if (op === 'click' || op === 'open') {
+    // the latest action, and the next dispatch resets that result.
+    if (op === 'click' || op === 'hover' || op === 'open') {
       code = 'dispatched'
       dispatched.push(i + 1)
     }

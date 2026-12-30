@@ -30,8 +30,9 @@ spctl --assess --type execute Tabnip.app
 
 1. 若尚未连接，请用户在 Chrome 弹窗点「连接本机」。首次配对由用户在两分钟内点「确认配对」，过期后重连。期间暂停屏幕读取。不要索要、读取或保存密码、Cookie 或令牌。若提示配对不匹配，说明[重置配对](INSTALL.md#加载登记和配对)会删除该配置的本机配对和任务凭据，由用户决定。
 2. 多配置在线时，用 `./tabnip profiles` 和弹窗的 12 位配置编号核对目标。检查及后续命令固定同一配置，例如 `./tabnip --profile ID doctor`。
-3. 运行 `./tabnip doctor`，核对 `ok: true` 及 `cliVersion`、`hostVersion`、`extensionVersion` 一致。使用 `field`、`pin`、`expect --resume`、上传核对、标签提交等回执前，确认三者来自同一构建。首次空闲应为 `idle`，`prepared: false` 正常，任务会按需创建最小化窗口。`maxTasks` 和 `maxClients` 为任务和普通连接上限，`0` 表示不限制。窗口异常时查 `./tabnip status` 和[恢复说明](INSTALL.md#设置与窗口恢复)。
+3. 运行 `./tabnip doctor`，核对 `ok: true` 及 `cliVersion`、`hostVersion`、`extensionVersion` 一致。使用 `hover`、`click TASK REF ID --cdp`、`field`、`pin`、`expect --resume`、上传核对、标签提交等回执前，确认三者来自同一构建。首次空闲应为 `idle`，`prepared: false` 正常，任务会按需创建最小化窗口。`maxTasks` 和 `maxClients` 为任务和普通连接上限，`0` 表示不限制。窗口异常时查 `./tabnip status` 和[恢复说明](INSTALL.md#设置与窗口恢复)。
 4. 网站权限在安装时声明，任务默认逐次审批。用户可在设置里禁止网站，或主动开启自动执行并保存协议范围，首次默认 HTTP 和 HTTPS。不要代替用户授权。文件网址访问保持关闭。
+5. 说明悬停和部分点击需要扩展的 `debugger` 调试权限。Tabnip 默认自动选择点击方式，助手也能在交互任务里用 `--cdp` 为单次普通点击指定浏览器鼠标输入。若安装或更新时提示确认，由用户核对并决定。无需修改 Chrome 启动参数或开放远程调试端口。连接任务标签页期间，该配置的所有 Chrome 窗口会显示调试提示条。详见[加载、登记和配对](INSTALL.md#加载登记和配对)。
 
 ## 配置当前客户端
 
@@ -46,7 +47,8 @@ spctl --assess --type execute Tabnip.app
 除非我指定其他方式，浏览器任务默认用 Tabnip。
 日常任务跳过安装指南。先读 /Applications/Tabnip.app/Contents/Resources/skills/tabnip/SKILL.md，
 运行 tabnip doctor。
-每个目标各建一个后台任务，默认只读。启动成功后检查当前对话是否已有同一 group 的卡片。
+每个目标各建一个后台任务，默认只读。需交互时加 --interact，先看 inputHint。
+CDP 默认按需启用，也可为单次点击指定。启动成功后检查当前对话是否已有同一 group 的卡片。
 有就自动加入，不重复调用。否则在等审批或读取前，用完整的 progressCard.arguments
 调用一次 tabnip_card_show。需要接管时，若有 progressCard.index，告诉我对应的任务编号。
 没有 group 时每个任务调用一次。重试、接管和交还都沿用原卡。

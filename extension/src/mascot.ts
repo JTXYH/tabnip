@@ -181,6 +181,28 @@ const help: Shape = [
     ['path', { class: 'tn-notice', d: 'M132 15v13m0 9v.5', stroke: '#744000', 'stroke-width': 6 }],
   ],
 ]
+const pointer: Shape = [
+  'g',
+  { class: 'tn-point' },
+  [
+    'path',
+    {
+      d: 'M107 87l4 47 12-12 11 15 10-7-12-15 16-4Z',
+      fill: '#1460ed',
+      stroke: '#fff',
+      'stroke-width': 4,
+    },
+  ],
+  [
+    'path',
+    {
+      d: 'M114 120c-4-13-22-12-25-1s8 15 17 13q11-1 8-12Z',
+      fill: '#fff',
+      stroke: '#0041d1',
+      'stroke-width': 4,
+    },
+  ],
+]
 const props: Record<Motion, Shape> = {
   open: [
     'g',
@@ -261,32 +283,12 @@ const props: Record<Motion, Shape> = {
   ],
   up: scroll,
   down: scroll,
+  hover: pointer,
   click: [
     'g',
     { class: 'tn-click' },
     ['circle', { class: 'tn-pulse', cx: 113, cy: 93, r: 18, stroke: '#fea02a', 'stroke-width': 7 }],
-    [
-      'g',
-      { class: 'tn-point' },
-      [
-        'path',
-        {
-          d: 'M107 87l4 47 12-12 11 15 10-7-12-15 16-4Z',
-          fill: '#1460ed',
-          stroke: '#fff',
-          'stroke-width': 4,
-        },
-      ],
-      [
-        'path',
-        {
-          d: 'M114 120c-4-13-22-12-25-1s8 15 17 13q11-1 8-12Z',
-          fill: '#fff',
-          stroke: '#0041d1',
-          'stroke-width': 4,
-        },
-      ],
-    ],
+    pointer,
   ],
   fill: [
     'g',

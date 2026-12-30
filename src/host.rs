@@ -229,6 +229,7 @@ impl Clients {
 
 struct Bridge {
     auth: Mutex<Pair>,
+    cdp_click: bool,
     pending: Mutex<HashMap<String, Pending>>,
     clients: Mutex<Clients>,
 }
@@ -299,10 +300,22 @@ impl Bridge {
                 json!({"ok":true,"code":"connected","hostVersion":VERSION,"protocol":PROTOCOL}),
             ));
         }
+        // Only the extension on this native connection can declare support.
+        // Reject the entire batch before an older worker can run any prefix.
+        if !self.cdp_click
+            && (op == "cdpClick"
+                || (op == "batch"
+                    && msg["args"]["steps"].as_array().is_some_and(|steps| {
+                        steps.iter().any(|s| s[0] == "click" && s[2] == "cdp")
+                    })))
+        {
+            return Err("version");
+        }
         let control = match op {
-            "status" | "cardTake" | "stop" | "finish" | "ack" | "cancel" => true,
-            "start" | "activity" | "wait" | "read" | "receipt" | "open" | "click" | "fill"
-            | "select" | "upload" | "scroll" | "batch" | "handoff" | "expect" => false,
+            "status" | "cardTake" | "cardWatch" | "stop" | "finish" | "ack" | "cancel" => true,
+            "start" | "activity" | "wait" | "read" | "receipt" | "open" | "click" | "cdpClick"
+            | "hover" | "fill" | "select" | "upload" | "scroll" | "batch" | "handoff"
+            | "expect" => false,
             _ => return Err("request"),
         };
         let (worker, inspection) = {
@@ -518,6 +531,7 @@ pub fn run(client: &str) -> Result<()> {
     drop(registration);
     let state = Arc::new(Bridge {
         auth: Mutex::new(pair),
+        cdp_click: hello["cdpClick"] == true,
         pending: Mutex::new(HashMap::new()),
         clients: Mutex::new(Clients {
             limit: client_limit(&hello).unwrap_or_default(),

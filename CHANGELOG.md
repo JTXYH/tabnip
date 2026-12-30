@@ -4,7 +4,9 @@
 
 - Show the Dock and menu bar icons independently. Click the menu bar cat once to open or restore the Mac manager. **Quit Tabnip** is at the bottom right of **Connection** and **Settings**.
 - Verify individual controls with `field` and read Pinterest creation and edit fields before publication. Unavailable required fields leave the read unconfirmed.
-- Unverified clicks and navigation now exit nonzero. Inspect `outcome` and batch `steps` for control, account, upload, save and submission evidence. After timeout or cancellation, `expect TASK --resume` can continue the original check without replay.
+- Use `hover TASK REF ID` or a batch `hover` followed by `expect` to open a menu without clicking. For hover and some clicks, interactive tasks use the required Chrome `debugger` permission only for the duration of the mouse input. No remote debugging port is needed.
+- Choose browser mouse input for one click with `click TASK REF ID --cdp` or `["click", LABEL, "cdp"]`. Ordinary clicks keep automatic selection. Check `inputMode` and `fallback` in the reply or batch step. A timeout never repeats a click.
+- Unverified hovers, clicks and navigation now exit nonzero. Inspect `outcome` and batch `steps` for control, account, upload, save and submission evidence. After timeout or cancellation, `expect TASK --resume` can continue the original check without replay.
 - Close a verified task tab during loading. Repeated `finish` checks its receipt. Keep human-controlled pages, active transfers and uncertain submissions or uploads open.
 - HTTP and HTTPS tasks with explicit ports, a selectable automation scope and same-origin checks after navigation.
 - Local Rust CLI and Manifest V3 extension for macOS Chrome.
@@ -24,11 +26,11 @@
 - Search rendered text with `find` and get fresh matching controls with `refs`. Filter before paging, and check long paragraphs for existing evidence before dispatching a batch action.
 - Normalize verified bare YouTube video links to the www host before approval. A task paused for leaving its approved origin can close its verified tab without accessing the new site.
 - Recognize localized Pin descriptions and visible save pickers. Distinguish loading, missing and empty fields. Select an enabled AI disclosure switch using a fresh reference and check its state.
-- Compact snapshots and JSON batches. The action step records `dispatched` for a click or navigation. An explicit `expect` can confirm new text or a new control as `ready`. A final read alone leaves the action `unknown`.
+- Compact snapshots and JSON batches. The action step records `dispatched` for a hover, click or navigation. An explicit `expect` can confirm new text or a new control as `ready`. A final read alone leaves the action `unknown`.
 - Standby recovery after restoring or minimizing an existing window, plus a manual path if Chrome replaces it with New Tab on reload.
 - The paired native host can acknowledge a manual return between CLI calls. Other groups keep working during a takeover.
 - Assistants following the [agent guide](skills/tabnip/SKILL.md) show one card per conversation in a configured MCP Apps client. Later tasks join automatically. Expand the card to check progress and take over individual tasks. The CLI returns an optional group ID in `progressCard.arguments`. Clients without a conversation ID keep separate task cards.
-- The [chat card](docs/tabnip-card.md#english) shows the current action, step count and batch progress. **Take over** appears during a pending handoff and brings the right Chrome tab forward. Return control in Chrome. The card runs over local stdio without screen capture, page input or a network listener. Website permissions cover HTTP and HTTPS only.
+- The [chat card](docs/tabnip-card.md#english) fills the available width and shows the current action, step count and batch progress. **Preview** opens the task tab in Chrome while the assistant keeps working. **Take over** replaces it during a pending handoff. Return control in Chrome. The card runs over local stdio without screen capture, page input or a network listener. Website permissions cover HTTP and HTTPS only.
 - Confirm a new pairing in the Chrome popup. Existing pairings reconnect directly. Pairing and card control no longer require manual codes.
 - Scrolling detects main content panes and visible same-origin frames. At a boundary the CLI reports why the page stayed still.
 - Empty page reads retry while the site renders. An obstructed target or a result timeout leaves the task running without repeating the action.

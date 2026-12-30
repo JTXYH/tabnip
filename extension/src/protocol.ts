@@ -21,7 +21,7 @@ export type Reason =
   | 'expired'
   | 'loading'
   | 'page_unavailable'
-export type Action = 'open' | 'click' | 'fill' | 'select' | 'scroll'
+export type Action = 'open' | 'click' | 'hover' | 'fill' | 'select' | 'scroll'
 export type ScrollResult =
   'page' | 'region' | 'frame' | 'top' | 'bottom' | 'none' | 'ambiguous' | 'unavailable'
 export function scrolled(result: ScrollResult) {
@@ -84,7 +84,11 @@ export type OperationPhase =
   | 'cancelled'
   | 'unknown'
 export type Operation = BatchProgress['op'] | 'upload' | 'receipt'
-export interface OperationStep {
+export interface MouseInput {
+  inputMode?: 'dom' | 'cdp'
+  fallback?: true
+}
+export interface OperationStep extends MouseInput {
   op: Operation
   phase: OperationPhase
 }
@@ -153,7 +157,7 @@ export interface LiveRow extends TaskLabel {
 }
 export function allowsRole(action: Action, role: string) {
   return (
-    (action === 'click' && (role === 'button' || role === 'link')) ||
+    ((action === 'click' || action === 'hover') && (role === 'button' || role === 'link')) ||
     (action === 'fill' && (role === 'searchbox' || role === 'textbox')) ||
     (action === 'select' && (role === 'select' || role === 'checkbox' || role === 'radio'))
   )
@@ -295,7 +299,7 @@ export interface TagReceipt {
   uncommitted?: string[]
   unconfirmed?: string[]
 }
-export interface Reply extends TagReceipt {
+export interface Reply extends TagReceipt, MouseInput {
   outcome?: OperationPhase
   steps?: OperationStep[]
   lastOperation?: Checkpoint
@@ -333,7 +337,8 @@ export interface Reply extends TagReceipt {
   expiresAt?: number | null
   maxActions?: number
   card?:
-    { activity: Motion; latest?: Step; count: number; progress?: BatchProgress } | { handoff?: string }
+    | { activity: Motion; latest?: Step; count: number; progress?: BatchProgress; preview?: string }
+    | { handoff?: string }
 }
 export interface Request {
   id: string
@@ -342,6 +347,8 @@ export interface Request {
     | 'start'
     | 'status'
     | 'cardTake'
+    | 'cardWatch'
+    | 'cdpClick'
     | 'activity'
     | 'wait'
     | 'ack'
@@ -479,6 +486,8 @@ const operations = new Set([
   'start',
   'status',
   'cardTake',
+  'cardWatch',
+  'cdpClick',
   'activity',
   'wait',
   'ack',
@@ -489,6 +498,7 @@ const operations = new Set([
   'upload',
   'open',
   'click',
+  'hover',
   'fill',
   'select',
   'scroll',

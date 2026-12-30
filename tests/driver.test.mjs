@@ -438,6 +438,11 @@ test('no page before approval, no arbitrary host, grant required, read-only enfo
   assert.equal((await f.cmd('read', { offset: 0 }, { grant: random(32) })).code, 'task')
   assert.equal((await f.cmd('read', { offset: 0 })).page.view, 'first')
   assert.equal((await f.cmd('click', { ref: 'r1', action: 'a' })).code, 'scope')
+  assert.equal((await f.cmd('hover', { ref: 'r1', action: 'h' })).code, 'scope')
+  assert.equal(
+    (await f.cmd('cdpClick', { ref: 'r1', action: 'direct', inputMode: 'cdp' })).code,
+    'scope',
+  )
   assert.equal(
     (await f.cmd('open', { url: 'https://other.test', view: 'first', action: 'b' })).code,
     'scope',
@@ -445,6 +450,105 @@ test('no page before approval, no arbitrary host, grant required, read-only enfo
   assert.equal((await f.cmd('finish')).ok, true)
   assert.deepEqual(f.calls, ['create', 'read', 'close'])
   assert.equal(f.saved(), undefined)
+})
+
+test('explicit CDP takes no coordinates, shares ordinary click IDs and uses just one gesture', async (t) => {
+  const f = setup(t)
+  await f.ready()
+  const execute = f.pages.execute
+  f.pages.execute = async (page, input, ...rest) => {
+    const reply = await execute(page, input, ...rest)
+    if (input.mode !== 'click') return reply
+    assert.equal(input.forcePointer, true)
+    return { ...reply, inputMode: 'cdp' }
+  }
+  const args = { ref: 'r1', action: 'direct' }
+  const force = { ...args, inputMode: 'cdp' }
+  assert.equal((await f.cmd('cdpClick', force)).code, 'stale')
+  await f.cmd('read', { offset: 0 })
+  assert.equal((await f.cmd('cdpClick', args)).code, 'request')
+  assert.equal((await f.cmd('cdpClick', { ...force, x: 10 })).code, 'request')
+  assert.equal((await f.cmd('click', force)).code, 'request')
+  const reply = await f.cmd('cdpClick', force)
+  assert.equal(reply.code, 'dispatched')
+  assert.equal(reply.inputMode, 'cdp')
+  assert.equal((await f.cmd('click', args)).code, 'duplicate')
+  assert.deepEqual(f.calls, ['create', 'read', 'click'])
+})
+
+test('hover consumes one fresh ref and action, without claiming a menu opened', async (t) => {
+  const f = setup(t)
+  await f.ready()
+  const args = { ref: 'r1', action: 'menu' }
+  assert.equal((await f.cmd('hover', args)).code, 'stale')
+  await f.cmd('read', { offset: 0 })
+  assert.equal((await f.cmd('hover', { ...args, x: 10, y: 20 })).code, 'request')
+  const result = await f.cmd('hover', args)
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'dispatched')
+  assert.equal(result.outcome, 'unknown')
+  assert.equal(f.worker.preview.action, 'hover')
+  assert.equal(f.saved().lastOperation.op, 'hover')
+  assert.equal(f.saved().lastOperation.phase, 'dispatched')
+  assert.equal((await f.cmd('hover', args)).code, 'duplicate')
+  assert.equal((await f.cmd('hover', { ...args, action: 'again' })).code, 'stale')
+  assert.equal((await f.cmd('expect', { text: sample.text, seconds: 1 })).code, 'stale')
+  assert.deepEqual(f.calls, ['create', 'read', 'hover'])
+})
+
+test('hover verifies a newly rendered menu without sending a second pointer action', async (t) => {
+  const f = setup(t)
+  await f.ready()
+  const execute = f.pages.execute
+  const control = { control: 'New connection', role: 'button' }
+  f.pages.execute = async (page, input, guard, doc) => {
+    const result = await execute(page, input, guard, doc)
+    if (input.mode === 'check') {
+      assert.deepEqual(input.expected, control)
+      result.page = { ...sample, controls: [{ role: 'button', label: control.control, ref: 'r2' }] }
+    }
+    return result
+  }
+  const args = {
+    batch: 'menu',
+    steps: [
+      ['hover', 'Query'],
+      ['expect', control, 1],
+    ],
+  }
+  const result = await f.cmd('batch', args)
+  assert.equal(result.outcome, 'ready')
+  assert.deepEqual(result.steps, [
+    { op: 'hover', phase: 'dispatched' },
+    { op: 'expect', phase: 'ready' },
+  ])
+  assert.equal((await f.cmd('batch', args)).code, 'duplicate')
+  assert.deepEqual(f.calls, ['create', 'read', 'hover', 'check'])
+})
+
+test('taking over immediately cancels pointer input before the queued handoff', async (t) => {
+  const f = setup(t)
+  await f.ready()
+  await f.cmd('read', { offset: 0 })
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  f.pages.execute = async (_page, input, guard) => {
+    started.resolve(input.mode)
+    await release.promise
+    guard()
+    return { ok: true }
+  }
+  const cancelled = []
+  f.pages.cancelInput = (page) => cancelled.push(page)
+  const hover = f.cmd('hover', { ref: 'r1', action: 'menu' })
+  assert.equal(await started.promise, 'hover')
+  const take = f.click('take')
+  assert.deepEqual(cancelled, [id])
+  assert.ok(!f.calls.includes('show'))
+  release.resolve()
+  assert.equal((await hover).ok, false)
+  assert.equal((await take).state, 'human')
+  assert.equal(f.calls.at(-1), 'show')
 })
 
 test('manual ownership stops reading, clears preview, and requires an authenticated acknowledgement', async (t) => {

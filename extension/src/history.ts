@@ -15,6 +15,7 @@ export const maxSteps = defaults.historySteps
 const kinds = new Set<Step>([
   'open',
   'click',
+  'hover',
   'fill',
   'upload',
   'select',

@@ -30,6 +30,7 @@ export function phaseOf(op: Operation, reply: Reply): OperationPhase {
   if (!reply.ok) return 'failed'
   switch (op) {
     case 'click':
+    case 'hover':
     case 'open':
       return 'dispatched'
     case 'fill':
@@ -54,7 +55,7 @@ export function unverified(steps: OperationStep[]) {
 }
 
 // Keep the old dispatch code for clients that inspect it. An unverified
-// click must never produce a successful process exit, even after a read.
+// dispatch must never produce a successful process exit, even after a read.
 export function conclude(op: Operation, result: Reply, steps?: OperationStep[]): Reply {
   const last = lastActionStep(steps)
   const phase =

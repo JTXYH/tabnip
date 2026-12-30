@@ -21,7 +21,7 @@
 </p>
 
 <details>
-<summary>播放完整演示（24 秒，含声音）</summary>
+<summary>播放早期版本演示（24 秒，含声音）</summary>
 
 https://github.com/user-attachments/assets/9e0db118-3ea2-448a-9a0e-a03887c666ec
 
@@ -34,7 +34,7 @@ https://github.com/user-attachments/assets/9e0db118-3ea2-448a-9a0e-a03887c666ec
 
 比如，你让助手同时查一份文档和一张商品清单。商品页要求重新登录时，你可以只接管这一页，查文档的任务继续。登录后在 Chrome 点「交还」，助手核对结果后接着做。
 
-Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任务有独立的标签组和授权范围。同一 Chrome 配置下的任务共用登录状态，无需导出 Cookie 或开启远程调试。
+Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任务有独立的标签组和授权范围。同一 Chrome 配置下的任务共用登录状态，无需导出 Cookie 或开放远程调试端口。
 
 ## 快速开始
 
@@ -117,21 +117,21 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 在支持 MCP Apps 的 Codex 客户端里，[连接 `tabnip_card` 服务](docs/tabnip-card.md#连接客户端)。助手按 [Tabnip 操作指南](skills/tabnip/SKILL.md)启动任务后，你就能在对话里看到 **Chrome 任务的实时状态**，包括还在等待批准的任务。
 
 <p align="center">
-  <img src="docs/images/card-progress.png" width="560" alt="Tabnip 进度卡正在等待第 2 步的结果，共 3 步">
+  <img src="docs/images/card-progress.png" width="720" alt="Tabnip 正在等待第 2 步的结果，共 3 步，标题旁有「预览」按钮">
 </p>
 
-只有一项任务时，卡片显示助手正在做什么，比如读取页面、查找内容或等待结果。批量执行时显示「第几步，共几步」，总步数未知时显示已执行的步数。右边的小猫也会跟着翻书、查找或打字。
+卡片会铺满对话里可用的宽度。点标题旁的「预览」，就能切到对应的 Chrome 标签页，助手会继续执行。批量执行时显示「第几步，共几步」，总步数未知时显示已执行的步数。右边的小猫也会跟着翻书、查找或打字。
 
 **同一对话的任务共用一张卡片。** 新任务自动加入，点开汇总就能按编号查看每项进度。客户端没有提供对话标识时，每个任务单独显示。[了解分组方式](docs/tabnip-card.md#查看进度和接管)
 
 <p align="center">
-  <img src="docs/images/card-group.png" width="560" alt="任务 1 已结束，任务 2 待接管，任务 3 正在查找内容">
+  <img src="docs/images/card-group.png" width="720" alt="任务 1 已结束，任务 2 可接管，任务 3 可预览">
 </p>
 
 | Tabnip 卡片状态 | 下一步怎么做 |
 | --- | --- |
 | 待批准 | 在 Tabnip 弹窗核对网站和权限，再决定是否批准。 |
-| 进行中 | 展开卡片，查看助手正在做什么、核对什么。 |
+| 进行中 | 点「预览」查看任务页。有多项任务时，先展开卡片，再按编号选择。 |
 | 待接管 | 点对应任务的「接管」，在 Chrome 登录或确认。 |
 | 由你操作 | 助手已暂停读写这个标签页。完成后在 Chrome 点「交还」。 |
 | 已暂停 | 查看 Chrome 中的提示，请助手核对任务能否继续。 |
@@ -140,7 +140,7 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 | 已结束 | 任务已停止运行。操作是否成功，以助手核对的结果为准。 |
 
 <p align="center">
-  <img src="docs/images/card-handoff.png" width="560" alt="任务需要确认，小猫举爪，卡片显示接管按钮">
+  <img src="docs/images/card-handoff.png" width="720" alt="「需要你确认」旁显示「接管」按钮，右边的小猫举爪">
 </p>
 
 接管只影响你选中的任务，其他任务可以继续。登录和确认都在 Chrome 里完成，卡片不会收到网页画面或输入内容。以上截图均来自本机示例任务。
@@ -155,7 +155,8 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 除非我指定其他方式，浏览器任务默认用 Tabnip。
 日常任务跳过安装指南。先读 /Applications/Tabnip.app/Contents/Resources/skills/tabnip/SKILL.md，
 运行 tabnip doctor。
-每个目标各建一个后台任务，默认只读。启动成功后检查当前对话是否已有同一 group 的卡片。
+每个目标各建一个后台任务，默认只读。需交互时加 --interact，先看 inputHint。
+CDP 默认按需启用，也可为单次点击指定。启动成功后检查当前对话是否已有同一 group 的卡片。
 有就自动加入，不重复调用。否则在等审批或读取前，用完整的 progressCard.arguments
 调用一次 tabnip_card_show。需要接管时，若有 progressCard.index，告诉我对应的任务编号。
 没有 group 时每个任务调用一次。重试、接管和交还都沿用原卡。
@@ -194,6 +195,7 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 ## 权限与隐私
 
 - **默认只读，逐个任务审批。** 交互任务使用 `--interact`，可能提交表单、上传文件或发布内容。只授权你打算让助手执行的操作。
+- **扩展需要 Chrome 的 `debugger` 调试权限。** 悬停和部分点击会自动连接当前任务标签页，操作结束立即断开。连接期间，该配置的所有 Chrome 窗口都会显示调试提示条，点「取消」会结束调试连接。
 - **自动执行需要单独开启。** 启用后，已配对的本机程序可以直接访问允许范围内的已登录网站。首次启用默认覆盖 HTTP 和 HTTPS，可缩小范围或添加禁止访问的网站。
 - **任务和历史分开管理。** 任务默认 2 小时到期，可自定义或不限制。历史默认在本机保留 7 天，可清空或关闭。任务名和域名可能透露工作内容。
 - **网页内容会交给你选择的助手。** Tabnip 自身没有云服务或遥测。客户端可能保存对话和工具参数。请阅读[隐私说明](PRIVACY.md#简体中文)和[安全边界](SECURITY.md#中文)。
@@ -204,7 +206,9 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 
 ## 核对操作结果
 
-单独点击后，命令以非零状态退出，返回 `code: "dispatched"` 和 `outcome: "unknown"`。先[核对结果](docs/cli.md#等待目标出现)，再继续。用 `field TASK REF` 回读单个控件。Pinterest 创建页可展开「更多选项」，运行 `pin TASK --timing`，在发布前逐项比对文案。等待超时后，`expect TASK --resume` 只继续核对仍有效的条件，不重复操作。
+Tabnip 默认自动选择点击方式。按钮中心被挡住时，可以改用 Chrome 开发者工具协议（CDP）点击同一按钮上已核实的可见位置。AI 也能在交互任务里用 `tabnip click TASK REF ID --cdp` 指定这一次点击走 CDP，用完立即断开。
+
+遇到鼠标移入才会展开的菜单，可在交互任务中用 `tabnip hover TASK REF ID`。单独悬停或点击后，命令以非零状态退出，返回 `code: "dispatched"` 和 `outcome: "unknown"`。先用 [`expect` 核对新控件或文字](docs/cli.md#等待目标出现)，再继续。用 `field TASK REF` 回读单个控件。Pinterest 创建页可展开「更多选项」，运行 `pin TASK --timing`，在发布前逐项比对文案。等待超时后，`expect TASK --resume` 只继续核对仍有效的条件，不重复操作。
 
 ## 常用指南
 

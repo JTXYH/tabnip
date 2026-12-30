@@ -11,7 +11,7 @@ const html = JSON.parse(
         jsonrpc: '2.0',
         id: 1,
         method: 'resources/read',
-        params: { uri: 'ui://tabnip/progress-v3.html' },
+        params: { uri: 'ui://tabnip/progress-v5.html' },
       }) + '\n',
     encoding: 'utf8',
     timeout: 5000,
@@ -104,7 +104,8 @@ test('a progress card never forwards scrolling, keys, typing or synthetic button
   assert.equal(f.el('count').textContent, '已执行 2 步')
   assert.ok(f.el('track').hidden && f.el('take').hidden)
   assert.equal(f.w.document.querySelector('input,img,textarea,form,canvas,iframe,a'), null)
-  assert.equal(f.w.document.querySelectorAll('button').length, 1)
+  assert.ok(f.el('preview').hidden)
+  assert.equal(f.w.document.querySelectorAll('button').length, 2)
   await f.next(0)
   assert.equal(f.messages.at(-1).params.name, 'tabnip_card_state')
   await f.reply(handoff)
@@ -138,6 +139,48 @@ test('a progress card never forwards scrolling, keys, typing or synthetic button
   assert.equal(f.el('count').textContent, '已记录 2 步')
   assert.ok(f.el('track').hidden)
   assert.equal(f.timers.size, 0)
+})
+test('inline preview and handoff are separate trusted actions across refresh and visibility changes', async (t) => {
+  const f = fixture(t)
+  const preview = f.el('preview')
+  const take = f.el('take')
+  const running = { ...base, preview: 'c'.repeat(24) }
+  await f.begin(running)
+  assert.equal(preview.parentNode, f.el('step').parentNode)
+  assert.equal(take.parentNode, preview.parentNode)
+  assert.equal(preview.textContent.trim(), '预览')
+  assert.ok(!preview.hidden && take.hidden)
+  const requests = () => f.messages.filter((m) => m.params?.name === 'tabnip_card_request')
+  preview.click()
+  f.click(take)
+  assert.equal(requests().length, 0)
+  await f.next(0)
+  f.click(preview)
+  await f.reply({ ...running, phase: 'verify' })
+  assert.deepEqual(
+    requests().map((m) => m.params.arguments),
+    [{ session: base.session, round: base.round, button: running.preview }],
+  )
+  await f.reply({ ...running, previewFailed: true })
+  assert.match(f.el('step').textContent, /未能打开预览/)
+  assert.equal(f.el('count').textContent, '已执行 2 步')
+  f.hide(true)
+  assert.ok(preview.hidden)
+  f.click(preview)
+  f.hide(false)
+  await f.next(0)
+  await f.reply(running)
+  await f.next(900)
+  f.click(preview)
+  await f.reply(handoff)
+  assert.ok(preview.hidden && !take.hidden && f.el('source').hidden)
+  assert.equal(take.textContent.trim(), '接管')
+  f.click(preview)
+  assert.equal(requests().length, 1)
+  f.click(take)
+  assert.equal(requests()[1].params.arguments.button, handoff.button)
+  await f.reply({ ...running, round: 4, phase: 'human' })
+  assert.ok(preview.hidden && take.hidden)
 })
 test('a missed response does not masquerade as an ended task or resubmit a handoff', async (t) => {
   const f = fixture(t, 'en')
@@ -284,6 +327,34 @@ const reading = { index: 1, phase: 'running', round: 2, activity: 'read', count:
 const login = { index: 2, phase: 'manual', round: 3, reason: 'login', button: handoff.button }
 const confirm = { ...login, index: 3, reason: 'confirm', round: 7, button: 'c'.repeat(24) }
 const ended = (index) => ({ index, phase: 'ended' })
+test('only the selected running group member can be previewed and a stale click cannot take over', async (t) => {
+  const f = fixture(t, 'en-US')
+  const running = { ...reading, preview: 'e'.repeat(24) }
+  const tasks = group(running, login, ended(3))
+  await f.begin(tasks)
+  const preview = f.row(1).querySelector('.preview')
+  const requests = () => f.messages.filter((m) => m.params?.name === 'tabnip_card_request')
+  assert.equal(preview.getAttribute('aria-label'), 'Preview Task 1')
+  assert.ok(f.el('preview').hidden)
+  f.click(preview)
+  assert.equal(requests().length, 0)
+  f.el('toggle').click()
+  assert.ok(f.row(2).querySelector('.preview').hidden)
+  assert.ok(!f.row(2).querySelector('.take').hidden)
+  assert.equal(f.row(3).querySelector('button:not([hidden])'), null)
+  f.click(preview)
+  f.click(preview)
+  assert.deepEqual(
+    requests().map((m) => m.params.arguments),
+    [{ session: base.session, round: 0, button: running.preview }],
+  )
+  await f.reply(tasks)
+  await f.next(900)
+  f.click(preview)
+  await f.reply(group({ ...confirm, index: 1 }, login, ended(3)))
+  assert.ok(preview.hidden && !f.row(1).querySelector('.take').hidden)
+  assert.equal(requests().length, 1)
+})
 test('one card discovers later tasks after idle, without polling a task per row', async (t) => {
   const f = fixture(t)
   await f.begin(group(reading))
@@ -381,6 +452,7 @@ test('ambiguous group identities never expose a takeover action', async (t) => {
   for (const other of [
     { ...confirm, index: login.index },
     { ...confirm, button: login.button },
+    { ...reading, preview: login.button },
   ]) {
     const f = fixture(t)
     await f.begin(group(login, other))

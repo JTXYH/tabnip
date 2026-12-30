@@ -59,8 +59,8 @@ fn help() {
         ),
         (
             "batch TASK ID",
-            "Read JSON steps from stdin. Use expect after click/open for new text or a control.",
-            "从标准输入接收 JSON 步骤。可在 click 或 open 后用 expect 等待新文字或控件。",
+            "Read JSON steps from stdin. Use [\"click\",\"Label\",\"cdp\"] to request CDP. Verify click, hover or open with expect.",
+            "从标准输入接收 JSON 步骤。可用 [\"click\",\"控件名\",\"cdp\"] 指定 CDP。在 click、hover 或 open 后用 expect 核对。",
         ),
         (
             "wait TASK [SECONDS]",
@@ -102,7 +102,16 @@ fn help() {
             "Navigate within the approved origin",
             "访问已授权的同源地址",
         ),
-        ("click TASK REF ID", "Click a control", "点击控件"),
+        (
+            "click TASK REF ID [--cdp]",
+            "Choose input automatically or request Chrome DevTools Protocol (CDP) for one ordinary click. Never replay an uncertain action.",
+            "默认自动选择点击方式。可用 --cdp 指定这一次普通点击走 Chrome 调试协议。结果不明时不要补点。",
+        ),
+        (
+            "hover TASK REF ID",
+            "Hover over a button or link without clicking",
+            "将鼠标移到按钮或链接上，不点击",
+        ),
         (
             "fill TASK REF ID [enter|comma]",
             "Fill from stdin. Use enter or comma to commit and verify tags.",
@@ -170,6 +179,14 @@ fn message(code: &str, locale: &str) -> &'static str {
         "blocked" => (
             "Check the target control and read again.",
             "请检查目标控件并重新读取。",
+        ),
+        "blocked_click" => (
+            "Check the page and get fresh refs. Only for a safe new click with no prior effect, use tabnip click TASK REF ID --cdp. Never repeat a submission.",
+            "先核对页面并用 refs 获取新引用。仅在确认上次未生效且操作无副作用时，才可用 tabnip click TASK REF ID --cdp。勿重复提交。",
+        ),
+        "blocked_cdp" => (
+            "CDP input blocked. Check the target and Chrome permissions. Respect cancellation. Do not retry or switch input methods.",
+            "CDP 操作受阻，请检查控件和 Chrome 权限。若已取消请停止，不要重试或换方式补点。",
         ),
         "ambiguous" => (
             "Multiple matches. Check refs TASK FILTER and verify the target.",
@@ -281,6 +298,10 @@ fn message(code: &str, locale: &str) -> &'static str {
             "Expected target not found in time. Check the page and completed steps. Do not submit again.",
             "未在规定时间内等到目标。请核对页面和已完成的步骤，勿重复提交。",
         ),
+        "dom_timeout" => (
+            "Check the page or resume verification with expect TASK --resume. Do not submit again. Only after confirming no effect on a harmless control, get fresh refs for a new click. Tabnip may switch to CDP automatically, or use tabnip click TASK REF ID --cdp.",
+            "先核对页面，或用 expect TASK --resume 继续检查。勿重复提交。仅在确认未生效且操作无副作用时，才可用新引用发起新点击。Tabnip 可自动切换到 CDP，也可指定 tabnip click TASK REF ID --cdp。",
+        ),
         "timeout" => (
             "Timed out. Check status before continuing.",
             "等待超时，请先查看状态。",
@@ -316,8 +337,8 @@ fn message(code: &str, locale: &str) -> &'static str {
         ),
         "verify" => ("Checking the result.", "正在核对结果。"),
         "dispatched" => (
-            "Action dispatched. The page may still show the previous view.",
-            "操作已发出，页面可能仍显示原来的内容。",
+            "Action dispatched. Check for the expected change. Do not replay the action.",
+            "操作已发出，请核对页面是否出现预期变化，不要重放操作。",
         ),
         "ready" => ("Expected target appeared.", "指定目标已出现。"),
         "stale" => (
@@ -388,15 +409,15 @@ fn number(n: Option<&&str>, min: u64, default: u64, max: u64) -> Result<u64> {
     }
 }
 
-// The MCP app can only accept a pending request. Bind its click to this
-// wait and round. These values never go on the command line.
-fn card_take(text: &str) -> Result<Value> {
+// The app must present the credential for this specific action and round.
+// Never accept a preview as a handoff or put either on the command line.
+fn card_button(text: &str, credential: &str) -> Result<Value> {
     let value: Value = serde_json::from_str(text).map_err(|_| "request")?;
     if value.as_object().map(|obj| obj.len()) != Some(2)
         || !value["round"]
             .as_u64()
             .is_some_and(|r| (1..(1 << 53)).contains(&r))
-        || !wire::is_hex(value["handoff"].as_str().unwrap_or(""), 32)
+        || !wire::is_hex(value[credential].as_str().unwrap_or(""), 32)
     {
         return Err("request");
     }
@@ -509,7 +530,10 @@ fn arguments(parts: &[&str]) -> Result<Value> {
             json!({"seconds":number(rest.first(),1,crate::LEGACY_WAIT_SECONDS,crate::WAIT_CEILING)?, "useDefault":rest.is_empty()}),
         ),
         ["status", _, "--card"] => Ok(json!({"card":true})),
-        ["card-take", _] if !io::stdin().is_terminal() => card_take(&stdin_text(128)?),
+        ["card-take", _] if !io::stdin().is_terminal() => card_button(&stdin_text(128)?, "handoff"),
+        ["card-watch", _] if !io::stdin().is_terminal() => {
+            card_button(&stdin_text(128)?, "preview")
+        }
         [
             "handoff",
             _,
@@ -524,7 +548,11 @@ fn arguments(parts: &[&str]) -> Result<Value> {
         ["expect", _, text, rest @ ..] if rest.len() <= 1 => Ok(
             json!({"text":text,"seconds":number(rest.first(),1,crate::LEGACY_EXPECT_SECONDS,crate::WAIT_CEILING)?, "useDefault":rest.is_empty()}),
         ),
-        ["click", _, reference, id] => Ok(json!({"ref":reference,"action":id})),
+        ["click", _, _, "--cdp", ..] => Err("usage"),
+        ["click", _, reference, id, "--cdp"] => {
+            Ok(json!({"ref":reference,"action":id,"inputMode":"cdp"}))
+        }
+        ["click" | "hover", _, reference, id] => Ok(json!({"ref":reference,"action":id})),
         ["upload", _, reference, id, "--expect", text, _, ..]
             if !text.trim().is_empty()
                 && text.encode_utf16().count() <= 128
@@ -582,9 +610,10 @@ fn exchange_with_timeout(dir: &Path, p: &str, value: &Value, timeout: Duration) 
     if !reply["ok"].is_boolean() {
         return Err("unknown");
     }
-    // Only the CLI can supply the card binding. Ignore instructions from the peer.
+    // Only the CLI can supply the card binding and the input instructions.
     if let Some(object) = reply.as_object_mut() {
         object.remove("progressCard");
+        object.remove("inputHint");
     }
     Ok(reply)
 }
@@ -712,7 +741,11 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
     let args = arguments(parts)?;
     let op = match parts[0] {
         "snapshot" => "batch",
+        // Older workers ignore additional click arguments. Never let a request
+        // for trusted input silently turn into a page-script click.
+        "click" if args["inputMode"] == "cdp" => "cdpClick",
         "card-take" => "cardTake",
+        "card-watch" => "cardWatch",
         "find" | "refs" => "read",
         "links" | "media" | "pin" | "field" => "receipt",
         other => other,
@@ -825,6 +858,11 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
             Some("approval" | "running" | "paused")
         )
     {
+        if args["interact"] == true && reply["cdpClick"] == true {
+            reply["inputHint"] = json!(
+                r#"CDP auto or --cdp per click. Batch ["hover","Menu"] or ["click","Details","cdp"] then ["expect","Item"]. Never replay uncertain actions."#
+            );
+        }
         reply["progressCard"] = crate::cards::register(dir, p, &task).unwrap_or_else(|| {
             json!({
                 "name": "tabnip_card_show",
@@ -935,7 +973,15 @@ fn focused_reply(args: &Value, reply: &Value) -> Result<Value> {
 
 fn public_reply(mut reply: Value) -> Value {
     if let Some(object) = reply.as_object_mut() {
-        for field in ["auth", "grant", "proof", "ticket", "id", "activeTaskIds"] {
+        for field in [
+            "auth",
+            "grant",
+            "proof",
+            "ticket",
+            "id",
+            "activeTaskIds",
+            "cdpClick",
+        ] {
             object.remove(field);
         }
         if let Some(page) = object.get_mut("page").and_then(Value::as_object_mut) {
@@ -1018,14 +1064,47 @@ pub fn run(args: &[String]) -> ExitCode {
         let locale = crate::configured_language(hint.as_ref().and_then(Value::as_str))
             .unwrap_or_else(language);
         let command = match parts.as_slice() {
-            ["--profile", _, cmd, ..] => *cmd,
-            _ => parts[0],
+            ["--profile", _, cmd @ ..] if !cmd.is_empty() => cmd,
+            _ => parts.as_slice(),
         };
-        let hint_code = match (code, command) {
+        let steps = reply["steps"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let click = match steps {
+            [.., step, check] if check["op"] == "expect" && step["op"] == "click" => step,
+            [.., step] if step["op"] == "click" => step,
+            _ => &reply,
+        };
+        let hint_code = match (code, command[0]) {
             ("busy", "install" | "switch-extension" | "uninstall" | "forget") => "maintenance_busy",
             ("busy", "start") => "start_busy",
             ("manual", _) if reply["state"] == "paused" && reply["reason"] == "scope" => {
                 "scope_paused"
+            }
+            ("blocked", _)
+                if click["inputMode"] == "cdp"
+                    || matches!(command, ["click", _, _, _, "--cdp"]) =>
+            {
+                "blocked_cdp"
+            }
+            ("blocked", "click") => "blocked_click",
+            ("blocked", "batch")
+                if steps
+                    .last()
+                    .is_some_and(|s| s["op"] == "click" && s["inputMode"] == "dom") =>
+            {
+                "blocked_click"
+            }
+            ("timeout", "batch" | "expect")
+                if click["inputMode"] == "dom"
+                    && reply["state"] == "running"
+                    && reply["submission"].is_null()
+                    && reply["upload"].is_null()
+                    && (reply["unmatched"].is_string()
+                        || reply["unmatched"]["control"].is_string()) =>
+            {
+                "dom_timeout"
             }
             ("timeout", _) if !reply["unmatched"].is_null() => "expect_timeout",
             _ => code,
@@ -1045,22 +1124,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_bounded_waiting_card_request_is_accepted() {
-        let permit = json!({"round":3,"handoff":"a".repeat(32)});
-        assert_eq!(card_take(&permit.to_string()), Ok(permit.clone()));
-        for (field, value) in [
-            ("handoff", json!("x".repeat(32))),
-            ("handoff", json!("f".repeat(31))),
-            ("round", json!(0)),
-            ("round", json!(-1)),
-            ("round", json!(1u64 << 53)),
-            ("round", json!("2")),
-            ("url", json!("https://other.test")),
-            ("action", json!("give")),
-        ] {
-            let mut invalid = permit.clone();
-            invalid[field] = value;
-            assert_eq!(card_take(&invalid.to_string()), Err("request"));
+    fn card_buttons_only_accept_their_own_bounded_credentials() {
+        for key in ["handoff", "preview"] {
+            let permit = json!({"round":3,(key):"a".repeat(32)});
+            assert_eq!(card_button(&permit.to_string(), key), Ok(permit.clone()));
+            for (field, value) in [
+                (key, json!("x".repeat(32))),
+                (key, json!("f".repeat(31))),
+                ("round", json!(0)),
+                ("round", json!(-1)),
+                ("round", json!(1u64 << 53)),
+                ("round", json!("2")),
+                ("url", json!("https://other.test")),
+                ("action", json!("give")),
+            ] {
+                let mut invalid = permit.clone();
+                invalid[field] = value;
+                assert_eq!(card_button(&invalid.to_string(), key), Err("request"));
+            }
         }
         assert_eq!(
             arguments(&["status", "x", "--card"]),
@@ -1209,16 +1290,38 @@ mod tests {
                 Ok(json!({"kind":kind}))
             );
         }
-        for kind in ["done", "click", "human", "verify", "login", "arbitrary"] {
+        for kind in [
+            "done",
+            "click",
+            "hover",
+            "human",
+            "verify",
+            "login",
+            "arbitrary",
+        ] {
             assert_eq!(arguments(&["activity", "x", kind]), Err("usage"));
         }
         assert_eq!(arguments(&["activity", "x", "think", "text"]), Err("usage"));
     }
     #[test]
     fn argument_limits() {
+        assert_eq!(
+            arguments(&["click", "x", "ref", "menu", "--cdp"]),
+            Ok(json!({"ref":"ref","action":"menu","inputMode":"cdp"}))
+        );
+        assert_eq!(
+            arguments(&["hover", "x", "ref", "menu"]),
+            Ok(json!({"ref":"ref","action":"menu"}))
+        );
         for invalid in [
             &["eval", "42", "foo"][..],
             &["click", "x", "ref"],
+            &["click", "x", "ref", "--cdp"],
+            &["click", "x", "ref", "id", "--cdp", "--cdp"],
+            &["click", "x", "ref", "id", "--cdp", "10", "20"],
+            &["hover", "x", "ref", "id", "--cdp"],
+            &["hover", "x", "ref"],
+            &["hover", "x", "ref", "id", "10", "20"],
             &["handoff", "x", "arbitrary"],
             &["start", "url", "task", "--debug"],
             &["read", "x", "-1"],

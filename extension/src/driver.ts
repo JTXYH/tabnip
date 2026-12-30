@@ -40,6 +40,7 @@ import {
   type BatchProgress,
   type Box,
   type Intent,
+  type MouseInput,
   type PinReceipt,
   type PinTiming,
   type Preview,
@@ -127,12 +128,15 @@ export class Driver {
     documentId: string
     viewport: boolean
     condition?: Expectation
+    mouse?: MouseInput
+    timedOut?: true
   }
   // One in-memory timing hint only. Never retain the viewer's board name
   // or use it as evidence of the author's selection in the editor.
   private pinPicker?: { documentId: string; currentUrl: string }
   private ticket?: string
   private waiter?: { id: string; answer: Answer; timer: Timer; handoff: string }
+  private watchButton?: { token: string; current: () => boolean }
   // Display counters are per driver, never persisted or copied from the page.
   private latest?: Step
   private count = 0
@@ -199,7 +203,9 @@ export class Driver {
   }
 
   private invalidate(reason = 'interrupted') {
+    if (this.task?.page) this.pages.cancelInput?.(this.task.page)
     clearTimeout(this.animation)
+    this.watchButton = undefined
     if (this.task) setMotion(this.task)
     this.fence++
     this.fillId = undefined
@@ -264,6 +270,34 @@ export class Driver {
     return undefined
   }
 
+  // Only an explicit card poll issues this in-memory permission to reveal a tab.
+  // Repeated polls must not race a click, but a replacement page or owner must.
+  private cardPreview(t: Task) {
+    const { page, round, phase } = t
+    if (!page || expired(t) || (phase !== 'running' && phase !== 'verify')) return
+    if (!this.watchButton?.current()) {
+      const fence = this.fence
+      this.watchButton = {
+        token: random(16),
+        current: () =>
+          this.fence === fence &&
+          this.task === t &&
+          t.page === page &&
+          t.round === round &&
+          t.phase === phase,
+      }
+    }
+    return this.watchButton.token
+  }
+
+  claimPreview(token: unknown) {
+    const button = this.watchButton
+    if (!button || button.token !== token) return
+    // Consume before any browser call. Recheck the binding at each focus step.
+    this.watchButton = undefined
+    return button.current
+  }
+
   private status(t = this.task, card = false, includeLast = false): Reply {
     return t
       ? {
@@ -287,6 +321,7 @@ export class Driver {
                     latest: this.latest,
                     count: this.count,
                     progress: this.progress,
+                    preview: this.cardPreview(t),
                   }
                 : { handoff: this.cardHandoff },
           }),
@@ -573,8 +608,18 @@ export class Driver {
     else this.hooks.changed()
   }
 
-  dispatch(raw: unknown): Promise<Reply> {
-    if (!isRequest(raw)) return Promise.resolve(fail('request'))
+  dispatch(message: unknown): Promise<Reply> {
+    if (!isRequest(message)) return Promise.resolve(fail('request'))
+    // A distinct wire operation keeps old workers from silently performing
+    // a DOM click. Past this point both paths use the same action ledger.
+    if (message.op === 'cdpClick') {
+      if (
+        message.args.inputMode !== 'cdp' ||
+        Object.keys(message.args).some((key) => !['ref', 'action', 'inputMode'].includes(key))
+      )
+        return Promise.resolve(fail('request'))
+    } else if (message.args.inputMode !== undefined) return Promise.resolve(fail('request'))
+    const raw: Request = message.op === 'cdpClick' ? { ...message, op: 'click' } : message
     const task = this.task
     const writes = task?.actions.length
     // Only the first frame reserves an action. Subsequent frames of that
@@ -595,6 +640,7 @@ export class Driver {
       ![
         'open',
         'click',
+        'hover',
         'fill',
         'select',
         'upload',
@@ -1082,7 +1128,14 @@ export class Driver {
         },
         onStep,
         expectSeconds,
-        (op, reply) => steps.push({ op, phase: phaseOf(op, reply) }),
+        (op, reply) =>
+          steps.push({
+            op,
+            phase: phaseOf(op, reply),
+            ...((op === 'click' || op === 'hover') && reply.inputMode
+              ? { inputMode: reply.inputMode, ...(reply.fallback ? { fallback: true as const } : {}) }
+              : {}),
+          }),
       )
       if (!result.ok && result.at && steps.length < result.at && this.progress)
         steps.push({ op: this.progress.op, phase: phaseOf(this.progress.op, result) })
@@ -1296,7 +1349,7 @@ export class Driver {
           }
           if (
             reason === 'unknown' &&
-            ['upload', 'click', 'fill', 'select', 'open', 'scroll', 'finish'].includes(raw.op)
+            ['upload', 'click', 'hover', 'fill', 'select', 'open', 'scroll', 'finish'].includes(raw.op)
           ) {
             this.show(t)
             return answer({ ...this.status(), ...fail('unknown') })
@@ -1516,7 +1569,10 @@ export class Driver {
   private async act(t: Task, m: Request, guard: Guard): Promise<Reply> {
     if (!t.interact || !t.page) return fail('scope')
     const op = m.op as Action
-    if (!['click', 'fill', 'select', 'scroll', 'open'].includes(op)) return fail('request')
+    if (!['click', 'hover', 'fill', 'select', 'scroll', 'open'].includes(op)) return fail('request')
+    // A hover may only address a control from this task's last observation.
+    if (op === 'hover' && Object.keys(m.args).some((key) => key !== 'action' && key !== 'ref'))
+      return fail('request')
     const { view, ref, value, action, direction, url, commit } = m.args
     if (commit !== undefined && (op !== 'fill' || (commit !== 'enter' && commit !== 'comma')))
       return fail('request')
@@ -1536,7 +1592,7 @@ export class Driver {
       if (!control) return fail('stale')
       label = control.label
       submitter = control.submitter === true
-      if (op !== 'click' && !safeValue(value)) return fail('scope')
+      if ((op === 'fill' || op === 'select') && !safeValue(value)) return fail('scope')
       if (!allowsRole(op, control.role)) return fail('scope')
       if (op === 'select' && control.role !== 'select' && !control.options?.includes(String(value)))
         return fail('scope')
@@ -1552,6 +1608,20 @@ export class Driver {
           label ?? '',
         ))
     if (t.pendingSubmission || t.pendingUpload) return fail('unknown')
+    const direct = op === 'click' && m.args.inputMode === 'cdp'
+    if (direct && (submission || expected)) return fail('blocked')
+    // A timeout alone never queues another gesture. Only a fresh, authorized
+    // action can use this hint and the page must still match the same node.
+    const retryView =
+      op === 'click' &&
+      !direct &&
+      !submission &&
+      !expected &&
+      this.baseline?.timedOut &&
+      this.baseline.mouse?.inputMode === 'dom' &&
+      this.baseline.documentId === seen.documentId
+        ? this.baseline.view
+        : undefined
     if (submission && m.id === this.batching && (this.baseline || m.args.unresolved))
       return fail('unknown')
     if (submission) t.pendingSubmission = true
@@ -1570,6 +1640,9 @@ export class Driver {
         {
           mode: op,
           expected,
+          ...(direct ? { forcePointer: true } : {}),
+          ...(submission ? { submission: true } : {}),
+          ...(retryView ? { retryView } : {}),
           origin: t.origin,
           view: seen.page.view,
           ref: typeof ref === 'string' ? ref : undefined,
@@ -1586,6 +1659,9 @@ export class Driver {
         this.fillId = undefined
       })
     guard()
+    const mouse: MouseInput = result.inputMode
+      ? { inputMode: result.inputMode, ...(result.fallback ? { fallback: true } : {}) }
+      : {}
     const receipt = op === 'fill' ? tagReceipt(value, result, commit, label) : undefined
     const tags = receipt?.tags
     // For clicks these rejections happen before el.click(). Never clear a
@@ -1593,18 +1669,18 @@ export class Driver {
     if (submission && (result.code === 'stale' || result.code === 'blocked')) delete t.pendingSubmission
     if (result.code === 'stale') {
       this.show(t)
-      return { ...fail('stale'), ...tags }
+      return { ...fail('stale'), ...tags, ...mouse }
     }
     if (!result.ok || (receipt && !receipt.confirmed)) {
       this.show(t)
-      return { ...this.status(), ...tags, ...fail(result.code ?? 'unconfirmed') }
+      return { ...this.status(), ...tags, ...mouse, ...fail(result.code ?? 'unconfirmed') }
     }
     if (op === 'scroll' && result.scroll && !scrolled(result.scroll)) {
       this.show(t)
       return { ...this.status(), scroll: result.scroll }
     }
     const index = this.progress?.step ?? 1
-    const dispatched = op === 'click' || op === 'open'
+    const dispatched = op === 'click' || op === 'hover' || op === 'open'
     t.lastOperation = {
       op,
       phase: dispatched ? 'dispatched' : op === 'scroll' ? 'ready' : 'committed',
@@ -1624,7 +1700,7 @@ export class Driver {
     }
     this.record(t, op === 'scroll' ? (direction === 'down' ? 'down' : 'up') : op)
     if (!this.progress) this.hooks.changed('activity')
-    if (op === 'click' || op === 'open' || expected) {
+    if (dispatched || expected) {
       // Keep only the evidence needed if the caller chooses to run expect.
       this.baseline = {
         text: seen.incompleteText ? undefined : seen.page.text,
@@ -1632,8 +1708,9 @@ export class Driver {
         view: seen.page.view,
         documentId: seen.documentId,
         viewport: seen.viewport,
+        mouse,
       }
-      if (op === 'click' || op === 'open') return { ...this.status(), code: 'dispatched' }
+      if (dispatched) return { ...this.status(), ...mouse, code: 'dispatched' }
     }
     return result.scroll ? { ...this.status(), scroll: result.scroll } : { ...this.status(), ...tags }
   }
@@ -1666,6 +1743,7 @@ export class Driver {
       if (baseline.text === undefined || baseline.text.includes(expected)) return fail('stale')
     }
     baseline.condition = expected
+    delete baseline.timedOut
     const generation = this.fence,
       end = Math.min(Date.now(), latest) + seconds * 1000
     const guard = this.guard(t, generation)
@@ -1763,6 +1841,7 @@ export class Driver {
           const kind = evidence(expected) ? evidenceKind(expected) : 'ready'
           return {
             ...this.status(),
+            ...baseline.mouse,
             code: 'ready',
             outcome: kind === 'account' ? 'ready' : kind,
             ...(urls ? { urls } : {}),
@@ -1787,9 +1866,11 @@ export class Driver {
       )
       guard()
       t.phase = 'running'
+      baseline.timedOut = true
       this.show(t)
       return {
         ...this.status(),
+        ...baseline.mouse,
         ...(snapshot.page ? compact(snapshot.page) : { readError: snapshot.code }),
         ...fail('timeout'),
         unmatched,

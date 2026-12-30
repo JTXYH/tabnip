@@ -717,6 +717,97 @@ test('card status is opt-in and cannot leak page or input data even when history
   assert.equal(f.get(a).task.phase, 'running')
 })
 
+test('a card can reveal only its own running page once without changing ownership or references', async (t) => {
+  const f = setup(t)
+  await Promise.all([f.start(a), f.start(b)])
+  const ref = (await f.read(a)).page.controls[0].ref
+  const { round, card } = await cardStatus(f)
+  const proof = { round, preview: card.preview }
+  assert.match(proof.preview, /^[a-f0-9]{32}$/)
+  assert.equal((await cardStatus(f)).card.preview, proof.preview)
+  assert.ok(!JSON.stringify(await f.cmd(a, 'status')).includes(proof.preview))
+  assert.ok(!JSON.stringify(f.saved.get(a.task)).includes(proof.preview))
+  const watch = (owner, args = proof) => f.cmd(owner, 'cardWatch', args)
+  assert.equal((await watch({ ...a, grant: b.grant })).code, 'task')
+  assert.equal((await watch(b)).code, 'stale')
+  for (const bad of [
+    {},
+    { ...proof, round: round + 1 },
+    { ...proof, preview: random(16) },
+    { ...proof, tab: 123 },
+    { round, handoff: proof.preview },
+  ])
+    assert.equal((await watch(a, bad)).code, 'stale')
+  assert.equal((await f.cmd(a, 'cardTake', { round, handoff: proof.preview })).code, 'stale')
+  const before = f.tasks.status()
+  const results = await Promise.all([watch(a), watch(a)])
+  assert.equal(results.filter((r) => r.ok).length, 1)
+  assert.deepEqual(
+    f.calls.filter(([op]) => op === 'watch'),
+    [['watch', f.get(a).task.page.tab]],
+  )
+  assert.deepEqual(f.tasks.status(), before)
+  assert.notEqual((await cardStatus(f)).card.preview, proof.preview)
+  assert.equal((await watch(a)).code, 'stale')
+  assert.ok((await f.fill(a, ref)).ok)
+})
+
+test('preview is unavailable before approval, after expiry and when a page or owner changes', async (t) => {
+  const f = setup(t, 'ask')
+  await f.start(a)
+  assert.equal((await cardStatus(f)).card.preview, undefined)
+  await f.intent(a, 'approve')
+  const { round, card } = await cardStatus(f)
+  const watch = (preview) => f.cmd(a, 'cardWatch', { round, preview })
+  const task = f.get(a).task
+  task.page = { ...task.page, tab: 123 }
+  assert.equal((await watch(card.preview)).code, 'stale')
+  const fresh = (await cardStatus(f)).card.preview
+  assert.notEqual(fresh, card.preview)
+  const focus = f.pages.watch
+  f.pages.watch = async (...args) => {
+    await setImmediate()
+    return focus(...args)
+  }
+  const pending = watch(fresh)
+  await f.tasks.interrupt('permission')
+  assert.equal((await pending).code, 'stale')
+  assert.equal((await cardStatus(f)).card.preview, undefined)
+  await f.start(b)
+  await f.intent(b, 'approve')
+  const valid = await cardStatus(f, b)
+  f.get(b).task.until = Date.now() - 1
+  assert.equal(
+    (await f.cmd(b, 'cardWatch', { round: valid.round, preview: valid.card.preview })).code,
+    'stale',
+  )
+  assert.ok(!f.calls.some(([op]) => op === 'watch'))
+})
+
+test('a preview during verification leaves the check running', async (t) => {
+  const f = setup(t)
+  await f.start(a)
+  const { view } = (await f.read(a)).page
+  await f.cmd(a, 'open', { view, action: 'open1', url: 'https://example.test/next' })
+  const perform = f.pages.execute
+  const ready = Promise.withResolvers()
+  f.pages.execute = async (...args) => {
+    const result = await perform(...args)
+    await ready.promise
+    result.page.text = 'Arrived'
+    return result
+  }
+  const pending = f.cmd(a, 'expect', { text: 'Arrived', seconds: 3 })
+  await setImmediate()
+  const { state, round, card } = await cardStatus(f)
+  assert.equal(state, 'verify')
+  assert.ok((await f.cmd(a, 'cardWatch', { round, preview: card.preview })).ok)
+  assert.equal((await cardStatus(f)).state, 'verify')
+  ready.resolve()
+  assert.equal((await pending).code, 'ready')
+  assert.equal(f.get(a).task.phase, 'running')
+})
+
 test('only a current wait accepts one button click for its own task, with return in Chrome', async (t) => {
   const f = setup(t)
   await Promise.all([f.start(a), f.start(b)])
@@ -725,6 +816,11 @@ test('only a current wait accepts one button click for its own task, with return
   const status = await cardStatus(f)
   const proof = { round: status.round, handoff: status.card.handoff }
   assert.equal(status.state, 'manual')
+  assert.equal(status.card.preview, undefined)
+  assert.equal(
+    (await f.cmd(a, 'cardWatch', { round: proof.round, preview: proof.handoff })).code,
+    'stale',
+  )
   assert.match(proof.handoff, /^[a-f0-9]{32}$/)
   assert.ok(!JSON.stringify(await f.cmd(a, 'status')).includes(proof.handoff))
   assert.ok(!JSON.stringify(f.saved.get(a.task)).includes(proof.handoff))

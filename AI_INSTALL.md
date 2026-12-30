@@ -30,8 +30,9 @@ spctl --assess --type execute Tabnip.app
 
 1. If offline, ask the user to click **Connect** in Chrome. For a new profile, have them click **Confirm pairing** within two minutes. Reconnect if it expires. Stop viewing the screen while they confirm. Never request, view or store passwords, cookies or tokens. If a mismatch is reported, explain that [resetting pairing](INSTALL.md#load-register-and-pair) deletes that profile’s local pairing and task credentials. Leave the decision to the user.
 2. For multiple profiles, match `./tabnip profiles` to the 12-character ID in the popup. Use the same profile for checks and tasks, as in `./tabnip --profile ID doctor`.
-3. Run `./tabnip doctor`. Check `ok: true` and matching `cliVersion`, `hostVersion` and `extensionVersion`. Before using `field`, `pin`, `expect --resume`, checked uploads, tag commits or other receipts, check that all three components come from the same build. Expect `idle` on a fresh setup. An idle profile may show `prepared: false` because tasks create a minimized window on demand. `maxTasks` and `maxClients` limit tasks and ordinary connections respectively. Zero means unlimited. For window errors, check `./tabnip status` and [window recovery](INSTALL.md#settings-and-window-recovery).
+3. Run `./tabnip doctor`. Check `ok: true` and matching `cliVersion`, `hostVersion` and `extensionVersion`. Before using `hover`, `click TASK REF ID --cdp`, `field`, `pin`, `expect --resume`, checked uploads, tag commits or other receipts, check that all three components come from the same build. Expect `idle` on a fresh setup. An idle profile may show `prepared: false` because tasks create a minimized window on demand. `maxTasks` and `maxClients` limit tasks and ordinary connections respectively. Zero means unlimited. For window errors, check `./tabnip status` and [window recovery](INSTALL.md#settings-and-window-recovery).
 4. The extension declares site permissions at installation. Tasks require individual approval by default. The user may block sites or opt into automatic approval and save a protocol scope, initially HTTP and HTTPS. Leave permission decisions to them. Keep file URL access off.
+5. Explain the required `debugger` permission for hover and some clicks. Tabnip chooses the input method automatically. An agent can request browser mouse input for one eligible click with `--cdp` in an interactive task. Leave any installation or upgrade confirmation to the user. No launch flags or remote debugging port are needed. Chrome shows a warning across the profile during each connection to a task tab. See [Load, register and pair](INSTALL.md#load-register-and-pair).
 
 ## Configure this client
 
@@ -46,9 +47,10 @@ When the setup prompt requests cross-project use, complete these steps yourself 
 Use Tabnip for browser tasks unless I specify another method.
 For routine tasks, skip the setup guides. Read
 /Applications/Tabnip.app/Contents/Resources/skills/tabnip/SKILL.md and run tabnip doctor.
-Start a separate background task per goal, read-only by default. After a successful
-start, check progressCard.arguments. Call tabnip_card_show once per group in this
-chat, passing the complete progressCard.arguments before waiting or reading.
+Start one background task per goal, read-only by default. For requested actions,
+use --interact and check inputHint. CDP is automatic or selectable per click.
+After a successful start, call tabnip_card_show once per group in this chat,
+passing the complete progressCard.arguments before waiting or reading.
 Later tasks in the same group join automatically. Skip the call for those tasks.
 Without a group, call once per task. Keep the card through retries, handoff and return.
 When asking for help, give the task number from progressCard.index if available.

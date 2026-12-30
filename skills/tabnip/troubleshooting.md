@@ -22,18 +22,27 @@
 | `hidden_page` | The document is ready but hidden and empty. Use **Preview** and read again when nobody is viewing or controlling another task. |
 | `empty_page` | The current view has no readable content. Try `find` or `read` beyond the viewport. |
 | `blocked` | Check for an overlay or disabled control. Get a fresh reference. |
+| `version` on a requested CDP click | Check that the CLI, native host and Chrome extension come from the same build. |
 | `stale` | Check the current result. A batch can detect old evidence before clicking. |
 | `timeout` or `unknown` | Inspect the current page. Never replay a possible submission. |
 
-Use `click` for links and buttons, `fill` for text (JSON `\n` for line breaks), and `select` for an exact option, `checked` or `unchecked`. Radios accept only `checked`. Pass values to standalone `fill TASK REF ID` or `select TASK REF ID` via stdin. Older extensions support only local filtering of the returned page. Follow `next` for more refs.
+Use `hover` to reveal a menu on a button or same-origin link, `click` to activate a control, `fill` for text (JSON `\n` for line breaks), and `select` for an exact option, `checked` or `unchecked`. Radios accept only `checked`. Pass values to standalone `fill TASK REF ID` or `select TASK REF ID` via stdin. Older extensions support only local filtering of the returned page. Follow `next` for more refs.
+
+Icon labels can come from SVG titles or a recognized `+` shape. Get fresh refs and confirm the target first. Tabnip uses Chrome’s `debugger` permission for hover and some clicks on menu and tree items, menu triggers and SVG buttons without visible text. It releases the connection after each gesture. If Chrome cancels or blocks it, check task status and the page. Respect cancellation. Never open a debugging port.
 
 `scroll TASK VIEW ID down` or `up` moves a page, region or same-origin frame. Only scrolling uses frame geometry. For `top`, `bottom`, `none`, `ambiguous`, `unavailable` or `scroll_unchanged`, inspect again. A boundary needs no handoff.
 
+## When a button does not respond
+
+1. Inspect `inputMode` on the reply or click step. `dom` means the page click method, `cdp` means browser mouse input. `fallback: true` marks an automatic switch. These fields alone cannot confirm that the site applied the action.
+2. Check the result with `expect` or a fresh read. A timeout can mean a delayed response or an incorrect condition. Do not resend a possibly completed action. Never repeat a batch containing earlier writes.
+3. If a harmless control such as **Details** definitely stayed closed, check that the task is still running and get fresh refs. After a timed-out page click, a new ordinary click on the same control can use CDP automatically. To choose CDP yourself for one new action, use `tabnip click TASK REF ID --cdp` or `[["click","Details","cdp"],["expect","Item details"]]`. Keep the original task and use actual page labels. The option cannot override permissions, blocked sites or human control.
+
 ## Verifying changes
 
-- Use one `expect` per click or navigation. The saved timeout defaults to 10 seconds. Override with 1–1,000 seconds. An enabled control must uniquely match the full label and optional role in the viewport. A covered center or hidden file input cannot prove readiness.
+- Use one `expect` per hover, click or navigation. For hover, use only new text or a new control. The saved timeout defaults to 10 seconds. Override with 1–1,000 seconds. An enabled control must uniquely match the full label and optional role in the viewport. A covered center or hidden file input cannot prove readiness.
 - During `verify`, `status TASK` includes `expectUntil` in Unix milliseconds. Check the page without acting. `cancel TASK` stops the check and remaining steps and keeps the task open.
-- Failure reports one-based `at`, completed count `done` and dispatched step numbers. On timeout check `unmatched`, `seconds` and the fresh snapshot or `readError`. Retry only reads. Use `tabnip expect TASK --resume [SECONDS]` to continue an available check after timeout or cancellation. It never resends the action. After a worker restart, `status TASK` can show `lastOperation` and any pending upload or submission. The private comparison condition is lost. Recheck the page after return.
+- Failure reports one-based `at`, completed count `done` and dispatched step numbers. On timeout check `unmatched`, `seconds` and the fresh snapshot or `readError`. Use `tabnip expect TASK --resume [SECONDS]` to continue an available check after timeout or cancellation. It never resends the action. After a worker restart, `status TASK` can show `lastOperation` and any pending upload or submission. The private comparison condition is lost. Recheck the page after return.
 - `finish TASK` checks the live task binding even during loading. Only a confirmed close returns `kept: false` with success. A repeated finish can reuse an exact receipt from this session. If upload or submission proof is missing, preserve the page. Never disconnect to force cleanup.
 
 ## Parallel tasks

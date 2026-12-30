@@ -31,6 +31,138 @@ test('automatic fallback and both CLI locales', () => {
     assert.ok(output.includes(expected))
     assert.ok(output.includes('[--name NAME]'))
     assert.ok(output.includes('switch-extension OLD_ID NEW_ID'))
+    assert.ok(output.includes('click TASK REF ID [--cdp]'))
+    assert.match(output, /\["click","[^"]+","cdp"\]/)
+  }
+})
+
+test('CDP cannot fall back to an ordinary click on legacy workers or run a batch prefix', async (t) => {
+  const e = await paired(t, { cdpClick: false })
+  const start = e.cli(['start', 'https://example.org/', 'Read menu', '--interact'])
+  const first = await e.receive()
+  e.reply(first, { ok: true, task: first.task, state: 'running' })
+  const { task, inputHint } = await start
+  assert.equal(inputHint, undefined)
+  const forced = await e.cli(['click', task, 'ref', 'force', '--cdp'])
+  assert.equal(forced.code, 'version')
+  const batch = await e.cli(
+    ['batch', task, 'menu'],
+    '[["click","First"],["click","Menu","cdp"],["expect","Item"]]',
+  )
+  assert.equal(batch.code, 'version')
+  const plain = e.cli(['click', task, 'ref', 'regular'])
+  const action = await e.receive()
+  assert.equal(action.op, 'click')
+  assert.deepEqual(action.args, { ref: 'ref', action: 'regular' })
+  e.reply(action, { ok: false, code: 'dispatched' })
+  assert.equal((await plain).outcome, 'unknown')
+})
+
+test('only a successful interactive start advertises CDP, once, using the CLI hint', async (t) => {
+  const e = await paired(t)
+  for (const interact of [false, true]) {
+    const start = e.cli([
+      'start',
+      'https://example.org/',
+      'Check menu',
+      ...(interact ? ['--interact'] : []),
+    ])
+    const first = await e.receive()
+    e.reply(first, {
+      ok: true,
+      task: first.task,
+      state: 'approval',
+      cdpClick: true,
+      inputHint: 'forged',
+    })
+    const result = await start
+    assert.equal(result.cdpClick, undefined)
+    if (interact) {
+      assert.match(
+        result.inputHint,
+        /CDP.*auto.*--cdp.*\["hover","Menu"\].*\["click","Details","cdp"\].*\["expect","Item"\].*Never replay/,
+      )
+    } else assert.equal(result.inputHint, undefined)
+    const read = e.cli(['read', result.task])
+    e.reply(await e.receive(), {
+      ok: true,
+      page: { text: 'Menu', controls: [] },
+      cdpClick: true,
+      inputHint: 'forged',
+    })
+    const next = await read
+    assert.equal(next.ok, true)
+    assert.equal(next.cdpClick, undefined)
+    assert.equal(next.inputHint, undefined)
+  }
+  const failed = e.cli(['start', 'https://example.org/', 'Check menu', '--interact'])
+  e.reply(await e.receive(), { ok: false, code: 'busy', cdpClick: true })
+  const result = await failed
+  assert.equal(result.cdpClick, undefined)
+  assert.equal(result.inputHint, undefined)
+})
+
+test('explicit CDP and automatic fallback preserve input evidence and offer safe next steps', async (t) => {
+  const e = await paired(t)
+  const start = e.cli(['start', 'https://example.org/', 'Read menu', '--interact'])
+  const first = await e.receive()
+  e.reply(first, { ok: true, task: first.task, state: 'running', cdpClick: true })
+  const { task, inputHint } = await start
+  assert.match(inputHint, /CDP.*auto/)
+  const forced = e.cli(['click', task, 'ref', 'force', '--cdp'])
+  const action = await e.receive()
+  assert.equal(action.op, 'cdpClick')
+  assert.deepEqual(action.args, { ref: 'ref', action: 'force', inputMode: 'cdp' })
+  e.reply(action, { ok: false, code: 'dispatched', inputMode: 'cdp' })
+  const sent = await forced
+  assert.equal(sent.inputMode, 'cdp')
+  assert.equal(sent.outcome, 'unknown')
+  assert.doesNotMatch(sent.message, /--cdp/)
+  const plan = JSON.stringify([
+    ['click', 'Menu', 'cdp'],
+    ['expect', 'Item'],
+  ])
+  const batch = e.cli(['batch', task, 'manual'], plan)
+  const request = await e.receive()
+  assert.deepEqual(request.args.steps, JSON.parse(plan))
+  e.reply(request, {
+    ok: true,
+    done: 2,
+    code: 'ready',
+    outcome: 'ready',
+    steps: [
+      { op: 'click', phase: 'dispatched', inputMode: 'cdp' },
+      { op: 'expect', phase: 'ready' },
+    ],
+  })
+  assert.ok((await batch).ok)
+  for (const lang of ['zh', 'en']) {
+    e.env.TABNIP_LANG = lang
+    const blocked = e.cli(['--profile', e.profile, 'click', task, 'ref', lang, '--cdp'])
+    e.reply(await e.receive(), { ok: false, code: 'blocked' })
+    const failed = await blocked
+    assert.match(failed.message, /CDP/)
+    assert.doesNotMatch(failed.message, /--cdp/)
+    for (const inputMode of ['dom', 'cdp']) {
+      const timed = e.cli(['batch', task, lang + inputMode], '[["click","Menu"],["expect","Item",1]]')
+      const click = { op: 'click', phase: 'dispatched', inputMode }
+      if (inputMode === 'cdp') click.fallback = true
+      e.reply(await e.receive(), {
+        ok: false,
+        code: 'timeout',
+        state: 'running',
+        unmatched: 'Item',
+        at: 2,
+        done: 1,
+        steps: [click, { op: 'expect', phase: 'timeout' }],
+      })
+      const result = await timed
+      assert.deepEqual(result.steps[0], click)
+      assert.match(result.message, /勿重复提交|Do not submit again/)
+      if (inputMode === 'dom')
+        assert.match(result.message, /expect TASK --resume.*click TASK REF ID --cdp/)
+      else assert.doesNotMatch(result.message, /--cdp/)
+    }
   }
 })
 
@@ -604,7 +736,7 @@ test('one active wait leaves status and the card handoff available with a single
   assert.equal((await waiting).state, 'running')
 })
 
-test('a full bridge allows one same-task check and cancel or finish during expect', async (t) => {
+test('a full bridge allows card preview, one same-task check and cancel or finish during expect', async (t) => {
   const e = await paired(t, { maxClients: 1 })
   const start = async () => {
     const call = e.cli(['start', 'https://example.org/', 'Create a draft', '--interact'])
@@ -621,6 +753,21 @@ test('a full bridge allows one same-task check and cancel or finish during expec
   )
   const waiting = await e.receive()
   assert.equal(waiting.op, 'batch')
+  const proof = { round: 3, preview: hex(16) }
+  assert.equal((await e.cli(['card-take', task], JSON.stringify(proof))).code, 'request')
+  for (const invalid of [
+    { round: 3, handoff: proof.preview },
+    { ...proof, tab: 10 },
+  ])
+    assert.equal((await e.cli(['card-watch', task], JSON.stringify(invalid))).code, 'request')
+  const preview = e.cli(['card-watch', task], JSON.stringify(proof))
+  const watch = await e.receive()
+  assert.equal(watch.op, 'cardWatch')
+  assert.equal(watch.task, task)
+  assert.equal(watch.grant, grant)
+  assert.deepEqual(watch.args, proof)
+  e.reply(watch, { ok: true })
+  assert.deepEqual(await preview, { ok: true })
   assert.equal((await e.cli(['read', other.task])).code, 'client_limit')
   assert.equal((await e.cli(['click', task, 'ref', 'retry'])).code, 'client_limit')
   assert.equal(

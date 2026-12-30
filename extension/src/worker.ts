@@ -169,6 +169,8 @@ const pageOps = new Set([
   'receipt',
   'batch',
   'click',
+  'cdpClick',
+  'hover',
   'upload',
   'fill',
   'select',
@@ -567,11 +569,14 @@ function connect(user = false) {
       // Only a complete list from the connected extension can identify
       // inactive CLI grants. Long-running tasks have no file-age cutoff.
       if (msg.op === 'start' && result.ok)
-        Object.assign(result, { activeTaskIds: tasks.list.map((t) => t.id) })
+        Object.assign(result, {
+          activeTaskIds: tasks.list.map((t) => t.id),
+          ...(msg.args.interact === true && { cdpClick: true }),
+        })
       post(port, { v: PROTOCOL, id: msg.id, result })
     })
   })
-  post(port, { v: PROTOCOL, op: 'hello', profile, proof, confirmPair: true, maxClients })
+  post(port, { v: PROTOCOL, op: 'hello', profile, proof, confirmPair: true, maxClients, cdpClick: true })
 }
 
 async function boot() {

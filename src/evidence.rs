@@ -163,7 +163,9 @@ fn confirmed_batch(args: &Value, reply: &Value) -> bool {
         return reply["code"] == "ready"
             && plan.iter().enumerate().all(|(i, s)| match s[0].as_str() {
                 Some("read") => true,
-                Some("click" | "open") => plan.get(i + 1).is_some_and(|n| n[0] == "expect"),
+                Some("click" | "open") => {
+                    s[2] != "cdp" && plan.get(i + 1).is_some_and(|n| n[0] == "expect")
+                }
                 Some("expect") => s[1].is_string() || s[1]["control"].is_string(),
                 _ => false,
             });
@@ -179,8 +181,17 @@ fn confirmed_batch(args: &Value, reply: &Value) -> bool {
         }
         let required = match step[0].as_str() {
             Some("read" | "scroll") => "ready",
-            Some("click" | "open") => {
-                if !plan.get(i + 1).is_some_and(|n| n[0] == "expect") {
+            Some("click" | "hover" | "open") => {
+                let forced = step[0] == "click" && step[2] == "cdp";
+                if forced && received["inputMode"] != "cdp" {
+                    return false;
+                }
+                let Some(next) = plan.get(i + 1).filter(|n| n[0] == "expect") else {
+                    return false;
+                };
+                if (step[0] == "hover" || forced)
+                    && !(next[1].is_string() || next[1]["control"].is_string())
+                {
                     return false;
                 }
                 "dispatched"
@@ -274,7 +285,7 @@ pub fn check(
                 && (op == "stop" || reply["kept"] == false)
                 && reply.get("state").is_none_or(|state| state == "ended")
         }
-        "click" | "open" => false,
+        "click" | "cdpClick" | "hover" | "open" => false,
         "fill" if reply["committed"].is_array() && phase.is_none() => true, // checked tag receipt
         "fill" | "select" => phase == Some("committed"),
         "scroll" => {
@@ -327,4 +338,47 @@ pub fn check(
         mark_unknown(reply, false);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_cdp_requires_step_evidence_and_never_confirms_a_standalone_click() {
+        let mut ack = json!({"ok":true, "code":"ready", "outcome":"ready", "inputMode":"cdp"});
+        check("cdpClick", "task", &json!({}), &mut ack, 0).unwrap();
+        assert_eq!(ack["ok"], false);
+        let mut plan = json!({"steps":[["click","Menu","cdp"],["expect","New connection"]]});
+        let mut result = json!({"ok":true,"code":"ready","done":2,"outcome":"ready"});
+        assert!(!confirmed_batch(&plan, &result));
+        result["steps"] = json!([
+            {"op":"click","phase":"dispatched"}, {"op":"expect","phase":"ready"}
+        ]);
+        assert!(!confirmed_batch(&plan, &result));
+        result["steps"][0]["inputMode"] = json!("dom");
+        assert!(!confirmed_batch(&plan, &result));
+        result["steps"][0]["inputMode"] = json!("cdp");
+        assert!(confirmed_batch(&plan, &result));
+        plan["steps"][1][1] = json!({"account":"Other"});
+        assert!(!confirmed_batch(&plan, &result));
+    }
+
+    #[test]
+    fn hover_requires_step_evidence_and_can_only_verify_new_text_or_controls() {
+        let mut ack = json!({"ok":true, "code":"ready", "outcome":"ready"});
+        check("hover", "task", &json!({}), &mut ack, 0).unwrap();
+        assert_eq!(ack["ok"], false);
+        let mut plan = json!({"steps":[["hover","+"],["expect",{"control":"New connection"}]]});
+        let mut result = json!({"ok":true,"code":"ready","done":2,"outcome":"ready"});
+        assert!(!confirmed_batch(&plan, &result));
+        result["steps"] = json!([
+            {"op":"hover","phase":"dispatched"}, {"op":"expect","phase":"ready"}
+        ]);
+        assert!(confirmed_batch(&plan, &result));
+        plan["steps"][1][1] = json!("New connection");
+        assert!(confirmed_batch(&plan, &result));
+        plan["steps"][1][1] = json!({"account":"Other"});
+        assert!(!confirmed_batch(&plan, &result));
+    }
 }

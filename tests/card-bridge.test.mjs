@@ -26,6 +26,7 @@ const mock = (info = base) => {
       calls.push([args, body])
       if (args[0] === 'profiles') return { ok: true, profiles: [profile] }
       if (args[2] === 'card-take') return fixture.take?.(body)
+      if (args[2] === 'card-watch') return fixture.watch?.(body)
       return fixture.info
     }),
   }
@@ -36,7 +37,7 @@ const accept = ({ session, round, button }) => ({ session, round, button })
 const tasks = [
   ['tools/list', {}],
   ['resources/list', {}],
-  ['resources/read', { uri: 'ui://tabnip/progress-v4.html' }],
+  ['resources/read', { uri: 'ui://tabnip/progress-v5.html' }],
 ]
 const rpc = (calls, server = 'scripts/tabnip-card/mcp.mjs') =>
   execFileSync(process.execPath, [server], {
@@ -113,15 +114,18 @@ test('an already running v2 server can render the packaged cat without an extens
   assert.match(current, /\.tn-cat\b/)
 })
 
-test('a restored v2 progress card can still load, other resource paths stay closed', () => {
-  const uri = 'ui://tabnip/progress-v2.html'
-  const [old, other] = rpc([
-    ['resources/read', { uri }],
+test('restored progress cards can still load, other resource paths stay closed', () => {
+  const legacy = [2, 3, 4].map((version) => `ui://tabnip/progress-v${version}.html`)
+  const results = rpc([
+    ...legacy.map((uri) => ['resources/read', { uri }]),
     ['resources/read', { uri: 'file:///bad' }],
   ])
-  assert.equal(old.result.contents[0].uri, uri)
-  assert.match(old.result.contents[0].text, /tn-cat/)
-  assert.equal(other.error.code, -32602)
+  for (const [i, uri] of legacy.entries()) {
+    const card = results[i].result.contents[0]
+    assert.equal(card.uri, uri)
+    assert.match(card.text, /tn-cat/)
+  }
+  assert.equal(results.at(-1).error.code, -32602)
 })
 test('MCP refresh interval has one bounded source', () => {
   for (const n of ['500', '1500', '999']) assert.equal(interval(n), Number(n))
@@ -150,6 +154,70 @@ test('only allowlisted activity and real batch progress are returned', async () 
   })
   const next = await f.call('state', bound(state))
   assert.deepEqual(Object.keys(next).sort(), ['intervalMs', 'phase', 'round', 'session'])
+})
+test('only app refreshes issue a one-use preview for the bound task, round and native grant', async () => {
+  const f = mock({ ...base, card: { preview: secret, handoff: secret } })
+  const first = await f.call('show', { task, profile })
+  assert.equal(first.preview, undefined)
+  assert.ok(!JSON.stringify(first).includes(secret))
+  const binding = bound(first)
+  const refresh = () => f.call('state', binding)
+  const click = (button, round = first.round) => f.call('request', { ...binding, button, round })
+  const canWatch = await refresh()
+  assert.match(canWatch.preview, /^[a-f0-9]{24}$/)
+  assert.equal(canWatch.button, undefined)
+  assert.ok(!JSON.stringify(canWatch).includes(secret))
+  assert.equal((await refresh()).preview, canWatch.preview)
+  await assert.rejects(f.call('request', { ...binding, button: canWatch.preview, preview: true }))
+  await click(canWatch.preview, first.round - 1)
+  f.watch = () => ({ ok: true, text: 'private' })
+  const watched = await click(canWatch.preview)
+  assert.equal(watched.phase, 'running')
+  assert.equal(watched.previewFailed, undefined)
+  assert.ok(!JSON.stringify(watched).includes('private'))
+  assert.notEqual(watched.preview, canWatch.preview)
+  await click(canWatch.preview)
+  f.info.card.preview = '4'.repeat(32)
+  f.info.state = 'verify'
+  const next = await refresh()
+  assert.match(next.preview, /^[a-f0-9]{24}$/)
+  assert.notEqual(next.preview, watched.preview)
+  await click(watched.preview)
+  f.watch = () => ({ ok: false, code: 'window', text: 'private' })
+  const failed = await click(next.preview)
+  assert.equal(failed.previewFailed, true)
+  assert.ok(!JSON.stringify(failed).includes('private'))
+  assert.equal((await refresh()).previewFailed, undefined)
+  // A status transition must retire the old action even if the raw proof matches.
+  f.info.state = 'manual'
+  f.info.card.handoff = f.info.card.preview
+  const handoff = await refresh()
+  assert.equal(handoff.preview, undefined)
+  assert.notEqual(handoff.button, failed.preview)
+  await click(failed.preview)
+  assert.deepEqual(
+    f.calls.filter(([args]) => args[2] !== 'status'),
+    [
+      [['--profile', profile, 'card-watch', task], { round: 2, preview: secret }],
+      [['--profile', profile, 'card-watch', task], { round: 2, preview: '4'.repeat(32) }],
+    ],
+  )
+})
+test('a preview is unavailable without a valid proof or outside running and verify', async () => {
+  const f = mock()
+  const first = await f.call('show', { task, profile })
+  const refresh = () => f.call('state', bound(first))
+  for (const preview of [undefined, null, 7, 'A'.repeat(32), 'a'.repeat(31), 'a'.repeat(33)]) {
+    f.info.card.preview = preview
+    assert.equal((await refresh()).preview, undefined)
+  }
+  f.info.card.preview = secret
+  for (const phase of ['approval', 'paused', 'manual', 'human', 'returned']) {
+    f.info.state = phase
+    const next = await refresh()
+    assert.equal(next.preview, undefined)
+    assert.equal(next.button, undefined)
+  }
 })
 test('ordinary status, stale buttons, late handoff and duplicate clicks cannot take control', async () => {
   const f = mock()
@@ -299,6 +367,36 @@ test('a group polls once, preserves short tasks and binds each button to one wai
   list.members = [row(301, task, secret)]
   assert.equal((await call('state', binding)).phase, 'stale')
   assert.equal((await request(added.tasks.at(-1))).phase, 'stale')
+})
+
+test('group preview failures only affect the clicked running task in its original round', async () => {
+  const group = 'a'.repeat(32)
+  const other = '4'.repeat(12)
+  const members = [task, other].map((id, i) => [
+    i + 1,
+    profile,
+    id,
+    { ...base, task: id, card: { preview: secret } },
+  ])
+  let watches = 0
+  const call = progressCards(async (args, body) => {
+    if (args[0] === 'card-list') return { ok: true, total: 2, members }
+    assert.deepEqual(args, ['--profile', profile, 'card-watch', other])
+    assert.deepEqual(body, { round: 2, preview: secret })
+    if (++watches === 2) members[1][3].round++
+    return { ok: false, code: 'stale' }
+  })
+  const binding = bound(await call('show', { task, profile, group }))
+  const [a, b] = (await call('state', binding)).tasks
+  const click = (button) => call('request', { ...binding, button })
+  const failed = await click(b.preview)
+  assert.deepEqual(failed.tasks[0], a)
+  assert.equal(failed.tasks[1].previewFailed, true)
+  await click(b.preview)
+  const renewed = await click(failed.tasks[1].preview)
+  assert.equal(watches, 2)
+  assert.equal(renewed.tasks[1].round, 3)
+  assert.equal(renewed.tasks[1].previewFailed, undefined)
 })
 
 test('a slow or disconnected member cannot donate a takeover to a sibling', async () => {

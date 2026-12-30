@@ -255,6 +255,104 @@ test('snapshot exposes action labels without input values, secrets, hidden field
   assert.equal(run('read', { origin: 'https://elsewhere.test' }).code, 'scope')
 })
 
+test('pointer checks bind the document, reference, phase, hit target and menu child', (t) => {
+  const { run, point, d } = fixture(
+    t,
+    '<button><svg><title>More</title></svg></button><div role="treeitem"><a>Entry</a></div><aside>Other</aside>',
+  )
+  const [icon, item] = run().page.controls
+  assert.equal(icon.label, 'More')
+  point('button')
+  assert.ok(run('hover', { ref: icon.ref }).pointer)
+  assert.equal(run('hover', { ref: item.ref, pointerPhase: 'move' }).code, 'stale')
+  assert.equal(run('click', { ref: icon.ref, pointerPhase: 'press' }).code, 'stale')
+  point('aside')
+  assert.equal(run('hover', { ref: icon.ref, pointerPhase: 'move' }).code, 'blocked')
+  point('button')
+  assert.equal(run('hover', { ref: icon.ref, pointerPhase: 'move' }).code, 'stale')
+  run()
+  point('a')
+  assert.ok(run('click', { ref: item.ref }).pointer)
+  assert.equal(run('click', { ref: item.ref, pointerPhase: 'move' }).point.x, 50)
+  const leaf = d.querySelector('a')
+  leaf.replaceWith(leaf.cloneNode(true))
+  point('a')
+  assert.equal(run('click', { ref: item.ref, pointerPhase: 'press' }).code, 'stale')
+})
+
+test('an automatic retry requires the original view, node, label, dialog and URL', (t) => {
+  for (const change of ['none', 'view', 'replace', 'rename', 'dialog', 'route']) {
+    const { run, w, d, point } = fixture(t, '<button>Details</button>')
+    const button = d.querySelector('button')
+    const first = run().page.controls[0]
+    point('button')
+    assert.equal(run('click', { ref: first.ref }).inputMode, 'dom')
+    if (change === 'replace') button.replaceWith(button.cloneNode(true))
+    if (change === 'rename') button.textContent = 'Other'
+    if (change === 'dialog') {
+      const dialog = d.createElement('div')
+      dialog.setAttribute('role', 'dialog')
+      d.body.append(dialog)
+      dialog.append(button)
+    }
+    if (change === 'route') w.history.pushState({}, '', '/other')
+    const { ref } = run('read', { view: 'second' }).page.controls[0]
+    point('button')
+    const result = run('click', { ref, view: 'second', retryView: change === 'view' ? 'old' : 'abcd' })
+    assert.ok(result.ok, change)
+    if (change === 'none') {
+      assert.ok(result.pointer)
+      assert.ok(result.fallback)
+    } else assert.equal(result.inputMode, 'dom', change)
+  }
+})
+
+test('a partial cover allows only a verified point on the same button before focus', (t) => {
+  const { run, d } = fixture(t, '<button>Details</button><span>Cover</span>')
+  const button = d.querySelector('button')
+  const cover = d.querySelector('span')
+  let events = 0
+  button.onfocus = button.onclick = () => events++
+  d.elementFromPoint = (x) => (x < 40 ? button : cover)
+  const { ref } = run().page.controls[0]
+  assert.ok(run('click', { ref }).fallback)
+  assert.equal(run('click', { ref, pointerPhase: 'move' }).point.x, 35)
+  d.elementFromPoint = () => cover
+  assert.equal(run('click', { ref, pointerPhase: 'press' }).code, 'blocked')
+  assert.equal(events, 0)
+  d.elementFromPoint = () => button
+  button.onfocus = () => {
+    d.elementFromPoint = (x) => (x < 40 ? button : cover)
+  }
+  run()
+  const blocked = run('click', { ref })
+  assert.equal(blocked.code, 'blocked')
+  assert.equal(blocked.pointer, undefined)
+  assert.equal(events, 0)
+})
+
+test('pointer clicks reject nested actions and preserve regular submit handling', (t) => {
+  const { run, point, d } = fixture(
+    t,
+    '<div role="menuitem"><a href="/elsewhere">Entry</a></div><form><button aria-haspopup="menu">Send</button></form>',
+  )
+  const [item, , submit] = run().page.controls
+  point('a')
+  assert.equal(run('click', { ref: item.ref }).code, 'blocked')
+  let count = 0
+  d.querySelector('form').onsubmit = (e) => {
+    count++
+    e.preventDefault()
+  }
+  run()
+  point('button')
+  assert.equal(run('click', { ref: submit.ref, forcePointer: true }).code, 'blocked')
+  assert.equal(count, 0)
+  run()
+  assert.equal(run('click', { ref: submit.ref }).pointer, undefined)
+  assert.equal(count, 1)
+})
+
 test('only a fresh, still visible and unobscured element can be clicked once', (t) => {
   const { d, run, point } = fixture(t, '<button>Search</button><span>Cover</span>')
   let clicks = 0

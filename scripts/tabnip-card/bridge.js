@@ -5,9 +5,16 @@
   const zh = navigator.language?.toLowerCase().startsWith('zh')
   const say = (cn, en) => (zh ? cn : en)
   document.documentElement.lang = zh ? 'zh-CN' : 'en'
-  const take = el('take')
   const track = el('track')
-  el('action').textContent = say('接管', 'Take over')
+  // Keep distinct click targets so an incoming handoff cannot turn a press
+  // on Preview into a takeover between pointer down and pointer up.
+  const actions = { take: el('take'), preview: el('preview') }
+  actions.take.querySelector('span').textContent = say('接管', 'Take over')
+  actions.preview.querySelector('span').textContent = say('预览', 'Preview')
+  actions.preview.title = say(
+    '在 Chrome 查看，助手继续执行',
+    'Show in Chrome while the assistant keeps working',
+  )
   const steps = {
     open: ['正在打开网页', 'Opening page'],
     read: ['正在读取页面', 'Reading page'],
@@ -16,6 +23,7 @@
     scroll: ['正在滚动页面', 'Scrolling'],
     fill: ['正在填写内容', 'Filling in a field'],
     click: ['正在点击', 'Clicking'],
+    hover: ['正在悬停', 'Hovering'],
     select: ['正在选择选项', 'Selecting an option'],
     upload: ['正在上传文件', 'Uploading a file'],
     find: ['正在查找内容', 'Finding content'],
@@ -31,6 +39,7 @@
     down: ['已向下滚动', 'Scrolled down'],
     fill: ['已填写内容', 'Field filled'],
     click: ['已点击', 'Clicked'],
+    hover: ['已发出悬停', 'Hover sent'],
     select: ['已选择选项', 'Option selected'],
     upload: ['已选择文件', 'File selected'],
     expect: ['已核对结果', 'Result checked'],
@@ -123,6 +132,19 @@
   const counts = new Map()
   const pending = (v) => v.phase === 'manual' || v.phase === 'paused'
   const canTake = (v) => pending(v) && token(v.button)
+  function actionFor(v) {
+    if (canTake(v)) return { name: 'take', button: v.button }
+    if ((v.phase === 'running' || v.phase === 'verify') && token(v.preview))
+      return { name: 'preview', button: v.preview }
+  }
+  function updateActions(buttons, task, disabled = false) {
+    const action = !document.hidden && task && actionFor(task)
+    for (const [name, button] of Object.entries(buttons)) {
+      const hide = name !== action?.name
+      if (button.hidden !== hide) button.hidden = hide
+      if (button.disabled !== disabled) button.disabled = disabled
+    }
+  }
   function describe(v) {
     if (number(v.count)) counts.set(v.index, v.count)
     const recorded = counts.get(v.index)
@@ -148,6 +170,7 @@
         if (number(v.count))
           status = say('已执行 ' + v.count + ' 步', v.count === 1 ? '1 step' : v.count + ' steps')
       }
+      if (v.previewFailed) title = say('未能打开预览', 'Could not open preview')
     } else if (pending(v)) {
       if (v.reason === 'login') title = say('需要你登录', 'Sign-in needed')
       else if (v.reason === 'confirm') title = say('需要你确认', 'Please confirm')
@@ -220,12 +243,18 @@
     item.querySelector('.number').textContent = name
     const title = item.querySelector('.title')
     const status = item.querySelector('.status')
-    const button = item.querySelector('button')
-    button.textContent = el('action').textContent
-    button.setAttribute('aria-label', say('接管', 'Take over ') + name)
-    button.addEventListener('click', (e) => accept(e, button, index))
+    const buttons = {}
+    for (const [action, original] of Object.entries(actions)) {
+      const button = original.cloneNode(true)
+      button.removeAttribute('id')
+      button.className = action
+      button.setAttribute('aria-label', button.textContent.trim() + say('', ' ') + name)
+      button.addEventListener('click', (e) => accept(e, button, action, index))
+      item.append(button)
+      buttons[action] = button
+    }
     list.append(item)
-    const row = { item, title, status, button }
+    const row = { item, title, status, buttons }
     rows.set(index, row)
     return row
   }
@@ -242,9 +271,7 @@
       if (row.item.dataset.kind !== state) row.item.dataset.kind = state
       text(row.title, details.title)
       text(row.status, details.status)
-      const hide = document.hidden || !canTake(task)
-      if (row.button.hidden !== hide) row.button.hidden = hide
-      if (row.button.disabled !== !!opening) row.button.disabled = !!opening
+      updateActions(row.buttons, task, !!opening)
     }
     for (const [index, row] of rows) {
       if (current.has(index)) continue
@@ -272,7 +299,8 @@
     // and expanded state between refreshes.
     if (!toggle.isConnected) el('step').replaceChildren(toggle)
     text(toggle, 'Tabnip · ' + total + say(' 个任务', total === 1 ? ' task' : ' tasks'))
-    take.hidden = track.hidden = el('source').hidden = true
+    updateActions(actions)
+    track.hidden = el('source').hidden = true
     list.hidden = toggle.getAttribute('aria-expanded') !== 'true'
     const keys = Object.keys(totals).filter((key) => groups.has(key))
     const count = el('count')
@@ -297,12 +325,12 @@
     const v = opening ? { phase: 'opening' } : grouped ? state.tasks[0] : state
     const { title, motion, status, ratio } = describe(v)
     list.hidden = true
-    el('source').hidden = false
+    el('source').hidden = canTake(v)
     text(el('step'), title)
     text(el('source'), 'Tabnip')
     text(el('count'), status)
     pose(motion)
-    take.hidden = document.hidden || !canTake(v)
+    updateActions(actions, v)
     track.hidden = !ratio
     if (ratio) {
       track.setAttribute('aria-valuemax', String(ratio.total))
@@ -354,9 +382,10 @@
     for (const task of v.tasks) {
       if (!number(task?.index) || seen.has(task.index)) return false
       seen.add(task.index)
-      if (canTake(task)) {
-        if (!number(task.round) || seen.has(task.button)) return false
-        seen.add(task.button)
+      const action = actionFor(task)
+      if (action) {
+        if (!number(task.round) || seen.has(action.button)) return false
+        seen.add(action.button)
       }
     }
     return true
@@ -413,22 +442,24 @@
       const next = queued
       queued = undefined
       const task = next && current(next.index)
+      const action = task && actionFor(task)
       if (
-        task &&
+        action &&
         !closed &&
         !document.hidden &&
-        canTake(task) &&
+        next.name === action.name &&
         next.index === task.index &&
         next.round === task.round &&
-        next.button === task.button
+        next.button === action.button
       )
         void poll(next)
       else schedule()
     }
   }
-  function accept(e, button, index) {
+  function accept(e, button, name, index) {
     if (
       !e.isTrusted ||
+      !button.isConnected ||
       button.hidden ||
       button.disabled ||
       (index !== undefined && list.hidden) ||
@@ -437,14 +468,17 @@
     )
       return
     const task = current(index)
-    if (!task || !canTake(task)) return
+    const action = task && actionFor(task)
+    if (action?.name !== name) return
+    const click = { index: task.index, round: task.round, ...action }
     // Keep a real click that coincides with a refresh, only for that same button.
     if (busy) {
-      queued = task
-      render(view, task)
-    } else void poll(task)
+      queued = click
+      render(view, click)
+    } else void poll(click)
   }
-  take.addEventListener('click', (e) => accept(e, take))
+  for (const [action, button] of Object.entries(actions))
+    button.addEventListener('click', (e) => accept(e, button, action))
   window.addEventListener('message', (e) => {
     const m = e.data
     if (e.source !== window.parent || m?.jsonrpc !== '2.0') return
@@ -464,8 +498,8 @@
     document.documentElement.toggleAttribute('data-paused', document.hidden)
     if (document.hidden) {
       clearTimeout(timer)
-      take.hidden = true
-      for (const row of rows.values()) row.button.hidden = true
+      updateActions(actions)
+      for (const row of rows.values()) updateActions(row.buttons)
       queued = undefined
     } else if (ready) schedule(true)
   })

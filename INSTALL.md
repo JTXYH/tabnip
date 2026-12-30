@@ -35,6 +35,8 @@ Mac 窗口可见时，应用默认每 3 秒检查一次连接。切到 Chrome �
 
 ### 加载、登记和配对
 
+扩展需要 Chrome 的 [`debugger` 调试权限](https://developer.chrome.com/docs/extensions/reference/api/debugger)。安装或更新时若 Chrome 要求确认，请核对新增权限后再决定是否启用。无需修改 Chrome 启动参数或开放远程调试端口。交互任务在悬停和部分点击时自动连接任务标签页，动作结束立即断开。助手也可用 `click TASK REF ID --cdp` 为单次普通点击指定鼠标输入，无需另开调试模式。连接期间，该配置下的所有 Chrome 窗口都会显示调试提示条，点「取消」会断开调试连接。
+
 1. 点「导出扩展」，选一个固定位置，例如 `~/Applications`。应用会新建 `Tabnip-extension` 文件夹，已有文件夹不会被覆盖。也可以直接用通用包内的 `extension/`，或单独下载同版 `Tabnip-<版本>-chrome.zip`，核对 SHA-256 后解压到固定位置。只启用一份扩展。
 2. 在 `chrome://extensions` 开启「开发者模式」，点「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的扩展文件夹。固定 Tabnip，打开工具栏弹窗，点「复制 ID」复制 32 位扩展 ID。
 3. 在 Mac 应用粘贴 ID，也可以选择同版扩展文件夹预填。核对 ID 与弹窗一致，点「登记扩展」。如果已有登记，请按[更新和卸载](#更新和卸载)中的步骤操作。
@@ -82,7 +84,7 @@ tabnip --version
 
 1. AI 安装时，助手会[配置当前客户端](AI_INSTALL.zh-CN.md#配置当前客户端)。手动安装后也可让助手单独完成这一步。若自己配置，请在客户端的**用户级**设置添加本机服务 `tabnip_card`，选择 **stdio**。命令用 `command -v node` 返回的绝对路径，参数为 `/Applications/Tabnip.app/Contents/Resources/card/mcp.mjs`。按实际安装位置调整路径。
 2. 用 `"$HOME/Library/Application Support/Tabnip/tabnip" doctor` 检查连接。卡片直接用这个路径，快捷命令可省略。重启服务后，确认 `tabnip_card_show` 的 `task` 必填、`group` 可选。让助手执行上面的只读任务。助手在等待审批或读取前，用完整的 `progressCard.arguments` 显示卡片。同一对话只在首次遇到该 `group` 时调用一次工具，后续同组任务自动加入。若看不到卡片，先检查工具列表，沿用原任务并用文字汇报。
-3. 需要批准任务时，在 Chrome 审核。助手发起交接后，若有多项任务，展开卡片，点对应行的「接管」切到 Chrome 任务页。核对网站并完成操作，再在 Chrome 的 Tabnip 里点「交还」。原任务恢复 `running` 后助手继续。
+3. 需要批准任务时，在 Chrome 审核。有多项任务时，展开卡片按编号选择。点「预览」可在 Chrome 查看任务页，助手继续运行。助手发起交接后，点「接管」，核对网站并完成操作，再在 Chrome 的 Tabnip 里点「交还」。原任务恢复 `running` 后助手继续。
 4. 卡片默认每秒刷新。可将服务环境变量 `TABNIP_CARD_INTERVAL_MS` 设为 500 至 1500 之间的整数，单位为毫秒。无效时使用 1000。
 
 ### 设置与窗口恢复
@@ -141,6 +143,8 @@ The Mac app checks the connection every three seconds while its window is visibl
 
 ### Load, register and pair
 
+The extension requires Chrome’s [`debugger` permission](https://developer.chrome.com/docs/extensions/reference/api/debugger). If Chrome prompts during installation or an update, review the permissions before enabling Tabnip. No launch flags or remote debugging port are needed. Interactive tasks attach to the task tab for hover and some clicks, then detach immediately. Agents can choose browser mouse input for a single eligible click with `click TASK REF ID --cdp`. Chrome shows a warning in every window of that profile while attached. **Cancel** ends the debugging session.
+
 1. Click **Export Extension** and choose a permanent location such as `~/Applications`. The app creates a new `Tabnip-extension` folder and preserves existing folders. You can also use the bundled `extension/` folder or verify the SHA-256 of the matching `Tabnip-<version>-chrome.zip` and extract it to a permanent location. Enable only one copy.
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select the folder containing `manifest.json`. Pin Tabnip, open its toolbar popup and click **Copy ID** to copy the 32-letter extension ID.
 3. In the Mac app, paste the ID or select the matching extension folder to fill it in. Check it against the popup, then click **Register Extension**. If an extension is already registered, see [Update and uninstall](#update-and-uninstall).
@@ -188,7 +192,7 @@ Use Node.js 22.14+ and a client that renders MCP Apps. Assistants following the 
 
 1. AI-assisted setup [configures this client](AI_INSTALL.md#configure-this-client). Your assistant can also do this step alone after a manual install. For manual configuration, add a local **stdio** server named `tabnip_card` in the client's **user-level** settings. Use the absolute path from `command -v node` and the argument `/Applications/Tabnip.app/Contents/Resources/card/mcp.mjs`. Adjust the app path if needed.
 2. Check `"$HOME/Library/Application Support/Tabnip/tabnip" doctor`. The card uses this path directly. The shortcut is optional. Restart the service and check that `tabnip_card_show` requires `task` and accepts `group`. Ask your assistant to perform the read-only check above. It passes the complete `progressCard.arguments` before waiting or reading. Call the tool once per `group` in this chat. Later tasks in the same group join automatically. If the card is missing, check the client’s tool list and continue with text updates on the same task.
-3. Review any approval prompt in Chrome. When the assistant requests help, expand the card if there are multiple tasks and click **Take over** for the task you want. Check the site, complete the step and click **Return** in Tabnip in Chrome. The assistant continues once the original task returns to `running`.
+3. Review any approval prompt in Chrome. For multiple tasks, expand the card and choose the numbered row. Click **Preview** to watch the tab in Chrome while the assistant keeps working. When the assistant requests help, click **Take over**. Check the site, complete the step and click **Return** in Tabnip in Chrome. The assistant continues once the original task returns to `running`.
 4. The card refreshes once a second by default. Set the server environment variable `TABNIP_CARD_INTERVAL_MS` to an integer from 500 to 1500 milliseconds. Invalid values fall back to 1000.
 
 ### Settings and window recovery

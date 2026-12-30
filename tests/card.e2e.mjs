@@ -76,6 +76,7 @@ try {
         '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
         '--no-default-browser-check',
         '--window-size=1024,740',
+        '--force-device-scale-factor=2',
       ],
     },
   )
@@ -187,7 +188,7 @@ try {
     ({ html, result }) => {
       document.body.replaceChildren()
       const frame = document.createElement('iframe')
-      frame.style = 'width:500px;height:180px;border:0'
+      frame.style = 'width:720px;height:180px;border:0;color-scheme:light dark'
       window.addEventListener('message', async (e) => {
         if (e.source !== frame.contentWindow) return
         const { method, params, id } = e.data
@@ -211,6 +212,7 @@ try {
     .filter({ hasText: zh ? '等待在 Chrome 中批准' : 'Awaiting approval in Chrome' })
     .waitFor()
   assert.ok(await element('take').isHidden())
+  assert.ok(await element('preview').isHidden())
   await ui.until('!!document.querySelector("[data-op=approve]:not(:disabled)")')
   await ui.click('approve', task)
   const status = async () => (await e.cli(['status', task])).state
@@ -245,6 +247,7 @@ try {
   assert.ok(win)
   if (ordinary) assert.equal(win, ordinary.win)
   const snap = async (name) => {
+    await client.mouse.move(0, 0)
     const main = card.locator('main')
     assert.deepEqual(await mascot.boundingBox(), anchor, 'Mascot moved during ' + name)
     assert.ok(
@@ -252,32 +255,69 @@ try {
         const mark = el.querySelector('#mark').getBoundingClientRect()
         const box = el.getBoundingClientRect()
         const text = el.querySelector('section').getBoundingClientRect()
-        const action = el.querySelector('button').getBoundingClientRect()
+        const action = el.querySelector('.heading > button:not([hidden])')?.getBoundingClientRect()
+        const title = el.querySelector('#step').getBoundingClientRect()
         return (
+          box.width === window.innerWidth &&
+          (!el.querySelector('#tasks').hidden || box.height === 106) &&
           mark.left > box.left + box.width / 2 &&
           mark.right <= box.right &&
           mark.bottom <= box.bottom &&
           text.right < mark.left &&
-          action.right < mark.left
+          (!action ||
+            (action.left >= title.right &&
+              action.right < mark.left &&
+              Math.abs(action.top + action.height / 2 - title.top - title.height / 2) < 1))
         )
       }),
     )
     await main.screenshot({
       path: join(out, (zh ? 'zh' : 'en') + '-card-' + name + '.png'),
       animations: 'disabled',
+      omitBackground: true,
     })
     assert.ok(await main.evaluate((el) => el.scrollWidth <= el.clientWidth))
   }
-  const state = () =>
+  const state = (windowId = win) =>
     worker.evaluate(async (id) => {
       const w = await chrome.windows.get(id)
       return { state: w.state, focused: w.focused, raised: globalThis.focusHistory.includes(id) }
-    }, win)
+    }, windowId)
+  const activeUrl = (id) =>
+    worker.evaluate(
+      async (windowId) => (await chrome.tabs.query({ windowId, active: true }))[0]?.url,
+      id,
+    )
   await element('count')
     .filter({ hasText: zh ? '步' : 'step' })
     .waitFor()
   assert.equal(await card.locator('input,img,canvas,textarea,iframe').count(), 0)
   assert.ok(await element('take').isHidden())
+  const preview = element('preview')
+  await preview.waitFor()
+  const checkWidth = async (button) => {
+    for (const width of [320, 500, 960, 720]) {
+      await client.locator('iframe').evaluate((el, w) => (el.style.width = w + 'px'), width)
+      const fits = await button.evaluate((el, w) => {
+        const card = el.closest('main')
+        const box = card.getBoundingClientRect()
+        const title = document.getElementById('step').getBoundingClientRect()
+        const icon = document.getElementById('mark').getBoundingClientRect()
+        const action = el.getBoundingClientRect()
+        return (
+          box.width === w &&
+          box.height === 106 &&
+          card.scrollWidth === card.clientWidth &&
+          action.width > 0 &&
+          action.left > title.right &&
+          action.right < icon.left
+        )
+      }, width)
+      assert.ok(fits, 'Card layout at ' + width + 'px')
+    }
+  }
+  await checkWidth(preview)
+  await preview.evaluate((btn) => btn.click())
   const batch = e.cli(
     ['batch', task, 'progress'],
     JSON.stringify([['click', 'Next'], ['expect', 'Updated label', 10], ['read']]),
@@ -286,6 +326,7 @@ try {
   assert.equal(await element('track').getAttribute('aria-valuenow'), '2')
   assert.equal(await element('track').getAttribute('aria-valuemax'), '3')
   assert.equal(await mascot.getAttribute('data-motion'), 'loading')
+  assert.ok(await preview.isVisible())
   await snap('progress')
   assert.ok((await batch).ok)
   await element('track').waitFor({ state: 'hidden' })
@@ -297,10 +338,12 @@ try {
   for (const reason of ['login', 'confirm']) {
     const waiting = e.cli(['handoff', task, reason, '22'])
     await element('take').waitFor()
+    assert.ok(await preview.isHidden())
     assert.equal(await status(), 'manual')
     assert.equal((await state()).state, 'minimized')
     assert.equal(await mascot.getAttribute('data-motion'), reason)
     await mascot.locator('.tn-hello').waitFor()
+    await checkWidth(element('take'))
     await snap(reason)
     await element('take').evaluate((btn) => btn.click())
     assert.equal(await status(), 'manual')
@@ -310,15 +353,10 @@ try {
       const w = await state()
       return w.state === 'normal' && w.focused && w.raised
     }, 'Chrome did not raise the requested task')
-    assert.equal(
-      await worker.evaluate(
-        async (id) => (await chrome.tabs.query({ windowId: id, active: true }))[0]?.url,
-        win,
-      ),
-      address,
-    )
+    assert.equal(await activeUrl(win), address)
     await element('take').waitFor({ state: 'hidden' })
     await mascot.locator('.tn-snooze').waitFor()
+    assert.ok(await preview.isHidden())
     assert.equal(await element('step').textContent(), zh ? '由你操作' : 'You’re in control')
     assert.match(await element('count').textContent(), /Chrome/)
     await snap('human')
@@ -333,13 +371,23 @@ try {
     assert.ok(await element('take').isHidden())
     console.log('Card accepted one ' + reason + ' handoff, Chrome returned control')
   }
+  await preview.waitFor()
+  const before = await e.cli(['status', task])
+  await snap('preview')
+  await preview.click()
+  await untilTrue(async () => (await state()).focused, 'Preview did not show the task window')
+  assert.equal(await activeUrl(win), address)
+  assert.equal(await status(), 'running')
+  assert.equal((await e.cli(['status', task])).round, before.round)
   const check = await e.cli(['find', task, 'Updated label'])
   assert.ok(check.ok && check.text.includes('Updated label'))
+  console.log('Preview raised the task in Chrome without interrupting the next read')
   assert.ok((await e.cli(['finish', task])).ok)
   await element('step')
     .filter({ hasText: zh ? '任务已结束' : 'Task ended' })
     .waitFor()
   assert.equal(await mascot.getAttribute('data-motion'), 'done')
+  assert.ok(await preview.isHidden())
   await snap('ended')
   if (ordinary) {
     assert.equal((await e.cli(['status', ordinary.task])).state, 'running')
@@ -399,7 +447,7 @@ try {
   await element('count').locator('[data-kind="take"]').waitFor()
   await toggle.click()
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
-  const accept = row(2).locator('button')
+  const accept = row(2).locator('.take')
   await accept.waitFor()
   assert.equal(await rows.count(), 3)
   assert.equal(await row(1).getAttribute('data-kind'), 'ended')
@@ -409,26 +457,39 @@ try {
     .locator('.status')
     .filter({ hasText: zh ? '步' : 'step' })
     .waitFor()
-  assert.equal(await element('tasks').locator('button:visible').count(), 1)
+  const watch = row(3).locator('.preview')
+  await watch.waitFor()
+  assert.equal(await element('tasks').locator('button:visible').count(), 2)
   await untilTrue(
     () => card.locator('main').evaluate((el) => el.offsetHeight <= window.innerHeight),
     'Expanded card clipped by host',
   )
   await snap('group')
+  const groupWindow = await windowFor(second.url)
+  // Start on a different tab. An ignored click must not pass just because
+  // the third task was the last one the assistant read in the background.
+  await worker.evaluate(
+    async ({ windowId, url }) => {
+      const tab = (await chrome.tabs.query({ windowId })).find((t) => t.url === url)
+      await chrome.tabs.update(tab.id, { active: true })
+    },
+    { windowId: groupWindow, url: second.url },
+  )
+  assert.equal(await activeUrl(groupWindow), second.url)
+  await watch.click()
+  await untilTrue(
+    async () => (await state(groupWindow)).focused && (await activeUrl(groupWindow)) === third.url,
+    'Wrong preview tab',
+  )
+  assert.equal(await second.status(), 'manual')
+  assert.equal(await third.status(), 'running')
   await accept.click()
   await untilTrue(async () => (await second.status()) === 'human', 'Second task not transferred')
   await element('tasks').locator('[data-index="2"][data-kind="human"]').waitFor()
   assert.match(await row(2).locator('.status').textContent(), /Chrome/)
   assert.equal(await third.status(), 'running')
   assert.equal(await foreign.status(), 'running')
-  const groupWindow = await windowFor(second.url)
-  assert.equal(
-    await worker.evaluate(
-      async (id) => (await chrome.tabs.query({ windowId: id, active: true }))[0]?.url,
-      groupWindow,
-    ),
-    second.url,
-  )
+  assert.equal(await activeUrl(groupWindow), second.url)
   await ui.open(groupWindow, true)
   await ui.until('!!document.querySelector("[data-op=give]:not(:disabled)")')
   await ui.click('give', second.id)

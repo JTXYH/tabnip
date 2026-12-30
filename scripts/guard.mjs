@@ -25,6 +25,7 @@ assert.equal(manifest.manifest_version, 3)
 assert.equal(manifest.incognito, 'not_allowed')
 assert.deepEqual(manifest.options_ui, { page: 'options.html', open_in_tab: true })
 assert.deepEqual(manifest.permissions.sort(), [
+  'debugger',
   'declarativeNetRequest',
   'favicon',
   'nativeMessaging',
@@ -121,8 +122,14 @@ for (const file of inventory) {
     assert.doesNotMatch(text, /\b(?:chrome|browser)\.permissions\s*\.\s*(?:request|remove)\b/)
     assert.doesNotMatch(
       text,
-      /(?:chrome|browser)\.(?:debugger|cookies|history|downloads|desktopCapture|webRequest|management)\b/,
+      /(?:chrome|browser)\.(?:cookies|history|downloads|desktopCapture|webRequest|management)\b/,
     )
+    if (path === 'extension/src/pointer.ts') {
+      // No arbitrary method, evaluator, screenshot or network surface.
+      assert.equal(text.match(/\.sendCommand\b/g)?.length, 1)
+      assert.match(text, /chrome\.debugger\.sendCommand\(\s*target,\s*'Input\.dispatchMouseEvent',/)
+      assert.doesNotMatch(text, /\.getTargets\b|\.onEvent\b/)
+    } else assert.doesNotMatch(text, /(?:chrome|browser)\.debugger\b|\.sendCommand\b/)
     // Chat progress travels over the authenticated native connection only.
     assert.doesNotMatch(text, /\bfetch\s*\(|\bcaptureVisibleTab\b|\.getDisplayMedia\s*\(/)
     assert.doesNotMatch(text, /\.getUserMedia\s*\(|(?:chrome|browser)\.(?:tabCapture|offscreen)\b/)

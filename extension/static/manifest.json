@@ -14,7 +14,7 @@
     "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
   },
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
-  "permissions": ["declarativeNetRequest", "favicon", "nativeMessaging", "notifications", "scripting", "storage", "tabGroups"],
+  "permissions": ["debugger", "declarativeNetRequest", "favicon", "nativeMessaging", "notifications", "scripting", "storage", "tabGroups"],
   "host_permissions": ["https://*/*", "http://*/*"],
   "content_security_policy": {
     "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"

@@ -7,6 +7,7 @@ export type Motion =
   | 'up'
   | 'down'
   | 'click'
+  | 'hover'
   | 'fill'
   | 'select'
   | 'verify'
@@ -45,9 +46,11 @@ export function motionFor(task: Task): Motion {
         return 'blocked'
       return 'paused'
     case 'verify': {
-      // A click or navigation can complete before its first painted frame.
+      // An interaction can complete before its first painted frame.
       const action = current.get(task)
-      return action === 'click' || action === 'open' || action === 'loading' ? action : 'verify'
+      return action === 'click' || action === 'hover' || action === 'open' || action === 'loading'
+        ? action
+        : 'verify'
     }
     case 'running':
       return current.get(task) ?? 'idle'

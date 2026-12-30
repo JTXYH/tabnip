@@ -162,6 +162,7 @@ test('only a visible top-level settings tab receives activity and guarded contro
   await setImmediate()
   assert.deepEqual(access, ['TRUSTED_CONTEXTS', 'TRUSTED_CONTEXTS'])
   assert.equal(native.messages[0].op, 'hello')
+  assert.equal(native.messages[0].cdpClick, true)
   assert.equal(native.messages[0].maxClients, 0)
   const standbySender = {
     id: runtimeId,

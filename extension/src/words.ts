@@ -50,6 +50,7 @@ const en = {
   working: {
     open: 'Opening page',
     click: 'Clicking control',
+    hover: 'Hovering over control',
     read: 'Reading page',
     fill: 'Entering text',
     select: 'Selecting option',
@@ -59,6 +60,7 @@ const en = {
   latest: {
     open: 'Opened page',
     click: 'Click sent',
+    hover: 'Hover sent',
     read: 'Read page',
     fill: 'Entered text',
     upload: 'Selected files',
@@ -100,7 +102,7 @@ const en = {
   about: 'Page text may be shared with your agent. Only approve sites you trust.',
   httpHint: 'HTTP is unencrypted. Page text may reach your agent. Avoid sensitive data.',
   noticeRead: 'Can read visible page content.',
-  noticeWrite: 'Can read, click, enter text, select options and scroll.',
+  noticeWrite: 'Can read, hover, click, enter text, select options and scroll.',
   listening: 'Agent is waiting',
   missed: 'Open Connection in Tabnip for Mac and click Confirm Return.',
   humanHint: 'The agent has stopped reading and editing this tab. Return control here when you’re done.',
@@ -170,6 +172,7 @@ const zh: typeof en = {
   working: {
     open: '正在打开页面',
     click: '正在点击控件',
+    hover: '正在悬停',
     read: '正在读取页面',
     fill: '正在填写文本',
     select: '正在选择选项',
@@ -179,6 +182,7 @@ const zh: typeof en = {
   latest: {
     open: '已发起跳转',
     click: '已发出点击',
+    hover: '已发出悬停',
     read: '已读取页面',
     fill: '已填写文本',
     upload: '已选择文件',
@@ -220,7 +224,7 @@ const zh: typeof en = {
   about: '网页内容可能发送给你的 Agent。请只授权可信站点。',
   httpHint: 'HTTP 传输不加密。网页内容可能发送给 Agent，请勿输入敏感信息。',
   noticeRead: '可以读取页面中的可见内容。',
-  noticeWrite: '可以读取、点击、填写文本、选择选项和滚动。',
+  noticeWrite: '可以读取、悬停、点击、填写文本、选择选项和滚动。',
   listening: 'Agent 正在等待',
   missed: '打开 Mac 版 Tabnip，在「连接」中点「确认交还」。',
   humanHint: 'Agent 已暂停读写这个标签页。操作完成后，请交还控制权。',

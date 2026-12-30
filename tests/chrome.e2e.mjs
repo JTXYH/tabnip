@@ -2,6 +2,7 @@ import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { environment } from './native.mjs'
 import { popup } from './popup.mjs'
+import { pointerChecks } from './pointer.mjs'
 import { stabilityChecks } from './stability.mjs'
 import { publishingChecks } from './publishing.mjs'
 import { inspectSettings, muteNotifications, checkStandby, checkReload } from './settings.mjs'
@@ -142,6 +143,7 @@ try {
   await daily.bringToFront()
 
   const grants = await worker.evaluate(() => chrome.permissions.getAll())
+  assert.ok(grants.permissions.includes('debugger'))
   assert.deepEqual([...(grants.origins ?? [])].sort(), [...manifest.host_permissions].sort())
   const { open: popupOpen, read, click, until, buttons, shot } = await popup(ctx, worker, out)
   await popupOpen()
@@ -399,6 +401,7 @@ try {
     assert.equal(await selectedTab(), editorTab)
     assert.match((await editor('read')).page.text, /Preview 1 visible/)
     assert.equal((await editor('finish')).kept, false)
+    await pointerChecks({ ctx, worker, e, click, until, popupOpen })
     await publishingChecks({ ctx, e, click, until, popupOpen })
     await stabilityChecks({ ctx, e, click, until, popupOpen, out })
     assert.equal((await cli('status')).state, 'running')
@@ -563,6 +566,8 @@ try {
     assert.equal(title.text, 'Sample catalog')
     const denied = await e.cli(['batch', example.task, 'readonly'], '[["fill","Search","Alpha"]]')
     assert.equal(denied.code, 'scope')
+    const hover = await e.cli(['batch', example.task, 'readonlyhover'], '[["hover","Query"]]')
+    assert.equal(hover.code, 'scope')
     const sample = ctx.pages().find((page) => page.url() === url)
     assert.equal(await sample.locator('#search').inputValue(), '')
     assert.equal((await e.cli(['finish', example.task])).kept, false)

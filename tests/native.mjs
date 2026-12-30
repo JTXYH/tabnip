@@ -35,7 +35,7 @@ export function message(obj) {
   header['writeUInt32' + endianness()](b.length)
   return Buffer.concat([header, b])
 }
-export async function environment({ maxClients, lowFiles = false } = {}) {
+export async function environment({ maxClients, lowFiles = false, cdpClick = true } = {}) {
   // Keep the socket under Darwin's 104-byte sun_path limit, even on CI.
   const dir = await mkdtemp('/tmp/tabnip-')
   const env = { ...process.env, HOME: dir, TABNIP_LANG: 'en' }
@@ -114,7 +114,7 @@ export async function environment({ maxClients, lowFiles = false } = {}) {
       send({ v: 1, id: req.id, result })
     }
     const confirm = (request = pairRequest) => send({ v: 1, op: 'confirmPair', request })
-    send({ v: 1, op: 'hello', profile, proof, confirmPair, maxClients })
+    send({ v: 1, op: 'hello', profile, proof, confirmPair, maxClients, cdpClick })
     async function stop() {
       host.stdin.end()
       await exited

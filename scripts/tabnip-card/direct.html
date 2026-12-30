@@ -14,7 +14,6 @@
         --line: #dfe5ef;
         --track: #e6edf9;
         --blue: #185cec;
-        --action: #1259ee;
         --attention: #c67409;
         --sky: #daefff;
         --cloud: #fff;
@@ -45,7 +44,6 @@
           --line: #393f4b;
           --track: #3e4a61;
           --blue: #83adff;
-          --action: #275fe0;
           --attention: #ffbc54;
           --sky: #24385a;
           --cloud: #455877;
@@ -73,15 +71,13 @@
       }
       body {
         margin: 0;
-        padding: 1px;
-        max-width: 562px;
+        padding-block: 1px;
         container-type: inline-size;
         background: transparent;
       }
       main {
         --size: clamp(57px, 18.5cqw, 77px);
         --inset: 21px;
-        --button: 96px;
         --room: calc(79% - var(--size) / 2 - 12px);
         position: relative;
         isolation: isolate;
@@ -99,26 +95,20 @@
       header {
         grid-area: 1 / 1 / 2 / 2;
       }
-      main:lang(en) {
-        --button: 122px;
-      }
       header {
-        display: flex;
-        align-items: center;
         width: var(--room);
         padding-left: var(--inset);
-        padding-block: 13px;
-        gap: 12px;
-      }
-      header:has(#take:not([hidden])) {
-        width: min(var(--room), calc(53.1% + var(--button) / 2));
-      }
-      section {
-        flex: 1;
-        min-width: 0;
+        padding-block: 10px;
         overflow-wrap: anywhere;
       }
+      .heading {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 32px;
+      }
       h1 {
+        min-width: 0;
         font-size: 18px;
         line-height: 1.32;
         font-weight: 600;
@@ -132,7 +122,7 @@
         flex-wrap: wrap;
         color: var(--muted);
         font-size: 13.5px;
-        margin: 4px 0 0;
+        margin: 1px 0 0;
         font-variant-numeric: tabular-nums;
       }
       #source {
@@ -162,24 +152,22 @@
         flex: none;
         align-items: center;
         justify-content: center;
-        gap: 8px;
-        min-height: 38px;
-        width: var(--button);
-        padding: 5px;
+        gap: 5px;
+        min-height: 32px;
+        padding: 0 4px;
         border: 0;
-        border-radius: 22px;
+        border-radius: 6px;
         font: inherit;
-        font-size: 15px;
         font-weight: 600;
-        background: var(--action);
-        color: white;
+        background: transparent;
+        color: var(--blue);
         cursor: pointer;
         transition:
-          filter 0.15s,
+          background-color 0.15s,
           transform 0.14s;
       }
       button:hover {
-        filter: brightness(0.92);
+        background: color-mix(in srgb, var(--blue) 9%, transparent);
       }
       button:active {
         transform: scale(0.96);
@@ -189,23 +177,19 @@
         outline-offset: 3px;
       }
       button svg {
-        width: 17px;
-        height: 17px;
+        width: 18px;
+        height: 18px;
       }
       #toggle {
         color: inherit;
         font: inherit;
         text-align: start;
         background: none;
-        width: auto;
-        min-height: 32px;
         padding: 0;
-        border-radius: 6px;
         gap: 11px;
       }
       #toggle:hover {
         color: var(--blue);
-        filter: none;
       }
       #toggle::after {
         content: '';
@@ -293,9 +277,6 @@
         font-weight: 500;
       }
       #tasks button {
-        min-height: 32px;
-        width: auto;
-        padding: 4px 14px;
         font-size: 13px;
       }
       #tasks button:disabled {
@@ -312,7 +293,6 @@
         }
         #tasks button {
           grid-area: 1 / 2 / 3 / 3;
-          padding-inline: 10px;
         }
       }
       /* The landscape and the cat stay anchored when the controls change. */
@@ -490,10 +470,6 @@
       @container (max-width: 525px) {
         main {
           --inset: 15px;
-          --button: clamp(78px, 23cqw, 96px);
-        }
-        main:lang(en) {
-          --button: 108px;
         }
         h1 {
           font-size: 17px;
@@ -504,58 +480,32 @@
         #track {
           max-width: min(153px, 43cqw);
         }
-        :is(header:has(#take:not([hidden])), #mark[data-motion='human'] + header) #source {
+        #mark[data-motion='human'] + header #source {
           display: none;
         }
-        :is(header:has(#take:not([hidden])), #mark[data-motion='human'] + header) #count::before {
+        #mark[data-motion='human'] + header #count::before {
           content: none;
-        }
-        button {
-          font-size: 14px;
-          gap: 5px;
         }
       }
       @container (max-width: 420px) {
-        header:lang(en):has(#take:not([hidden])) {
-          width: var(--room);
-          gap: 8px;
+        .heading {
+          gap: 6px;
+        }
+        button {
+          font-size: 13px;
+          gap: 3px;
+          padding-inline: 2px;
         }
       }
       @container (max-width: 365px) {
         main {
           --inset: 12px;
-          --button: 76px;
-        }
-        header {
-          gap: 8px;
         }
         h1 {
           font-size: 16px;
         }
-        header:has(#take:not([hidden])) {
-          width: var(--room);
-        }
-        button {
-          min-height: 34px;
-        }
-      }
-      @container (max-width: 390px) {
-        header:lang(en):has(#take:not([hidden])) {
-          flex-direction: column;
-          align-items: start;
-          gap: 8px;
-        }
-        header:lang(en):has(#take:not([hidden])) p {
-          display: none;
-        }
-      }
-      @container (max-width: 291px) {
-        header:has(#take:not([hidden])) {
-          flex-direction: column;
-          align-items: start;
-          gap: 8px;
-        }
-        header:has(#take:not([hidden])) p {
+        #source:has(+ #count:not(:empty)),
+        #count::before {
           display: none;
         }
       }
@@ -564,9 +514,9 @@
           --size: 46px;
           --inset: 10px;
         }
-        #source:has(+ #count:not(:empty)),
-        #count::before {
-          display: none;
+        .heading {
+          flex-wrap: wrap;
+          gap: 0 6px;
         }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -695,25 +645,44 @@
       </div>
       <header>
         <section role="status" aria-live="polite" aria-atomic="true">
-          <h1 id="step">Tabnip</h1>
+          <div class="heading">
+            <h1 id="step">Tabnip</h1>
+            <button id="take" type="button" hidden>
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M3 13L13 3M4 3H13V12"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span>接管</span>
+            </button>
+            <button id="preview" type="button" hidden>
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+                <path
+                  d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"
+                />
+              </svg>
+              <span>预览</span>
+            </button>
+          </div>
           <p><span id="source">Chrome</span><span id="count"></span></p>
           <div id="track" role="progressbar" aria-valuemin="0" aria-labelledby="step" hidden>
             <div id="fill"></div>
           </div>
         </section>
-        <button id="take" type="button" hidden>
-          <span id="action">接管</span>
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path
-              d="M3 13L13 3M4 3H13V12"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </button>
       </header>
       <ol id="tasks" tabindex="0" hidden></ol>
     </main>
@@ -724,7 +693,6 @@
           <div class="title"></div>
           <div class="status"></div>
         </div>
-        <button class="take" type="button" hidden></button>
       </li>
     </template>
     <!--bridge-->

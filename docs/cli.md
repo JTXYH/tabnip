@@ -54,9 +54,10 @@ tabnip finish TASK
 
 - `tabnip start URL SUMMARY [--interact] [--agent NAME] [--name NAME]` 生成 12 位任务号。每个任务默认只读，有效期由用户设置，默认 2 小时。摘要最多 96 个 UTF-16 单元，请避免网址、个人信息和机密。普通任务会按需创建并最小化本地待命窗口。关掉空闲窗口后，下次发起任务时会自动重建。默认逐次审批，批准后才访问目标网站。返回 `running` 时跳过示例中的 `wait`。返回 `approval` 时，等待用户在插件中处理。
 - 弹窗用 `--name` 指定的标签组短名作任务标题。省略 `--name` 时，标题使用任务说明 `SUMMARY`。在弹窗里，`--agent` 只显示为助手名。把鼠标悬停在标题上可查看完整说明。上例中，标题是「示例页」，助手名是「助手 2」，任务说明是「查看公开示例」。
+- 扩展支持指定鼠标点击时，`start` 加 `--interact` 成功后会在顶层返回一次 `inputHint`，提示助手选择自动点击、指定 CDP 点击或悬停，再在同一批次中用 `expect` 核对结果。只读任务省略该字段。
 - Chrome 标签组优先使用 `--name`。省略时组名使用 `--agent`，两者都省略时使用网站域名。
 - 两个名称各限 1–32 个 UTF-16 单元，首尾须为字母、汉字或数字，中间还可用半角空格、`.`、`_` 和 `-`。请勿填写敏感信息。名称只供辨认，不能验证身份或授权。后续命令仍用任务号。
-- 可以并行发起多个 `start`。扩展用 `tabGroups` 权限把每个任务页放进独立的 Chrome 标签组。各任务组共用任务窗口和登录状态。展开[对话卡片](tabnip-card.md#简体中文)可按编号查看各项进度，不单独开窗。窗口最小化或显示待命页时，扩展会先选中目标标签再操作，窗口留在后台。你正在预览或接管其他任务时，扩展会保留你选中的页面。
+- 可以并行发起多个 `start`。扩展用 `tabGroups` 权限把每个任务页放进独立的 Chrome 标签组。各任务组共用任务窗口和登录状态。展开[对话卡片](tabnip-card.md#简体中文)可按编号查看各项进度，点「预览」可切到对应标签页，助手继续执行。窗口最小化或显示待命页时，扩展会先选中目标标签再操作，窗口留在后台。你正在预览或接管其他任务时，扩展会保留你选中的页面。
 - `status` 和 `doctor` 返回当前配置的两项并发上限。用户可在「高级设置」里分别填正整数或 `0`（不限制，默认值）。升级保留已保存的任务上限。调低上限只影响新任务或新连接。
   - `maxTasks` 限制同时保留的任务数，等待、暂停和人工接管中的任务都计入 `taskCount`。满额时 `start` 返回 `busy`。
   - `maxClients` 限制同时执行的普通命令行连接数。`wait` 等待期间会占用一个连接。满额时新的普通命令返回 `client_limit`，仍可用 `doctor`、`status`、`cancel`、`stop` 和 `finish`。在系统资源允许时，同一任务的 `expect` 还允许一个额外的只读检查。旧版本机程序需更新后才能应用该设置并显示 `maxClients`。
@@ -114,7 +115,7 @@ JSON
 ```
 
 ```json
-{"code":"ready","outcome":"ready","done":5,"ok":true,"text":"New results","steps":[{"op":"fill","phase":"committed"},{"op":"select","phase":"committed"},{"op":"click","phase":"dispatched"},{"op":"expect","phase":"ready"},{"op":"read","phase":"ready"}]}
+{"code":"ready","outcome":"ready","done":5,"ok":true,"text":"New results","steps":[{"op":"fill","phase":"committed"},{"op":"select","phase":"committed"},{"op":"click","phase":"dispatched","inputMode":"dom"},{"op":"expect","phase":"ready"},{"op":"read","phase":"ready"}]}
 ```
 
 | 步骤 | 处理方式 |
@@ -122,7 +123,9 @@ JSON
 | `["fill", LABEL, VALUE]` | 填写输入框、`textarea` 或可编辑区域。多行内容在 JSON 字符串里用 `\n` 换行。 |
 | `["fill", LABEL, VALUE, "comma"]` | 对标签控件逐项提交并检查已生成的标签。也可指定 `"enter"`。 |
 | `["select", LABEL, OPTION]` | 原生下拉框按选项文字选择。原生复选框指定 `checked` 或 `unchecked`，单选按钮指定 `checked`。 |
+| `["hover", LABEL]` | 把鼠标移到按钮或同源链接上，不点击。需要 `--interact`，计一次写操作。可紧跟 `expect` 等待新文字或新控件。 |
 | `["click", LABEL]` | 点击按钮、菜单项、选项卡、网页弹窗内的控件或同源链接。提交表单、保存、发送、发布和确认都用相同的命令。 |
+| `["click", LABEL, "cdp"]` | 仅这次点击指定浏览器鼠标输入。下一次普通点击仍自动选择方式。 |
 | `["open", URL]` | 导航到同源地址。 |
 | `["expect", TEXT, SECONDS]` | 等待新出现的可见文字。按子串匹配，区分大小写。 |
 | `["expect", {"control":LABEL,"role":ROLE}, SECONDS]` | 等待视口内出现唯一一个可见、已启用且名称完全匹配的新控件。控件中心被遮挡时继续等。`role` 可省略。 |
@@ -138,13 +141,37 @@ JSON
 
 ### 等待目标出现
 
-`state` 表示谁在控制任务，`outcome` 表示本次操作查到了什么，`steps` 逐步列出批次结果。`running` 时网页可能仍在加载。单独点击、跳转或批次内有未经核对的点击或跳转，会返回 `ok: false`、`code: "dispatched"`、`outcome: "unknown"`，进程以非零状态退出。请保留输出并继续观察，切勿把退出码当成重发指令。末尾补一次 `read` 不能确认之前的点击。
+`state` 表示谁在控制任务，`outcome` 表示本次操作查到了什么，`steps` 逐步列出批次结果。`running` 时网页可能仍在加载。单独执行悬停、点击、跳转，或批次内有这些动作未经核对时，会返回 `ok: false`、`code: "dispatched"`、`outcome: "unknown"`，进程以非零状态退出。请保留输出并继续观察，切勿把退出码当成重发指令。末尾补一次 `read` 不能确认之前的动作。
 
 紧跟操作放一个 `expect`，核对通过才执行下一步。`ready` 只说明指定文字、控件或账号标记已就绪。`committed` 表示控件保留了输入或已生成标签。`selected` 表示文件已选入，`uploaded` 表示已核对上传完成提示。`saved` 需要新的保存提示和字段比对。`submitted` 需要提交提示及对应的新作品链接。`loading`、`failed`、`cancelled`、`timeout`、`unknown` 均不能作为成功依据。
 
 账号检查只识别选择器外可见的 `data-active-account`、`data-current-account` 或带 `aria-current="true"` 的 `data-account`。保存、上传和提交检查要求状态区、提醒、实时消息区或 `output` 出现完全匹配的提示。目标已存在时可能在写入前返回 `stale`。站点没有可靠标记时，单独核对实际账号和作品。
 
-下面的名称是示例，请换成网站实际显示的文字和控件名。切换账号时，选用旧页面上没有、且能确认当前账号的标识。账号列表里出现 `@studio` 不能证明已经切换。发布前再核对当前账号。
+下面的名称是示例，请换成网站实际显示的文字和控件名。遇到鼠标移入才展开的菜单，可用 `hover` 后接 `expect` 确认新选项出现。此时不会选中该选项。
+
+```sh
+tabnip batch TASK menu_1 <<'JSON'
+[["hover","+"],["expect",{"control":"新建连接","role":"button"}],["read","controls","新建连接"]]
+JSON
+```
+
+无文字按钮可用 SVG 图标的无障碍名称或标题来识别。部分加号图形可识别为 `+`。以最新的 `refs` 或 `snapshot` 返回值为准。若多个按钮同名且无法确认目标，请勿逐个试点。
+
+悬停和部分点击会按需使用 Chrome 开发者工具协议（CDP）发送鼠标事件，用完立即断开。普通点击默认由页面执行。若控件中心被挡住，点击还没发出，扩展可以[自动改用 CDP](architecture.md) 点击同一控件上已核实的可见位置。
+
+已知普通按钮或同源链接需要浏览器鼠标事件时，可用 `tabnip click TASK REF ID --cdp` 指定这一次点击。下面的批次用鼠标点击「查看详情」，再核对页面是否出现「商品详情」。
+
+```sh
+tabnip batch TASK details_1 <<'JSON'
+[["click","查看详情","cdp"],["expect","商品详情"]]
+JSON
+```
+
+查看单步返回值或批次的 `steps`。点击的 `inputMode` 为 `dom` 时使用页面点击，为 `cdp` 时使用浏览器鼠标输入。`fallback: true` 表示自动切换。这些字段不能证明网站已处理点击。表单提交、已识别的发送和发布动作、需要结构化回执的操作不支持指定 CDP，请用普通 `click`。若返回 `version`，核对本机程序和扩展是否来自同一版构建。
+
+页面点击后的 `expect` 超时不会自动补点。先用 `expect TASK --resume` 等待迟到的结果，或再读页面。只有确认操作没有生效且可以安全重复时，才获取新引用并发起新点击。若仍是同一任务、同一文档的原控件，新的普通点击可自动优先用 CDP。不要用 `--cdp` 或换编号重发结果不明的写操作。
+
+切换账号时，选用旧页面上没有、且能确认当前账号的标识。账号列表里出现 `@studio` 不能证明已经切换。发布前再核对当前账号。
 
 ```sh
 tabnip batch TASK switch_1 <<'JSON'
@@ -164,7 +191,7 @@ JSON
 
 等候期间，`status TASK` 返回 `expectUntil`（Unix 毫秒）。可以并行运行 `read`、`find`、`refs`、`snapshot`、`links`、`pin`、`media` 或只含一步 `read` 的批次。此时的读取只供检查，操作前要重新 `read` 获取有效引用。其他写操作返回 `busy`。要继续使用原任务，请用 `cancel`。普通核对期间可直接用 `finish`，上传和提交保护仍生效。用 `stop` 保留页面后，原任务号即失效。
 
-等待超时会停止后续步骤，返回 `ok: false`、`code: "timeout"` 和 `state: "running"`。例如 `at: 2`、`done: 1`、`dispatched: [1]` 表示第 1 步的点击或跳转已发出，第 2 步未通过。`unmatched` 给出未匹配的文字或控件条件，敏感值会被遮蔽。`seconds` 是这次核对的时限。扩展再用最多 1 秒读取当前页面，返回 `text`、`controls` 和可选的 `more`，读取失败则返回 `readError`。不会沿用点击前的旧页面。保留原任务核对结果，已使用的写批次编号会被拒绝，切勿换编号重发发布动作。
+等待超时会停止后续步骤，返回 `ok: false`、`code: "timeout"` 和 `state: "running"`。例如 `at: 2`、`done: 1`、`dispatched: [1]` 表示第 1 步的动作已发出，第 2 步未通过。`unmatched` 给出未匹配的文字或控件条件，敏感值会被遮蔽。`seconds` 是这次核对的时限。扩展再用最多 1 秒读取当前页面，返回 `text`、`controls` 和可选的 `more`，读取失败则返回 `readError`。不会沿用动作前的旧页面。保留原任务核对结果，已使用的写批次编号会被拒绝，切勿换编号重发发布动作。
 
 用 `status TASK` 查看 `lastOperation`。等待超时或取消后，可用 `tabnip expect TASK --resume [SECONDS]` 在原任务中继续核对同一条件，只检查结果，不重放动作，也不继续后续写入。比较用的内容只留在内存。控件引用失效、控制权变化或后台重启后，若返回 `stale`，先重新观察。看到 `submission: "unknown"` 或 `upload: "unknown"` 时保留页面，核对迟到的回执。禁止通过重建任务或换编号重复提交。
 
@@ -183,12 +210,12 @@ JSON
 | `field TASK REF` | 用最近一次 `refs` 或 `read` 返回的引用回读当前控件。可核对文本、开关、已生成的标签和文件数量。`empty` 仅表示读到了空控件。`unavailable` 或引用失效时不能推断为空。 |
 | `upload TASK REF ID [--expect TEXT] FILE [FILE ...]` | 传入本机文件路径，选择一个或多个文件。详见[上传文件](#上传文件)。 |
 | `scroll TASK VIEW ID up` | 方向可换为 down。返回值见下方滚动结果。 |
-| `click TASK REF ID` / `open TASK VIEW ID URL` | `dispatched` 表示动作已发出。任务仍为 `running`。先检查实际结果，或用 `expect` 核对。 |
+| `hover TASK REF ID` / `click TASK REF ID [--cdp]` / `open TASK VIEW ID URL` | `dispatched` 表示动作已发出。任务仍为 `running`。先检查实际结果，或用 `expect` 核对。 |
 | `expect TASK TEXT [SECONDS]` | 单步命令只等新文字，出现后返回 `ready`。可设为 1–1,000 秒，省略时使用「等待操作结果」的设置，默认 10 秒。文档发生变化时可匹配新页面视口外的可见文字。未等到时返回 `timeout`，可以留在原任务核对结果。等待控件请用[批量命令](#等待目标出现)。 |
 
 筛选词不区分大小写，最多 96 个 UTF-16 单元。先筛选，再截取摘要或分页。每页最多 40 个控件。若 `refs` 返回 `next`，沿用原筛选词并传入 `--offset`。例如 `tabnip refs TASK 搜索 --offset 40`。返回 `more` 说明有截断或后续匹配，不能据此认定已列出全部结果。找不到已渲染的匹配时返回空文字或空数组。虚拟列表尚未加载的内容需要先滚动。旧版扩展只支持 CLI 对当前返回的一页做筛选，更新扩展后才能在分页前搜索。
 
-单步 `expect` 依赖操作前的正文。需要单独核对新文字时，用完整的 `read` 获取点击引用。`refs` 省略了正文，不能提供新旧文字的比较依据。若当时正文被截断，无法判断文字是否新出现，会返回 `stale`。先读取页面核对结果，避免重做操作。已知目标时，建议把动作和 `expect` 放进同一批次，扩展会在操作前单独检查目标。
+单步 `expect` 依赖操作前的正文。需要单独核对新文字时，用完整的 `read` 获取悬停或点击的引用。`refs` 省略了正文，不能提供新旧文字的比较依据。若当时正文被截断，无法判断文字是否新出现，会返回 `stale`。先读取页面核对结果，避免重做操作。已知目标时，建议把动作和 `expect` 放进同一批次，扩展会在操作前单独检查目标。
 
 ## 标签和发布回执
 

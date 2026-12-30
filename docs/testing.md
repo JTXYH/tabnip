@@ -77,18 +77,18 @@ The icon tests exercise all four combinations in a temporary preferences domain.
 
 ## Chat card
 
-`npm test` covers the MCP protocol, task binding, action labels, progress counts, visibility changes, connection recovery and stale handoffs. Check that the client receives no URLs, page text, images, input values or native credentials.
+`npm test` covers the MCP protocol, task binding, action labels, progress counts, visibility changes, connection recovery and stale buttons. Check that previews cannot accept a handoff and the client receives no URLs, page text, images, input values or native credentials.
 
 `npm run test:bridge` runs the [start-to-card tests](../tests/card.integration.mjs) with an actual CLI, host and card server, a simulated Chrome peer and no command shortcut. Check that `progressCard.arguments` selects the original task even when a second profile comes online. Failed starts, mismatched IDs and unrelated replies must never suggest a card. Repeat with `TABNIP_PACKAGE=1` after packaging.
 
 With permission to run isolated Chrome for Testing, build the extension and native helper. Run `TABNIP_ISOLATED_TEST=1 TABNIP_LANGUAGE=zh node tests/card.e2e.mjs` and repeat with `TABNIP_LANGUAGE=en`. Set `TABNIP_PACKAGE=1` to use the packaged helper and card. The fixture uses a temporary profile, local test page and local MCP Apps host. Only the fixture host saves screenshots for documentation.
 
-1. Cancel and then confirm pairing. Show one card while approval is pending. Verify there is no takeover button yet. Approve the task and verify step 2 of a three-step batch on that same card. Scroll the conversation and check that the task remains minimized and unfocused.
-2. Request sign-in and confirmation in separate rounds. Reject synthetic clicks. An explicit **Take over** must bring the correct tab to the foreground. Return in the Chrome popup and verify the original task resumes and the window minimizes.
+1. Cancel and then confirm pairing. Show one card while approval is pending. Verify there is no preview or takeover button yet. Approve the task and verify step 2 of a three-step batch on that same card. Scroll the conversation and check that the task remains minimized and unfocused. At widths of 320, 500, 720 and 960 pixels, check that the card fills its container, stays 106 pixels tall and keeps the action beside the heading.
+2. Request sign-in and confirmation in separate rounds. Reject synthetic clicks. An explicit **Take over** must bring the correct tab to the foreground. Return in the Chrome popup and verify the original task resumes and the window minimizes. Then click **Preview** and verify that the correct tab appears, the control round stays the same and the next read succeeds.
 3. Keep a second task running in the English test. Verify that only the final finish closes the window. Test disconnect confirmation, saved preferences, concurrent tasks and preserving unrelated tabs.
-4. Keep the card mounted after the first task ends. Start two more tasks in that chat and another in a different chat. Expand the original card and verify the three numbered rows. Only the waiting task should offer **Take over**. Check its active tab, return control in Chrome and confirm that the other tasks keep running.
+4. Keep the card mounted after the first task ends. Start two more tasks in that chat and another in a different chat. Expand the original card and verify the three numbered rows. Check that the ended task has no button, the waiting task offers **Take over** and the running task offers **Preview**. Verify the selected tab, return control in Chrome after takeover and confirm that the other tasks keep running.
 
-Report the real chat client separately. Follow the [card guide](tabnip-card.md#english) with approved disposable tasks. Ask for two independent reads without mentioning cards. In a client with a conversation ID, verify one `tabnip_card_show` call before the first read and one card containing both tasks. Without a conversation ID, expect one card per task. Check that scrolling leaves the tasks alone and that only a pending handoff offers a button. Test the Chrome handoff when required. Wait for **Return** and `running` before checking the result.
+Report the real chat client separately. Follow the [card guide](tabnip-card.md#english) with approved disposable tasks. Ask for two independent reads without mentioning cards. In a client with a conversation ID, verify one `tabnip_card_show` call before the first read and one card containing both tasks. Without a conversation ID, expect one card per task. Check that scrolling leaves the tasks alone and **Preview** keeps the selected task running. When a handoff is pending, check that **Take over** replaces **Preview** for that task. Wait for **Return** and `running` before checking the result.
 
 ## Optional browser fixture
 
@@ -103,7 +103,7 @@ TABNIP_PACKAGE=1 TABNIP_ISOLATED_TEST=1 TABNIP_LANGUAGE=en TABNIP_DARK=1 TABNIP_
 TABNIP_PACKAGE=1 TABNIP_ISOLATED_TEST=1 TABNIP_BACKGROUND_SECONDS=120 TABNIP_AUTO_TEST=1 TABNIP_LOOPS=30 npm run test:chrome
 ```
 
-1. The smoke test loads `dist/extension` with the unchanged manifest. It checks the declared HTTP and HTTPS host permissions, matching package versions, real pairing and manual window preparation. It closes the window and verifies that only a new task recreates it, minimized and unfocused. The task can still be declined before navigation. Advanced settings must show 10 seconds for result checks and 1,000 for writes and approval waits. All three maxima are 1,000. The path-specific extension ID is recorded in `dist/test-results/unpacked-id.txt`. Registration in this test uses a temporary home.
+1. The smoke test loads `dist/extension` with the unchanged manifest. It checks the required `debugger` permission, HTTP and HTTPS host permissions, matching package versions, real pairing and manual window preparation. It closes the window and verifies that only a new task recreates it, minimized and unfocused. The task can still be declined before navigation. Advanced settings must show 10 seconds for result checks and 1,000 for writes and approval waits. All three maxima are 1,000. The path-specific extension ID is recorded in `dist/test-results/unpacked-id.txt`. Registration in this test uses a temporary home.
 2. All browser fixtures keep the production host permissions and intercept site traffic locally. Without `TABNIP_AUTO_TEST`, Tabnip must still wait for individual task approval before opening a page.
 3. A second tab creates a synthetic sign-in using localStorage. Tests verify that an approved page sees it, that page headers are unchanged, that the daily page keeps its URL and scroll position and that waiting for manual input does not restore the task window.
 4. The test exercises an ignored DOM click requiring trusted input, manual takeover, acknowledgment, compact batches, duplicate detection, return to the same standby window and explicit release. It rejects background creation or focus on the task window during the repeated automated phase.
@@ -112,6 +112,8 @@ TABNIP_PACKAGE=1 TABNIP_ISOLATED_TEST=1 TABNIP_BACKGROUND_SECONDS=120 TABNIP_AUT
 7. With `TABNIP_AUTO_TEST=1`, enable automatic tasks once and verify the HTTP + HTTPS default, including explicit ports and repeated HTTP starts. DNS resolution is blocked and fixture requests are served locally. Two reserved hosts must start without prompts. Verify that blocked requests fail only in the task tab, personal tabs still work and path keywords do not trigger another approval prompt. Reload from Chrome’s extension manager with Developer mode enabled **in this disposable profile only**. Check stored preferences, blocked domains and reuse of the original empty window. This does not exercise a real user’s permission sheet.
 8. The automatic scenario also starts three groups concurrently without a prepared window, checks independent form edits, switches tabs while reusing a control reference, checks the animated and reduced-motion states, verifies click targets and layout, takes over two groups independently and tests finish and stop separately. Check that both concurrency limits default to `0` (no limit). Set the task limit to nine, fill all nine slots and verify the tenth start returns `busy`. Submit a same-origin GET search, follow a paginated link, finish the groups concurrently and restore the default task limit.
 9. Screenshots, synthetic CLI output and timing samples go under `dist/test-results`. The latest run replaces the token sample. Results vary across systems. Repeated runs use the nearest-rank percentile. The handoff clock starts before dispatching the popup click and ends when the CLI returns running. It excludes any external agent or model.
+
+The full individual-approval run includes [pointer checks](../tests/pointer.mjs). Verify a standalone hover over an SVG `+` and a batch hover over a named icon. Only a trusted mouse entry should reveal the menu. Check that the tree item receives one click on its inner label and each mouse operation attaches and detaches once on the right task tab. Ordinary reads and unobstructed plain button clicks should leave the debugger unused. Test a partly covered control with a safe visible point, a direct `click TASK REF ID --cdp` and a batch `["click", LABEL, "cdp"]`. Check `inputMode` and automatic `fallback` on each relevant result. A timeout must not generate another click. Check the next explicit click on that same control separately. The manifest-only run skips interactive checks.
 
 The last command closes the popup after approval and leaves the minimized task idle for two minutes before running a five-step batch and reading the controls. It asserts that the popup stays closed and that the task window stays minimized. The test itself never locks or unlocks the Mac. To check screen lock separately, lock the Mac during this interval and record the actual lock state at the time the batch runs. Keep sleep and screen lock distinct.
 
@@ -170,19 +172,23 @@ Review the actual archive, permissions and state transitions even if every check
 
 真实故障先用隔离用例复现失败，再修复和回归。用 `TABNIP_STABILITY_LOOPS` 控制每次浏览器测试的轮数，按[稳定性验收表](stability.md)检查动作次数、回读、清理、阶段耗时和错误码。真实网站只做获得授权且无副作用的检查，结果单独记录。
 
-单元测试覆盖组件协议、任务绑定、步骤计数、隐藏和恢复、短暂掉线和过期按钮。确认组件不会收到网址、网页内容、输入值、图片或本机交接凭据。
+单元测试覆盖组件协议、任务绑定、步骤计数、隐藏和恢复、短暂掉线和过期按钮。确认预览不能触发接管，组件不会收到网址、网页内容、输入值、图片或本机凭据。
 
 `npm run test:bridge` 用真实的命令行、本机程序和卡片服务连接模拟扩展。即使没有快捷命令，第二个配置在卡片显示前上线，`progressCard.arguments` 仍应指向原任务。启动失败、编号不匹配或其他命令的结果都不应触发卡片。打包后用 `TABNIP_PACKAGE=1 node --test tests/*.integration.mjs` 复验。
 
-常规测试不打开浏览器。仅在获准运行独立测试浏览器时，才执行上面的可选实测。各模式使用原始权限清单。先检查安装时仅声明的 HTTP 和 HTTPS 网站权限，再验证保存自动执行范围后多次访问带端口的测试页无需再次授权。重新加载测试只在临时配置打开开发者模式，所有测试站点由本地模拟。实测不接触日常浏览器。每次运行前先检查工作目录和构建产物，确认扩展没有调试、历史、Cookie 或全局注入权限。
+常规测试不打开浏览器。仅在获准运行独立测试浏览器时，才执行上面的可选实测。各模式使用原始权限清单。先检查安装时仅声明的 HTTP 和 HTTPS 网站权限，再验证保存自动执行范围后多次访问带端口的测试页无需再次授权。重新加载测试只在临时配置打开开发者模式，所有测试站点由本地模拟。实测不接触日常浏览器。每次运行前先检查工作目录和构建产物，确认扩展已声明 `debugger` 权限，未声明历史、Cookie 或全局注入权限。
+
+逐次审批模式的完整实测包含[鼠标操作](../tests/pointer.mjs)。核对 SVG 加号、带标题的图标和只在浏览器鼠标移入时展开的菜单。悬停不应产生点击，树项内部的文字只收到一次点击。每次鼠标操作都应只连接对应标签页一次并立即断开，普通读取和无遮挡的普通按钮点击不应连接调试器。检查控件中心被挡但仍有安全点击位置、单步 `click TASK REF ID --cdp` 和批次 `["click", LABEL, "cdp"]` 的返回值，核对 `inputMode` 及自动切换时的 `fallback`。确认超时不会额外点击，再单独验证对原控件发起的新点击。只读任务拒绝悬停。仅检查清单时跳过交互场景。
 
 获准运行独立 Chrome for Testing 后，构建扩展和本机程序，运行 `TABNIP_ISOLATED_TEST=1 TABNIP_LANGUAGE=zh node tests/card.e2e.mjs`，再改成 `TABNIP_LANGUAGE=en`。加上 `TABNIP_PACKAGE=1` 可验证包内程序和组件。测试使用临时配置、本机示例页和模拟客户端。
 
-检查取消和确认配对。等待审批时先显示一张卡片，此时没有「接管」按钮。批准后用同一张卡核对三步批次的第二步。滚动对话时窗口应保持最小化。分别发起登录和确认交接。脚本触发的点击应被忽略。用户点击「接管」后，只有对应任务页切到前台。在 Chrome 交还后，原任务恢复 `running`，窗口重新最小化。英文用例保留另一个并行任务。核对最后一项完成后关窗、保存偏好、取消断开、拒绝过期确认、关闭多个任务窗口及保留普通窗口。
+检查取消和确认配对。等待审批时先显示一张卡片，此时没有「预览」或「接管」按钮。批准后用同一张卡核对三步批次的第二步。滚动对话时窗口应保持最小化。在 320、500、720 和 960 像素宽度下，检查单任务卡片横向铺满、高度保持 106 像素，按钮紧跟标题。
 
-首个任务结束后保持原卡可见。在同一对话再启动两项任务，在另一对话启动一项。展开原卡，核对只出现本对话的三项任务，编号保持不变。只有等待交接的任务可接管。在 Chrome 核对前台标签页并交还，确认其他任务继续运行。
+分别发起登录和确认交接。脚本触发的点击应被忽略。用户点击「接管」后，只有对应任务页切到前台。在 Chrome 交还后，原任务恢复 `running`，窗口重新最小化。再点「预览」，确认对应标签页切到前台，控制轮次不变，助手下一次读取成功。英文用例保留另一个并行任务。核对最后一项完成后关窗、保存偏好、取消断开、拒绝过期确认、关闭多个任务窗口及保留普通窗口。
 
-实际对话显示需要单独验证。按[进度卡片指南](tabnip-card.md#简体中文)发起两项获准的临时只读任务，不提卡片。客户端提供对话标识时，核对仅在首次读取前调用一次 `tabnip_card_show`，两项任务在同一张卡片里显示。没有对话标识时，每项任务单独显示。滚动对话不影响网页，需要交接时才显示按钮。用户交还且原任务恢复 `running` 后，助手再核对结果。
+首个任务结束后保持原卡可见。在同一对话再启动两项任务，在另一对话启动一项。展开原卡，核对只出现本对话的三项任务，编号保持不变。已结束的任务没有按钮，待接管的任务显示「接管」，运行中的任务显示「预览」。在 Chrome 核对前台标签页并在接管后交还，确认其他任务继续运行。
+
+实际对话显示需要单独验证。按[进度卡片指南](tabnip-card.md#简体中文)发起两项获准的临时只读任务，不提卡片。客户端提供对话标识时，核对仅在首次读取前调用一次 `tabnip_card_show`，两项任务在同一张卡片里显示。没有对话标识时，每项任务单独显示。滚动对话不影响网页，点「预览」后任务继续执行。需要交接时，该任务的「预览」换成「接管」。用户交还且原任务恢复 `running` 后，助手再核对结果。
 
 用 `click` 和 `expect` 检查同源表单跳转。旧文档销毁时，Chrome 有时会给顶层核对脚本返回空结果。确认程序丢弃该结果，重新检查权限并读取新文档，点击只发送一次。若页面跳到另一来源，`status TASK` 应显示 `paused` 和原因 `scope`，后续读取应失败。
 

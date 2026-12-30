@@ -9,6 +9,7 @@ Mac 应用把程序坞和菜单栏的图标开关、连接状态刷新间隔保�
 Tabnip 的 CLI 和扩展在本机工作，没有自有云服务、广告、分析 SDK 或遥测。网页仍会正常连接它的服务器。使用什么 Agent、它收到的内容是否发往远端，取决于你选择的服务和配置。
 
 - 扩展只声明 HTTP 和 HTTPS 网站访问权限。文件网址访问可保持关闭。Chrome 可以在安装或更新时提示确认。Tabnip 默认逐次审批。开启「自动执行任务」并保存后，持有配对凭据的程序可以在所选范围内直接发起任务、读取已登录页面，带 `--interact` 时还能提交表单、上传文件、发送和发布内容。初始范围为「HTTP + HTTPS」，也可只选一种协议。旧配置沿用原范围。插件不会在首次访问时申请新的网站权限。关闭自动执行会停止所有任务并保留页面。需要限制扩展本身的访问权限时，请在 Chrome 的扩展详情中管理。
+- 扩展需要 Chrome 的 `debugger` 调试权限。交互任务执行悬停和部分点击时，扩展只连接当前任务标签页，发送鼠标事件后立即断开。助手用 `--cdp` 指定鼠标点击时也只连接这一次。鼠标位置由扩展根据控件计算，不写入历史。Tabnip 不通过调试连接截屏、读取 Cookie 或监听网络流量。连接期间该配置的所有 Chrome 窗口都会显示调试提示条，点「取消」会结束调试连接。
 - 只有已批准的任务标签会运行页面脚本，插件核对任务、精确来源、窗口、标签和当前文档。HTTP 明文传输，请勿处理敏感信息。运行时区分端口，已结束任务的历史只保留主机名，不保留协议和端口。
 - 「禁止访问的网站」只保存你添加的域名，网址中的路径和参数不会写入。限制涵盖子域名。插件拒绝为这些网站启动任务，且只对指定任务标签设置临时拦截规则。名单不发送给 CLI，尝试访问时会返回禁止状态。它不能隔离由其他标签、网站后台或第三方服务器发出的请求。
 - `read` 会向调用方返回可见文本、控件名称、选项、临时编号及状态。`snapshot`、`batch`、`find` 和 `refs` 可以减少返回内容。搜索词会传给本机程序和扩展，不写入任务历史。普通列表省略输入框现有值和密码框。显式使用 `field` 时会回传当前引用对应的可读内容，包括文本、选项、已提交标签或开关状态。文件控件最多提供数量，网址类型的输入框只报告是否有值。普通文本框中仍可能包含网址或私人数据。可见正文、选项、地址路径和任务摘要仍可能包含个人或商业信息。已登录窗口会共享同一 Chrome 配置的站点状态。
@@ -35,9 +36,9 @@ Tabnip 的 CLI 和扩展在本机工作，没有自有云服务、广告、分�
 
 本机命令行根据 `CODEX_THREAD_ID` 或客户端单独提供的 `TABNIP_CARD_CHAT` 识别对话。不要在多个对话里共用标识。命令行在 `~/Library/Application Support/Tabnip` 的私有 `.cards` 文件中保存对话指纹、随机分组编号、累计任务数和组内序号对应的配置编号及任务号，不写入原始对话标识、任务名称或授权凭据。删除任务凭据时同步移除对应的任务和配置编号。空组保留指纹、组号和计数，方便后续任务沿用原卡。登记新任务时，若其他空组达到 256 个，程序按修改时间从最早的开始清理，直至不足 256 个。卸载时删除已识别的分组文件。
 
-卡片界面按序号显示状态、动作类型、步数、批次进度和交接提示，使用临时标识区分卡片和交接轮次。界面不接收对话标识、分组编号、任务号、配置编号或任务名称。
+卡片界面按序号显示状态、动作类型、步数、批次进度和交接提示，使用临时标识区分卡片、预览和接管请求。界面不接收对话标识、分组编号、任务号、配置编号或任务名称。
 
-卡片通过本机标准输入输出通信，不监听网络端口，不接收网页画面、网址、正文、控件或表单输入。需要你操作时，点「接管」会打开对应的 Chrome 标签页。在 Chrome 中填写或确认后，点 Tabnip 的「交还」。接管期间助手不得查看或操作这个页面。
+卡片通过本机标准输入输出通信，不监听网络端口，不接收网页画面、网址、正文、控件或表单输入。点「预览」会把对应的 Chrome 标签页切到前台，助手仍能读写授权范围内的内容。需要你操作时，点「接管」，在 Chrome 中填写或确认后点 Tabnip 的「交还」。接管期间助手不得查看或操作这个页面。
 
 ## English
 
@@ -48,6 +49,8 @@ Confirm a new connection in the Chrome popup. The request is bound to this conne
 The extension and CLI run locally, with no Tabnip cloud service, analytics, advertising or telemetry. Sites still use their own networks. Your selected agent may retain or transmit returned data according to its settings.
 
 The extension declares site access for HTTP and HTTPS only. Leave file URL access off. Chrome may ask for confirmation during installation or updates. Tabnip defaults to individual task review. When you enable automatic tasks and save, any program with the local pairing credentials can start tasks on signed-in sites within the selected scope. Interactive tasks can submit forms, upload files, send messages and publish content. The initial scope covers HTTP and HTTPS. You may select one protocol. Upgrades preserve the existing automation choice. Tabnip makes no first-visit site permission requests. Turning off automation stops tasks and keeps their tabs. Manage the extension’s site access separately in Chrome.
+
+The extension requires Chrome’s `debugger` permission. For hover and some clicks in interactive tasks, it attaches only to the task tab and detaches immediately after sending mouse input. This also applies when the assistant requests a single click with `--cdp`. Tabnip computes pointer coordinates from the control and leaves them out of history. Tabnip does not use the debugger to take screenshots, read cookies or monitor network traffic. Chrome shows a warning in every window of that profile while connected. **Cancel** ends the debugging session.
 
 Only approved task tabs run the packaged page scripts. The driver checks the task, exact origin, window, tab and document. Interactive operations require `--interact`. Avoid sensitive data on unencrypted HTTP. Live tasks distinguish ports. History stores hostnames without schemes or ports.
 
@@ -89,6 +92,6 @@ In a compatible client connected to the card service, tasks in the same conversa
 
 The CLI identifies a chat using `CODEX_THREAD_ID` or a client-supplied `TABNIP_CARD_CHAT`. Never share a value across chats. Private `.cards` files under `~/Library/Application Support/Tabnip` store a conversation fingerprint, a random group ID, a cumulative task count and each member’s row number, profile ID and task ID. They omit raw conversation IDs, task names and grants. Removing a task grant also removes its profile and task IDs from the group. Empty groups retain the fingerprint, group ID and count so later tasks can reuse the card. When registering a task, if there are at least 256 other empty groups, the CLI removes the oldest by modification time until fewer than 256 remain. Uninstall removes recognized group files.
 
-The widget shows status, action types, step counts, batch progress and handoff prompts by row number. Temporary identifiers distinguish card sessions and handoffs. The widget receives no conversation, group, task or profile IDs or task names.
+The widget shows status, action types, step counts, batch progress and handoff prompts by row number. Temporary identifiers distinguish card sessions, previews and takeover requests. The widget receives no conversation, group, task or profile IDs or task names.
 
-The card uses local standard input and output. It opens no listening port and receives no page images, URLs, page text, controls or form values. Clicking **Take over** brings the matching Chrome tab forward. Complete the step there and click **Return** in Tabnip. The assistant must leave that page alone while you have control.
+The card uses local standard input and output. It opens no listening port and receives no page images, URLs, page text, controls or form values. **Preview** brings the matching Chrome tab forward while the assistant keeps its existing access. When your help is needed, click **Take over**, complete the step in Chrome and click **Return** in Tabnip. The assistant must leave that page alone while you have control.

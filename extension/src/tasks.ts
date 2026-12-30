@@ -178,17 +178,18 @@ export class Tasks {
       !['wait', 'handoff', 'status', 'stop'].includes(msg.op)
     )
       return fail('manual')
-    // An app-only button can accept an outstanding handoff. It cannot
-    // initiate one, approve a task, return it or act on an arbitrary tab.
-    if (msg.op === 'cardTake') {
+    // Revealing a running task and accepting an outstanding handoff have
+    // separate credentials. Neither can approve a task or initiate a handoff.
+    if (msg.op === 'cardTake' || msg.op === 'cardWatch') {
       const t = driver.task
       if (!t || t.grant !== msg.grant) return fail('task')
-      if (
-        Object.keys(msg.args).length !== 2 ||
-        t.round !== msg.args.round ||
-        typeof msg.args.handoff !== 'string' ||
-        driver.cardHandoff !== msg.args.handoff
-      )
+      if (Object.keys(msg.args).length !== 2 || t.round !== msg.args.round) return fail('stale')
+      if (msg.op === 'cardWatch') {
+        const current = driver.claimPreview(msg.args.preview)
+        if (!current) return fail('stale')
+        return this.watch(id, t.round, () => current() && !this.closing.has(id))
+      }
+      if (typeof msg.args.handoff !== 'string' || driver.cardHandoff !== msg.args.handoff)
         return fail('stale')
       return this.intent({ op: 'take', task: t.id, round: t.round }, msg.args.handoff)
     }

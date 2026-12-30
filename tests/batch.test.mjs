@@ -152,6 +152,23 @@ test('all steps are validated before the first write', async () => {
   for (const steps of [
     [],
     [['click']],
+    [['click', 'Query', 'other']],
+    [['click', 'Query', 'cdp', 'extra']],
+    [
+      ['click', 'Query'],
+      ['click', 'Query', 'cdp'],
+      ['expect', { submitted: 'Published' }],
+    ],
+    [['hover', 'Query', 42]],
+    ...[
+      { account: 'Other' },
+      { saved: 'Done', fields: [{ control: 'Title', value: 'draft' }] },
+      { submitted: 'Published' },
+      { uploaded: 'Complete' },
+    ].map((value) => [
+      ['hover', 'Query'],
+      ['expect', value],
+    ]),
     [['expect', 'x']],
     ...[
       {},

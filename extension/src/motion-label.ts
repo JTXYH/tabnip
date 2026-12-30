@@ -9,6 +9,7 @@ const labels: Record<Motion, [string, string]> = {
   up: ['正在向上滚动', 'Scrolling up'],
   down: ['正在向下滚动', 'Scrolling down'],
   click: ['正在点击按钮', 'Clicking'],
+  hover: ['正在悬停', 'Hovering'],
   fill: ['正在输入文字', 'Typing'],
   select: ['正在选择选项', 'Selecting an option'],
   verify: ['正在核对结果', 'Checking result'],

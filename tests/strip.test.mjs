@@ -126,7 +126,7 @@ test('the same twenty local scenes animate only the current prop in both surface
   d.querySelector('head').append(style)
   const cat = createMascot(scene)
   const actions =
-    'open read find up down click fill select verify think idle loading login confirm blocked human returned paused error done'.split(
+    'open read find up down click hover fill select verify think idle loading login confirm blocked human returned paused error done'.split(
       ' ',
     )
   assert.deepEqual(Object.keys(mascotArt.props).sort(), [...actions].sort())

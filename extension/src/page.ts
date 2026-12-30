@@ -6,6 +6,7 @@ import type {
   Expectation,
   FieldReceipt,
   MediaInfo,
+  MouseInput,
   PinField,
   PinNavigation,
   PinReceipt,
@@ -15,6 +16,12 @@ import type {
 } from './protocol.js'
 
 export interface PageInput {
+  // These flags are set by the task driver, never read from a page.
+  forcePointer?: boolean
+  submission?: boolean
+  retryView?: string
+  // Internal re-check only. The native protocol never accepts a pixel position.
+  pointerPhase?: 'move' | 'press' | 'release'
   deadline?: number
   checkOwnership?: boolean
   viewport?: boolean
@@ -40,8 +47,10 @@ export interface PageInput {
   direction?: 'up' | 'down'
   offset?: number
 }
-export interface PageOutput extends TagReceipt {
+export interface PageOutput extends TagReceipt, MouseInput {
   ok: boolean
+  pointer?: true
+  point?: { x: number; y: number }
   scroll?: ScrollResult
   // Internal candidates for the worker's navigation policy, never CLI data.
   links?: Record<string, string>
@@ -129,6 +138,20 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   type Cache = { view: string; href: string; entries: Map<string, Entry> }
   const isolated = globalThis as typeof globalThis & {
     __tabnipView?: Cache
+    __tabnipDomClick?: {
+      view: string
+      href: string
+      signature: string
+      element: WeakRef<HTMLElement>
+      dialog?: WeakRef<Element>
+    }
+    __tabnipPointer?: {
+      cache: Cache
+      ref: string
+      mode: 'hover' | 'click'
+      phase: PageInput['pointerPhase']
+      anchor: HTMLElement
+    }
     __tabnipProof?: Proof
     __tabnipDraft?: { probe: string; href: string; draft?: string }
   }
@@ -218,15 +241,20 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (w < 1 || h < 1) return
     return { x: x / width, y: y / height, w: w / width, h: h / height }
   }
-  function hitTest(el: HTMLElement, target: Box, proxy?: HTMLLabelElement) {
-    const x = (target.x + target.w / 2) * innerWidth
-    const y = (target.y + target.h / 2) * innerHeight
+  function hitTest(
+    el: HTMLElement,
+    target: Box,
+    proxy?: HTMLLabelElement,
+    point?: { x: number; y: number },
+  ) {
+    const x = point?.x ?? (target.x + target.w / 2) * innerWidth
+    const y = point?.y ?? (target.y + target.h / 2) * innerHeight
     let top = document.elementFromPoint(x, y)
     // Skip only the original strip host registered in this extension's isolated
     // world. The first page element underneath still has to belong to the target.
     const overlays = globalThis as typeof globalThis & { [key: symbol]: HTMLElement | undefined }
     const strip = overlays[Symbol.for('Tabnip.strip')]
-    if (strip && top === strip && strip.parentNode === document.documentElement) {
+    if (!point && strip && top === strip && strip.parentNode === document.documentElement) {
       top = document.elementsFromPoint(x, y).find((hit) => hit !== strip) ?? null
     }
     // document.elementFromPoint returns the host for a shadow tree hit.
@@ -237,12 +265,42 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       top = inner
     }
     if (!top) return false
+    if (point) {
+      // A browser input must not land on an embedded document, nested action,
+      // file chooser or a label that would activate another control.
+      const inner = top.closest(actionTarget + ',iframe,object,embed,label')
+      const label = el.closest('label')
+      return (
+        el.contains(top) &&
+        (!label?.control || label.control === el) &&
+        (!inner || inner === el || !el.contains(inner))
+      )
+    }
     if (el.contains(top)) return true
     // A styled checkbox may be underneath its own label. Never accept
     // a sibling, another label, or a link/button inside that label.
     if (!proxy || proxy.control !== el || !proxy.contains(top)) return false
     const nested = top.closest(actionTarget)
     return !nested || nested === proxy || !proxy.contains(nested)
+  }
+  // A small badge or clipping edge can cover just the center. Only accept
+  // a point where the browser itself hits this control. Never hide an
+  // overlay, click through one, or transfer the click to a nested action.
+  function pointerPoint(el: HTMLElement, bounds: Box) {
+    for (const [u, v] of [
+      [0.5, 0.5],
+      [0.25, 0.5],
+      [0.75, 0.5],
+      [0.5, 0.25],
+      [0.5, 0.75],
+    ] as const) {
+      const point = {
+        x: (bounds.x + bounds.w * u) * width,
+        y: (bounds.y + bounds.h * v) * height,
+      }
+      if (hitTest(el, bounds, undefined, point)) return point
+    }
+    return
   }
   // A wrapping label may contain the initial contents of a textarea, or
   // private option values. Never use those descendants to name a control.
@@ -259,6 +317,36 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (!n.parentElement?.closest(excludeLabel)) text += n.nodeValue ?? ''
     }
     return text
+  }
+
+  // Do not return SVG markup, paths, IDs or CSS classes. Many icon buttons
+  // have no accessible name at all. Recognize a simple filled plus by its
+  // silhouette in the path's own coordinates, independent of the icon set.
+  function iconName(el: HTMLElement) {
+    if (!el.matches('button,[role="button"]')) return ''
+    const icon = el.querySelector('svg')
+    if (!icon || icon.closest('button,[role="button"]') !== el) return ''
+    const title = icon.getAttribute('aria-label') || icon.querySelector('title')?.textContent?.trim()
+    if (title) return title
+    const path = icon.querySelector('path')
+    if (
+      !path?.isPointInFill ||
+      icon.querySelectorAll('path,rect,circle,polygon,line,polyline,use').length !== 1 ||
+      path.closest('[transform],defs,clipPath,mask') ||
+      !icon.getClientRects().length
+    )
+      return ''
+    try {
+      const { x, y, width, height } = path.getBBox()
+      if (!width || !height || Math.abs(width / height - 1) > 0.15) return ''
+      for (const a of [0.15, 0.5, 0.85])
+        for (const b of [0.15, 0.5, 0.85])
+          if (path.isPointInFill({ x: x + a * width, y: y + b * height }) !== (a === 0.5 || b === 0.5))
+            return ''
+      return '+'
+    } catch {
+      return ''
+    }
   }
 
   // Use one accessible name for refs, targeted receipts and assertions. Never
@@ -283,6 +371,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       caption ||
       (!field && labelText(el)) ||
       el.querySelector('img[alt]')?.getAttribute('alt') ||
+      (!field && iconName(el)) ||
       fallback ||
       el.getAttribute('name') ||
       role
@@ -1889,8 +1978,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         box: bounds,
       })
     }
-    if (input.mode === 'read' && !input.inspect)
+    if (input.mode === 'read' && !input.inspect) {
+      delete isolated.__tabnipPointer
       isolated.__tabnipView = { view: input.view, href: location.href, entries }
+    }
     return {
       ok: true,
       ...(outsideViewport ? { outsideViewport } : {}),
@@ -1918,7 +2009,16 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
   }
 
-  const cache = isolated.__tabnipView
+  const pending = input.pointerPhase ? isolated.__tabnipPointer : undefined
+  if (
+    input.pointerPhase &&
+    (!pending ||
+      pending.phase !== input.pointerPhase ||
+      pending.ref !== input.ref ||
+      pending.mode !== input.mode)
+  )
+    return { ok: false, code: 'stale' }
+  const cache = pending?.cache ?? isolated.__tabnipView
   if (
     !cache ||
     cache.view !== input.view ||
@@ -1929,6 +2029,9 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   }
   // Invalidate before any event can run. A page re-render cannot redirect an old ref.
   delete isolated.__tabnipView
+  delete isolated.__tabnipPointer
+  const lastClick = isolated.__tabnipDomClick
+  delete isolated.__tabnipDomClick
   if (input.mode === 'open') return { ok: true }
   if (input.mode === 'scroll') {
     // Probe the visible reading area, never enumerate the DOM or store a
@@ -2057,6 +2160,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (!target || !hitTest(el, target, found.proxy)) return 'blocked'
     return
   }
+  let startedFocus = false
   const focus = () => {
     const anchor = found.proxy ?? el
     const bounds = box(anchor)
@@ -2070,17 +2174,112 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       anchor.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' })
     const problem = validate(false)
     if (problem) return problem
+    startedFocus = true
     HTMLElement.prototype.focus.call(el, { preventScroll: true })
     const issue = validate(true)
     if (issue) return issue
     if (input.expected && inspectEvidence(true, el)) return 'stale' as const
     return
   }
-  if (input.mode === 'click' && ['button', 'link'].includes(current.role)) {
-    const problem = focus()
-    if (problem) return { ok: false, code: problem }
-    el.click()
-    return { ok: true, target }
+  if ((input.mode === 'hover' || input.mode === 'click') && ['button', 'link'].includes(current.role)) {
+    const ordinary =
+      input.mode === 'click' &&
+      !input.submission &&
+      !current.submitter &&
+      !input.expected &&
+      !(
+        (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
+        el.form &&
+        (el.type === 'submit' || el.type === 'image')
+      )
+    if (input.forcePointer && !ordinary) return { ok: false, code: 'blocked' }
+    const complex =
+      current.role === 'button' &&
+      (el.matches('[role="treeitem"],[aria-haspopup="menu"],[aria-haspopup="true"]') ||
+        (el.matches('[role="menuitem"]') && el.childElementCount > 0) ||
+        (el.matches('button,[role="button"]') && el.querySelector('svg') && !labelText(el).trim()))
+    let fallback = Boolean(
+      ordinary &&
+      !input.forcePointer &&
+      input.retryView &&
+      lastClick &&
+      lastClick.view === input.retryView &&
+      lastClick.href === cache.href &&
+      lastClick.element.deref() === el &&
+      lastClick.signature === found.signature &&
+      (lastClick.dialog ? lastClick.dialog.deref() === found.dialog : !found.dialog),
+    )
+    if (
+      !pending &&
+      input.mode === 'click' &&
+      !input.forcePointer &&
+      !fallback &&
+      !(ordinary && complex)
+    ) {
+      const problem = focus()
+      if (!problem) {
+        if (ordinary)
+          isolated.__tabnipDomClick = {
+            view: input.view,
+            href: cache.href,
+            element: new WeakRef(el),
+            signature: found.signature,
+            ...(found.dialog ? { dialog: new WeakRef(found.dialog) } : {}),
+          }
+        el.click()
+        return { ok: true, target, inputMode: 'dom' }
+      }
+      // Once focus can have run page code, do not second-guess its decision.
+      if (!ordinary || startedFocus || problem !== 'blocked')
+        return { ok: false, code: problem, inputMode: 'dom' }
+      fallback = true
+    }
+    if (pending && input.mode === 'click' && !ordinary) return { ok: false, code: 'stale' }
+    // Real tree items may delegate only to a child with no href. Hit the
+    // named leaf, never an expand arrow or a different child in its subtree.
+    let anchor = el
+    if (el.matches('[role="treeitem"],[role="menuitem"]')) {
+      const leaf = el.querySelector('a:not([href])')
+      if (
+        leaf instanceof HTMLElement &&
+        leaf.closest('[role="treeitem"],[role="menuitem"]') === el &&
+        mask(labelText(leaf)) === current.label
+      )
+        anchor = leaf
+    }
+    if (pending && pending.anchor !== anchor) return { ok: false, code: 'stale' }
+    if (!pending && !box(anchor))
+      anchor.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' })
+    const bounds = box(anchor)
+    if (
+      description(el)?.signature !== found.signature ||
+      !sameDialog(found) ||
+      cache.href !== location.href
+    )
+      return { ok: false, code: 'stale' }
+    const point = bounds && visible(anchor) ? pointerPoint(anchor, bounds) : undefined
+    if (!bounds || !point || (window.visualViewport && window.visualViewport.scale !== 1))
+      return { ok: false, code: 'blocked', inputMode: fallback ? 'dom' : 'cdp' }
+    // The debugger warning can resize the viewport. Re-measure after
+    // attachment and again before pressing and releasing the button.
+    const phase = !pending
+      ? 'move'
+      : input.mode === 'hover' || pending.phase === 'release'
+        ? undefined
+        : pending.phase === 'move'
+          ? 'press'
+          : 'release'
+    if (phase)
+      isolated.__tabnipPointer = {
+        cache: pending ? cache : { ...cache, entries: new Map([[input.ref!, found]]) },
+        anchor,
+        phase,
+        mode: input.mode,
+        ref: input.ref!,
+      }
+    return pending
+      ? { ok: true, target: bounds, point }
+      : { ok: true, pointer: true, ...(fallback ? { fallback: true } : {}) }
   }
   const confirmChoice = (matches: () => boolean): PageOutput | Promise<PageOutput> => {
     const verify = (): PageOutput =>

@@ -4,6 +4,7 @@ import { pattern, random, safeNavigation, type Slot, type Identity, type Reason 
 import { executeUpload } from './upload.js'
 import { sites } from './sites.js'
 import { webProtocol } from './web.js'
+import { cancelInput, drivePointer } from './pointer.js'
 
 export class Unsafe extends Error {
   constructor(public readonly reason: Reason) {
@@ -13,6 +14,7 @@ export class Unsafe extends Error {
 
 export type Guard = () => void
 export interface PageBridge {
+  cancelInput?(page: Identity): void
   begin(url: string, guard: Guard, title: string): Promise<Identity>
   watch(page: Identity, guard: Guard): Promise<void>
   show(page: Identity, guard: Guard): Promise<void>
@@ -83,11 +85,14 @@ export function taskTab(page: Identity, tab: chrome.tabs.Tab) {
   )
 }
 export function retirePage(page: Identity) {
+  cancelInput(page)
   // Keep the tab for the user. It can be a neighbor, never an action target.
   retired.add(page)
   releaseControl(page)
 }
 export function forgetTab(tab: number) {
+  const bound = members.get(tab)
+  if (bound) cancelInput(bound)
   const page = controlled.get(tab)
   if (page) releaseControl(page)
   members.delete(tab)
@@ -578,6 +583,7 @@ async function reveal(page: Identity, guard: Guard) {
 }
 
 export const browser: PageBridge = {
+  cancelInput,
   begin(url, guard, title) {
     return withStrip(() => begin(url, guard, title))
   },
@@ -721,6 +727,49 @@ export const browser: PageBridge = {
     )
       throw new Unsafe('scope')
     if (reading && done.result.code === 'loading') throw new Unsafe('loading')
+    if (done.result.pointer) {
+      if (!documentId || !done.result.ok || (input.mode !== 'click' && input.mode !== 'hover'))
+        throw new Unsafe('scope')
+      // Attach only after the unprivileged page preflight. Bind each step to
+      // this document and task, including after the warning bar changes layout.
+      const verify = async () => {
+        guard()
+        const { tab } = await check(page, input.origin)
+        guard()
+        if (!agentTab(page, tab) || tab.url !== initialUrl) throw new Unsafe('scope')
+      }
+      await verify()
+      const result = await drivePointer(
+        page,
+        input.mode,
+        async (pointerPhase, deadline) => {
+          await verify()
+          const [frame] = await chrome.scripting.executeScript({
+            target: { tabId: page.tab, documentIds: [documentId] },
+            world: 'ISOLATED',
+            injectImmediately: true,
+            func: execute,
+            args: [{ ...input, checkOwnership: true, pointerPhase, deadline }],
+          })
+          if (
+            frame?.frameId !== 0 ||
+            frame.documentId !== documentId ||
+            !frame.result ||
+            frame.result.code === 'scope'
+          )
+            throw new Unsafe('scope')
+          return frame.result
+        },
+        guard,
+      )
+      guard()
+      return {
+        ...result,
+        documentId,
+        inputMode: 'cdp',
+        ...(done.result.fallback ? { fallback: true as const } : {}),
+      }
+    }
     if (input.mode === 'open' && done.result.ok && url) {
       await withStrip(async () => {
         await selectForCommand(page, input.origin, guard)

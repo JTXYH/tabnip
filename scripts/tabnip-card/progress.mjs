@@ -13,9 +13,20 @@ const cli = join(root, 'tabnip')
 const hex = (value, n) => typeof value === 'string' && value.length === n && /^[0-9a-f]+$/.test(value)
 const id = () => randomBytes(12).toString('hex')
 const phases = new Set(['approval', 'running', 'verify', 'manual', 'paused', 'human', 'returned'])
-const steps = new Set(['open', 'read', 'up', 'down', 'fill', 'click', 'select', 'upload', 'expect'])
+const steps = new Set([
+  'open',
+  'read',
+  'up',
+  'down',
+  'fill',
+  'click',
+  'hover',
+  'select',
+  'upload',
+  'expect',
+])
 const motions = new Set([...steps, 'idle', 'find', 'think', 'loading', 'verify', 'done'])
-const batch = new Set(['open', 'read', 'click', 'scroll', 'select', 'fill', 'expect'])
+const batch = new Set(['open', 'read', 'click', 'hover', 'scroll', 'select', 'fill', 'expect'])
 const positive = (n) => Number.isSafeInteger(n) && n > 0
 const maxBindings = 256 // per-process ceiling for abandoned views, not a task limit
 export const refresh = Object.freeze({ min: 500, max: 1500, initial: 1000 })
@@ -127,12 +138,16 @@ export function progressCards(invoke = run) {
     view.round = info.round
     const state = fields(view, info)
     if (state.phase === 'upgrade') return expired(view, 'upgrade')
-    const grant = info.card.handoff
-    if (userInterface && ['manual', 'paused'].includes(info.state) && hex(grant, 32)) {
-      if (view.action?.grant !== grant || view.action.round !== view.round)
-        view.action = { grant, round: view.round, button: id() }
-      // Never send the native handoff credential to the widget or the model.
-      state.button = view.action.button
+    const preview = info.state === 'running' || info.state === 'verify'
+    const grant = preview ? info.card.preview : info.card.handoff
+    if (userInterface && (preview || ['manual', 'paused'].includes(info.state)) && hex(grant, 32)) {
+      // A preview click must never turn into a takeover on the next refresh.
+      const action = view.action
+      if (action?.grant !== grant || action.round !== view.round || action.preview !== preview)
+        view.action = { grant, round: view.round, button: id(), preview }
+      // Keep native credentials out of the widget and the model. Older
+      // widgets recognize only the handoff field and ignore preview actions.
+      state[preview ? 'preview' : 'button'] = view.action.button
     } else view.action = undefined
     return state
   }
@@ -204,12 +219,18 @@ export function progressCards(invoke = run) {
     view.idle = view.idleStamp ? state : undefined
     return state
   }
-  async function take(view, button, round) {
+  async function request(view, button, round) {
     const action = view.action
     if (!action || action.round !== round || button !== action.button) return
     // Consume before dispatch. Resolve a lost reply by reading status.
     view.action = undefined
-    await invoke([...view.profileArgs, 'card-take', view.task], { round, handoff: action.grant })
+    if (action.preview) {
+      const result = await invoke([...view.profileArgs, 'card-watch', view.task], {
+        round,
+        preview: action.grant,
+      })
+      if (result?.ok !== true) return { index: view.index, round }
+    } else await invoke([...view.profileArgs, 'card-take', view.task], { round, handoff: action.grant })
   }
   return async function call(op, args) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw Error('arguments')
@@ -256,14 +277,19 @@ export function progressCards(invoke = run) {
     const view = views.get(session)
     if (view?.ended) return { phase: 'ended' }
     if (!view || round > view.round) return { phase: 'stale' }
-    if (view.group) {
-      if (op === 'request') {
-        const target = [...view.members.values()].find((v) => v.action?.button === button)
-        if (target) await take(target, button, target.round)
-      }
-      return groupState(view, true)
+    let failed
+    if (op === 'request') {
+      const target = view.group
+        ? [...view.members.values()].find((v) => v.action?.button === button)
+        : view
+      if (target) failed = await request(target, button, view.group ? target.round : round)
     }
-    if (op === 'request') await take(view, button, round)
-    return inspect(view, true)
+    const state = view.group ? await groupState(view, true) : await inspect(view, true)
+    if (failed) {
+      const member = view.group ? state.tasks?.find((v) => v.index === failed.index) : state
+      if (member?.round === failed.round && ['running', 'verify'].includes(member.phase))
+        member.previewFailed = true
+    }
+    return state
   }
 }

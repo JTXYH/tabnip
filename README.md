@@ -21,7 +21,7 @@
 </p>
 
 <details>
-<summary>Watch the full demo with sound (24 seconds)</summary>
+<summary>Watch an earlier version in action (24 seconds, with sound)</summary>
 
 https://github.com/user-attachments/assets/f78fbe6a-2669-4441-afb2-54e487479e86
 
@@ -34,7 +34,7 @@ https://github.com/user-attachments/assets/f78fbe6a-2669-4441-afb2-54e487479e86
 
 Ask your assistant to check a setup guide and filter a catalog at the same time. If the catalog needs a fresh sign-in, take over just that tab. Work on the guide can continue. When you click **Return** in Chrome, the assistant checks the result and picks up where it left off.
 
-Tabnip combines a Mac app, a local command-line tool and a Chrome extension. Each task gets its own tab group and permission scope. Tasks in the same Chrome profile share its sign-in. You can leave your cookies in Chrome and remote debugging off.
+Tabnip combines a Mac app, a local command-line tool and a Chrome extension. Each task gets its own tab group and permission scope. Tasks in the same Chrome profile share its sign-in. No cookie export or remote debugging port is required.
 
 ## Quick start
 
@@ -121,21 +121,21 @@ Clean up your test task even if the read fails, provided it is still under assis
 In a Codex client that supports MCP Apps, [connect the `tabnip_card` service](docs/tabnip-card.md#connect-the-client). When your assistant follows the [Tabnip guide](skills/tabnip/SKILL.md), you can **track Chrome tasks in the conversation** even while they await approval.
 
 <p align="center">
-  <img src="docs/images/card-progress-dark.png" width="560" alt="Tabnip is waiting for the result of step 2 of 3">
+  <img src="docs/images/card-progress-dark.png" width="720" alt="Tabnip is waiting for the result of step 2 of 3, with Preview beside the title">
 </p>
 
-For a single task, the card shows what the assistant is doing, such as reading a page, finding content or waiting for a result. A batch shows the current step and total. Otherwise you see the number of recorded steps. The cat on the right turns pages, searches or types along with the assistant.
+The card fills the available chat width. Click **Preview** next to the title to bring the task’s Chrome tab forward while the assistant keeps working. A batch shows the current step and total. Otherwise you see the number of recorded steps. The cat on the right turns pages, searches or types along with the assistant.
 
 **Tasks in the same conversation share one card.** New tasks join automatically. Expand the summary to see each task’s progress by number. Clients without a conversation ID get a separate card for each task. [How grouping works](docs/tabnip-card.md#view-progress-and-take-over)
 
 <p align="center">
-  <img src="docs/images/card-group-dark.png" width="560" alt="Task 1 has ended, task 2 is awaiting takeover and task 3 is finding content">
+  <img src="docs/images/card-group-dark.png" width="720" alt="Task 1 has ended, task 2 offers Take over and task 3 offers Preview">
 </p>
 
 | Card status | What to do |
 | --- | --- |
 | Awaiting approval | Review the site and permissions in the Tabnip popup before approving. |
-| Running | Expand the card to see what the assistant is doing or checking. |
+| Running | Click **Preview** to watch. For multiple tasks, expand the card and choose the numbered row. |
 | Awaiting takeover | Click **Take over** on the task to sign in or confirm a step in Chrome. |
 | Under your control | The assistant has paused work on this tab. Click **Return** in Chrome when done. |
 | Paused | Check Chrome for a prompt. Ask the assistant if the task can resume. |
@@ -144,7 +144,7 @@ For a single task, the card shows what the assistant is doing, such as reading a
 | Ended | The task has stopped. Check the assistant’s report to confirm the result. |
 
 <p align="center">
-  <img src="docs/images/card-handoff-dark.png" width="560" alt="Sign-in needed. The cat raises a paw beside the Take over button">
+  <img src="docs/images/card-handoff-dark.png" width="720" alt="Take over appears beside Sign-in needed. The cat raises a paw">
 </p>
 
 Taking over affects only the task you choose. Other tasks can continue. You sign in and confirm actions in Chrome. The card receives no page images or form entries. The screenshots above show local sample tasks.
@@ -159,9 +159,10 @@ The setup prompt above asks your assistant to save these instructions at user le
 Use Tabnip for browser tasks unless I specify another method.
 For routine tasks, skip the setup guides. Read
 /Applications/Tabnip.app/Contents/Resources/skills/tabnip/SKILL.md and run tabnip doctor.
-Start a separate background task per goal, read-only by default. After a successful
-start, check progressCard.arguments. Call tabnip_card_show once per group in this
-chat, passing the complete progressCard.arguments before waiting or reading.
+Start one background task per goal, read-only by default. For requested actions,
+use --interact and check inputHint. CDP is automatic or selectable per click.
+After a successful start, call tabnip_card_show once per group in this chat,
+passing the complete progressCard.arguments before waiting or reading.
 Later tasks in the same group join automatically. Skip the call for those tasks.
 Without a group, call once per task. Keep the card through retries, handoff and return.
 When asking for help, give the task number from progressCard.index if available.
@@ -200,6 +201,7 @@ This preference leaves your system browser and Chrome’s automatic task approva
 ## Permissions and privacy
 
 - **Read-only, with per-task approval by default.** Interactive tasks use `--interact` and can submit forms, upload files or publish content. Authorize only the actions you intend.
+- **Tabnip uses Chrome’s `debugger` permission for mouse input.** For hover and some clicks, it connects to the task tab and disconnects immediately after the action. Chrome shows a warning in every window of that profile while connected. **Cancel** ends the debugging session.
 - **Automatic approval is a separate choice.** It lets the paired host access signed-in sites within the allowed scope. The initial selection covers HTTP and HTTPS. Narrow it or block specific sites as needed.
 - **Tasks and history have separate lifetimes.** Tasks expire after two hours by default. Set a custom duration or choose no limit. Local history defaults to seven days and can be cleared or disabled. Task names and hostnames can reveal what you work on.
 - **The assistant you choose receives page results.** Tabnip has no cloud service or telemetry. Your client may retain messages and tool arguments. Review [privacy](PRIVACY.md#english) and [security boundaries](SECURITY.md#trust-boundaries).
@@ -210,7 +212,9 @@ Each task is scoped to the URL scheme, host and effective port. A redirect can p
 
 ## Verify a change
 
-A click alone returns `code: "dispatched"`, `outcome: "unknown"` and a nonzero exit. Check the [expected result](skills/tabnip/publishing.md) before continuing. Use `field TASK REF` for one control. On a Pinterest draft, expand **More options** and run `pin TASK --timing` to compare the copy before publishing. After a timeout, `expect TASK --resume` rechecks an available condition without repeating the action.
+Tabnip chooses how to click automatically. If another element covers the center of a button, Tabnip can use the Chrome DevTools Protocol (CDP) to click a verified visible spot on the same button. The assistant can also choose browser mouse input for one click with `tabnip click TASK REF ID --cdp`. The connection closes after the gesture.
+
+To open a menu that responds to hovering, use `tabnip hover TASK REF ID` in an interactive task. A hover or click alone returns `code: "dispatched"`, `outcome: "unknown"` and a nonzero exit. Use [`expect`](skills/tabnip/SKILL.md#actions) to check for a new control or text before continuing. Use `field TASK REF` for one control. On a Pinterest draft, expand **More options** and run `pin TASK --timing` to compare the copy before publishing. After a timeout, `expect TASK --resume` rechecks an available condition without repeating the action.
 
 ## Guides
 

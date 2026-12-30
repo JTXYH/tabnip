@@ -30,6 +30,7 @@
 | --- | --- |
 | 创建页上传、三项文案、异步保存、折叠、展开、重开编辑、空链接与 AI 开关。富文本复用评论输入组件时逐项比对 `field` 与 `pin`，排除独立评论列表 | [隔离 Chrome](../tests/stability.mjs)、[页面回归](../tests/stability.test.mjs)、[回执集成](../tests/receipts.integration.mjs) |
 | 原生、受控输入、富文本、开放式 Shadow DOM、弹窗、重复控件、标签、失焦回滚 | [页面](../tests/page.test.mjs)、[稳定性用例](../tests/stability.test.mjs) |
+| 图标按钮、悬停展开菜单、树项点击、自动切换和单次指定 CDP、每步断开调试连接 | [鼠标操作](../tests/pointer.mjs)、[完整 Chrome 流程](../tests/chrome.e2e.mjs) |
 | 文件选择、分块传输、拒绝、回执超时及恢复 | [文件框](../tests/upload.test.mjs)、[上传桥接](../tests/upload.integration.mjs)、[任务](../tests/tasks.test.mjs) |
 | 单页应用切换、账号列表误判、旧提示、其他表单的回执、晚到的回执与重复提交 | [批次](../tests/batch.test.mjs)、[任务驱动](../tests/driver.test.mjs)、[隔离页面](../tests/stability.mjs) |
 | 原生进程断线、取消、重新连接、凭据回收、旧版回执不完整 | [本机集成](../tests/native.integration.mjs)、[任务恢复](../tests/tasks.test.mjs) |

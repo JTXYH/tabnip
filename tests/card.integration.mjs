@@ -148,10 +148,13 @@ test('concurrent starts in two profiles and another chat stay on their original 
     assert.deepEqual(req.args, { card: true })
     peer.reply(req, { ok: true, task, state, round, card })
   }
+  const preview = hex(16)
   const opened = show(a.card.arguments)
-  await answer(a)
+  await answer(a, 'running', 2, { preview })
   await answer(b, 'approval', 1)
   const first = (await opened)._meta.state
+  assert.equal(first.tasks[0].preview, undefined)
+  assert.ok(!JSON.stringify(first).includes(preview))
   assert.deepEqual(
     first.tasks.map((v) => v.phase),
     ['running', 'approval'],
@@ -163,13 +166,29 @@ test('concurrent starts in two profiles and another chat stay on their original 
     })
   const update = poll()
   const handoff = hex(16)
-  await answer(a, 'running', 2, { count: 2, latest: 'read' })
+  await answer(a, 'running', 2, { count: 2, latest: 'read', preview })
   await answer(b, 'manual', 3, { handoff, text: 'private' })
   const current = (await update)._meta.state
-  for (const token of [a.task, b.task, e.profile, other.profile, group, thread, handoff, 'private'])
-    assert.ok(!JSON.stringify(current).includes(token))
+  const privateValues = [a.task, b.task, e.profile, other.profile, group, thread, handoff, preview]
+  for (const token of [...privateValues, 'private']) assert.ok(!JSON.stringify(current).includes(token))
   assert.equal(current.tasks[0].count, 2)
+  assert.match(current.tasks[0].preview, /^[a-f0-9]{24}$/)
+  assert.equal(current.tasks[0].button, undefined)
   assert.ok(current.tasks[1].button)
+  assert.equal(current.tasks[1].preview, undefined)
+  const showing = poll(current.tasks[0].preview)
+  const watch = await a.peer.receive()
+  assert.equal(watch.op, 'cardWatch')
+  assert.equal(watch.task, a.task)
+  assert.deepEqual(watch.args, { round: 2, preview })
+  a.peer.reply(watch, { ok: true })
+  await answer(a, 'running', 2, { preview: hex(16) })
+  await answer(b, 'manual', 3, { handoff })
+  const watched = (await showing)._meta.state
+  assert.equal(watched.tasks[0].phase, 'running')
+  assert.equal(watched.tasks[0].previewFailed, undefined)
+  assert.notEqual(watched.tasks[0].preview, current.tasks[0].preview)
+  assert.equal(watched.tasks[1].button, current.tasks[1].button)
   // Keep one profile connected but unresponsive. The other can still
   // surface and accept its own waiting handoff in the same refresh.
   const stalled = poll()
@@ -203,7 +222,7 @@ test('concurrent starts in two profiles and another chat stay on their original 
   const roster = await readFile(file, 'utf8')
   assert.equal((await stat(file)).mode & 0o777, 0o600)
   assert.ok(roster.includes(b.task))
-  for (const value of [a.task, foreign.task, thread, handoff, 'Private task', 'example.org'])
+  for (const value of [a.task, foreign.task, thread, handoff, preview, 'Private task', 'example.org'])
     assert.ok(!roster.includes(value))
   const resumed = poll(current.tasks[1].button)
   await answer(b, 'running', 6)
