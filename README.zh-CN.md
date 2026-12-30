@@ -2,22 +2,30 @@
   <img src="extension/static/icons/128.png" width="76" height="76" alt="Tabnip 小猫">
 </p>
 <h1 align="center">Tabnip</h1>
-<p align="center"><strong>让 AI 在已登录的 Chrome 里干活。进度在对话里看，需要你时再接管。</strong></p>
+<p align="center"><strong>AI 在 Chrome 里工作，你随时查看进度或接管。</strong></p>
 <p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong> ·
-  <a href="CHANGELOG.md">0.0.1 开发预览版</a> ·
+  <a href="CHANGELOG.md">0.0.1 预览版</a> ·
   <a href="LICENSE">源码可见许可</a>
 </p>
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
-  <a href="#在对话里看进度">Codex MCP 进度卡</a> ·
-  <a href="#让-ai-默认使用-tabnip">给 AI 的提示词</a> ·
-  <a href="#权限与隐私">权限与隐私</a> ·
-  <a href="#参与贡献">参与贡献</a>
+  <a href="#让-ai-默认使用-tabnip">AI 指令</a> ·
+  <a href="#在对话里看进度">进度卡</a> ·
+  <a href="#并行任务与人工接管">接管</a> ·
+  <a href="#权限与隐私">隐私</a> ·
+  <a href="#参与贡献">贡献</a>
 </p>
 
 <p align="center">
-  <img src="docs/media/tabnip-zh.webp" width="672" height="378" alt="Tabnip 同时运行两个 Chrome 任务。你接管其中一个标签页，登录后交还给 AI，另一个任务继续运行。">
+  <img src="docs/media/tabnip-zh.webp" width="720" alt="Tabnip 同时运行两个 Chrome 任务。你接管其中一个标签页，登录后交还给 AI，另一个任务继续运行。">
+</p>
+
+<div align="center">
+
+<p align="center">
+  <a href="docs/media/tabnip-zh.mp4?raw=true">下载 1080p MP4</a> ·
+  <a href="docs/media/tabnip-zh.gif">动图预览</a>
 </p>
 
 <details>
@@ -27,24 +35,20 @@ https://github.com/user-attachments/assets/9e0db118-3ea2-448a-9a0e-a03887c666ec
 
 </details>
 
-<p align="center">
-  <a href="docs/media/tabnip-zh.mp4?raw=true">下载 1080p MP4</a> ·
-  <a href="docs/media/tabnip-zh.gif">动图预览</a>
-</p>
+</div>
 
-比如，你让助手同时查一份文档和一张商品清单。商品页要求重新登录时，你可以只接管这一页，查文档的任务继续。登录后在 Chrome 点「交还」，助手核对结果后接着做。
-
-Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任务有独立的标签组和授权范围。同一 Chrome 配置下的任务共用登录状态，无需导出 Cookie 或开放远程调试端口。
+Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任务都有独立的标签组和授权范围。同一 Chrome 配置下的任务共用登录状态，无需导出 Cookie 或开放远程调试端口。
 
 ## 快速开始
 
-需要 **macOS 13+** 和 **Google Chrome 132+**。Apple 芯片和 Intel Mac 使用同一个通用包。对话卡片另需 Node.js 22.14+ 和支持 MCP Apps（可在对话里显示交互组件）的客户端。
+**运行环境**　macOS 13+、Google Chrome 132+。通用包支持 Apple 芯片和 Intel Mac。<br>
+**对话卡片**　另需 Node.js 22.14+ 和支持 MCP Apps（对话内交互组件）的客户端。
 
-> 当前源码为开发预览版。安装前请检查 [Releases](https://github.com/JTXYH/tabnip/releases) 是否已有正式安装包。如果只有源码压缩包，可以等待正式版，或按[开发者指南](docs/release.md#build-locally)在独立目录构建。开发包使用本地签名。
+> 当前是开发预览版。安装前先看 [Releases](https://github.com/JTXYH/tabnip/releases)。若只有源码，可等正式包，或按[开发者指南](docs/release.md#build-locally)在独立目录构建本地签名版。
 
 ### 让 AI 帮你安装
 
-把下面的提示词发给能使用本机终端的助手。助手会按[中文 AI 安装指南](AI_INSTALL.zh-CN.md)配置当前客户端，以后换项目也能用，无需再粘贴日常提示词。
+把这段话发给能使用 Mac 终端的助手。它会按[中文安装指南](AI_INSTALL.zh-CN.md)配置当前客户端，换项目后也能用。
 
 ```text
 请在我的 Mac 上安装并验证 Tabnip。先检查现有安装，保留配对、设置和运行中的任务。
@@ -56,14 +60,14 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 
 ### 手动安装
 
-1. 按[安装指南](INSTALL.md#检查安装包)校验并解压 `Tabnip-<版本>-macos-universal.zip`，将 `Tabnip.app` 放入「应用程序」。通用包已含扩展。
-2. 在 Mac 应用点「连接 → 导出扩展」。在 `chrome://extensions` 打开开发者模式，点「加载已解压的扩展程序」，选择导出的 `Tabnip-extension` 目录。更新时保留原目录。
-3. 在 Chrome 的 Tabnip 弹窗点「复制 ID」，回到 Mac 应用核对并登记。再回弹窗点「连接本机」，首次连接时由你点「确认配对」。
-4. 让助手按[用户级配置指南](AI_INSTALL.zh-CN.md#配置当前客户端)补齐日常指令和[对话卡片](docs/tabnip-card.md#连接客户端)。已有安装可以直接做这一步。
+1. **安装应用。** [校验并解压](INSTALL.md#检查安装包)内含扩展的 `Tabnip-<版本>-macos-universal.zip`，把 `Tabnip.app` 放入「应用程序」。
+2. **加载 Chrome 扩展。** 在 Mac 应用点「连接 → 导出扩展」。打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」，选择导出的 `Tabnip-extension` 目录。更新时保留原目录。
+3. **配对。** 在 Chrome 弹窗点「复制 ID」，回 Mac 应用核对并登记。再回弹窗点「连接本机」，首次连接由你点「确认配对」。
+4. **接入助手。** 让助手按[用户级配置指南](AI_INSTALL.zh-CN.md#配置当前客户端)补齐日常指令和[对话卡片](docs/tabnip-card.md#连接客户端)。已安装的用户可以直接做这一步。
 
 ### 在 Mac 上检查连接
 
-打开 Tabnip 的「连接」页。看到 **Chrome 已连接** 和绿色对勾，就可以开始任务。若有多个 Chrome 配置在线，在「Chrome 配置」里切换，核对编号是否与扩展弹窗一致。
+打开 Tabnip 的「连接」页。看到绿色对勾和 **Chrome 已连接** 就可以开始。若有多个 Chrome 配置在线，在「Chrome 配置」里选择与扩展弹窗编号一致的配置。
 
 <p align="center">
   <img src="docs/images/mac-connection.png" width="472" alt="Mac 连接页显示 Tabnip 与 Chrome 已连接，下方可查看 Chrome 配置和导出扩展">
@@ -71,10 +75,10 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
   <em>图中使用示例配置编号。</em>
 </p>
 
-点左下角「刷新状态」可立即检查连接。展开「Chrome 扩展」可查看已登记的扩展 ID。点右下角「退出 Tabnip」不会中断 Chrome 里的任务。
-
 <details>
-<summary>调整 Mac 图标和刷新间隔</summary>
+<summary>检查扩展 ID、调整 Mac 图标和刷新间隔</summary>
+
+点「刷新状态」立即检查连接。展开「Chrome 扩展」查看已登记的 ID。点「退出 Tabnip」不会中断 Chrome 任务。
 
 在「设置」中可分别开关程序坞和菜单栏图标，也可以调整连接状态的刷新间隔。开启菜单栏图标后，点一下小猫就能打开或还原窗口。
 
@@ -89,7 +93,7 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 用 Tabnip 只读打开 https://example.org/，用一句话说明这个网站的用途。读完后结束任务。
 ```
 
-默认逐次审批。在 Chrome 弹窗核对网址和只读范围后点「允许」。任务窗口按需创建，最后一个任务完成后默认自动关闭。
+默认每个任务都需批准。在 Chrome 弹窗核对网址和只读范围，再点「允许」。Tabnip 按需创建任务窗口，最后一个任务完成后默认自动关闭窗口。
 
 <details>
 <summary>在终端验证同一流程</summary>
@@ -112,44 +116,12 @@ Tabnip 由 Mac 应用、本机命令行工具和 Chrome 扩展组成。每个任
 
 </details>
 
-## 在对话里看进度
-
-在支持 MCP Apps 的 Codex 客户端里，[连接 `tabnip_card` 服务](docs/tabnip-card.md#连接客户端)。助手按 [Tabnip 操作指南](skills/tabnip/SKILL.md)启动任务后，你就能在对话里看到 **Chrome 任务的实时状态**，包括还在等待批准的任务。
-
-<p align="center">
-  <img src="docs/images/card-progress.png" width="720" alt="Tabnip 正在等待第 2 步的结果，共 3 步，标题旁有「预览」按钮">
-</p>
-
-卡片会铺满对话里可用的宽度。点标题旁的「预览」，就能切到对应的 Chrome 标签页，助手会继续执行。批量执行时显示「第几步，共几步」，总步数未知时显示已执行的步数。右边的小猫也会跟着翻书、查找或打字。
-
-**同一对话的任务共用一张卡片。** 新任务自动加入，点开汇总就能按编号查看每项进度。客户端没有提供对话标识时，每个任务单独显示。[了解分组方式](docs/tabnip-card.md#查看进度和接管)
-
-<p align="center">
-  <img src="docs/images/card-group.png" width="720" alt="任务 1 已结束，任务 2 可接管，任务 3 可预览">
-</p>
-
-| Tabnip 卡片状态 | 下一步怎么做 |
-| --- | --- |
-| 待批准 | 在 Tabnip 弹窗核对网站和权限，再决定是否批准。 |
-| 进行中 | 点「预览」查看任务页。有多项任务时，先展开卡片，再按编号选择。 |
-| 待接管 | 点对应任务的「接管」，在 Chrome 登录或确认。 |
-| 由你操作 | 助手已暂停读写这个标签页。完成后在 Chrome 点「交还」。 |
-| 已暂停 | 查看 Chrome 中的提示，请助手核对任务能否继续。 |
-| 重连中 | 卡片正在恢复连接。保留原任务，等进度刷新。 |
-| 需检查 | 暂时无法确认任务状态。请助手[检查连接和原任务](docs/tabnip-card.md#刷新和恢复)。 |
-| 已结束 | 任务已停止运行。操作是否成功，以助手核对的结果为准。 |
-
-<p align="center">
-  <img src="docs/images/card-handoff.png" width="720" alt="「需要你确认」旁显示「接管」按钮，右边的小猫举爪">
-</p>
-
-接管只影响你选中的任务，其他任务可以继续。登录和确认都在 Chrome 里完成，卡片不会收到网页画面或输入内容。以上截图均来自本机示例任务。
-
-**MCP 已启用，对话里却没有卡片？** 用 `codex mcp get tabnip_card` 查看服务配置，再确认当前对话是否加载了 `tabnip_card_show` 工具。[排查卡片显示问题](docs/tabnip-card.md#刷新和恢复)
-
 ### 让 AI 默认使用 Tabnip
 
-使用上面的安装提示词后，助手会把以下日常指令保存到当前客户端的用户级设置，并按实际安装位置调整路径。
+安装提示词会让助手按实际路径保存用户级指令。系统默认浏览器和 Chrome 的「自动执行任务」设置保持不变。
+
+<details>
+<summary>查看或复制日常提示词</summary>
 
 ```text
 除非我指定其他方式，浏览器任务默认用 Tabnip。
@@ -164,67 +136,134 @@ CDP 默认按需启用，也可为单次点击指定。启动成功后检查当�
 结束时只清理本次任务，不动已有标签页。
 ```
 
-这只影响助手如何处理浏览器任务。系统默认浏览器和 Chrome 的「自动执行任务」设置保持不变。
+</details>
+
+## 在对话里看进度
+
+在支持 MCP Apps 的 Codex 客户端[连接 `tabnip_card` 服务](docs/tabnip-card.md#连接客户端)。助手按[操作指南](skills/tabnip/SKILL.md)启动任务后，卡片就会显示进度，等待批准时也能看到。
+
+**查看进度。** 卡片铺满对话宽度，显示当前步骤和总步数。总数未知时显示已执行步数。右侧小猫会跟着翻书、查找或打字。
+
+<p align="center">
+  <img src="docs/images/card-progress.png" width="720" alt="Tabnip 正在等待第 2 步的结果，共 3 步，标题旁有「预览」按钮">
+</p>
+
+**展开并行任务。** 同一对话的任务自动分组。展开后按编号点「预览」。客户端未提供对话标识时，每项任务单独显示。[了解分组方式](docs/tabnip-card.md#查看进度和接管)
+
+<p align="center">
+  <img src="docs/images/card-group.png" width="720" alt="任务 1 已结束，任务 2 可接管，任务 3 可预览">
+</p>
+
+**接管当前任务。** 需要你确认时，标题旁的「预览」会换成「接管」。登录和确认都在 Chrome 里完成，卡片不会收到网页画面或输入内容。
+
+<p align="center">
+  <img src="docs/images/card-handoff.png" width="720" alt="「需要你确认」旁显示「接管」按钮，右边的小猫举爪">
+  <br>
+  <em>以上卡片均使用本机示例任务。</em>
+</p>
+
+<details>
+<summary>查看全部 8 种卡片状态和对应操作</summary>
+
+| Tabnip 卡片状态 | 下一步怎么做 |
+| --- | --- |
+| 待批准 | 在 Tabnip 弹窗核对网站和权限，再决定是否批准。 |
+| 进行中 | 点「预览」查看任务页。有多项任务时，先展开卡片，再按编号选择。 |
+| 待接管 | 点对应任务的「接管」，在 Chrome 登录或确认。 |
+| 由你操作 | 助手已暂停读写这个标签页。完成后在 Chrome 点「交还」。 |
+| 已暂停 | 查看 Chrome 中的提示，请助手核对任务能否继续。 |
+| 重连中 | 卡片正在恢复连接。保留原任务，等进度刷新。 |
+| 需检查 | 暂时无法确认任务状态。请助手[检查连接和原任务](docs/tabnip-card.md#刷新和恢复)。 |
+| 已结束 | 任务已停止运行。操作是否成功，以助手核对的结果为准。 |
+
+</details>
+
+<details>
+<summary>已启用 MCP，为什么没有卡片？</summary>
+
+运行 `codex mcp get tabnip_card` 查看服务配置，再确认当前对话是否加载了 `tabnip_card_show` 工具。[排查卡片显示问题](docs/tabnip-card.md#刷新和恢复)
+
+</details>
 
 ## 并行任务与人工接管
 
+同时查商品和文档时，如果商品页要求登录，你可以**只接管商品页**。助手会继续核对安装说明。
+
 <p align="center">
-  <img src="docs/images/preview.png" width="368" alt="商品和文档两个任务分别提供预览和停止按钮">
-  <img src="docs/images/handoff.png" width="368" alt="商品页等待登录，文档任务继续运行">
+  <img src="docs/images/preview.png" width="348" alt="商品和文档两个任务分别提供预览和停止按钮">
+  &emsp;
+  <img src="docs/images/handoff.png" width="348" alt="商品页等待登录，文档任务继续运行">
 </p>
 
-| 你想做什么 | 在 Chrome 中怎么做 |
-| --- | --- |
-| 看某一页 | 点「预览」。预览时助手仍能操作，蓝色边光表示该页仍由助手控制。 |
-| 自己登录或确认 | 点「接管」，核对网站，操作后点「交还」。若跳到了另一个域名，先回到原任务网站。 |
-| 停止并保留页面 | 点「停止」并确认。若想结束并关页，请让助手完成任务。 |
-| 管理多个任务 | 点弹窗右上角的设置图标，查看当前任务、窗口和历史。 |
-
-<p align="center"><img src="docs/images/strip.png" width="516" alt="网页底部的操作条显示助手正在输入文字，可接管或停止"></p>
+- **预览**　在 Chrome 弹窗打开任务页。蓝色边光表示助手仍在操作。
+- **接管**　助手暂停读写这一页。核对网站后，再登录或确认。
+- **交还**　如果跳到了其他域名，先回到原任务网站。点「交还」后，助手核对结果再继续。
+- **停止**　点「停止」并确认，标签页会保留。想同时关掉页面，请让助手完成任务。
 
 <details>
-<summary>查看任务管理页</summary>
+<summary>查看网页操作条和任务管理页</summary>
+
+你也可以在网页底部直接点「接管」或「停止」。
+
+<p align="center">
+  <img src="docs/images/strip.png" width="516" alt="网页底部的操作条显示助手正在输入文字，可接管或停止">
+</p>
+
+点 Tabnip 弹窗右上角的设置图标，查看当前任务、窗口和历史记录。
 
 <p align="center">
   <img src="docs/images/settings.png" width="840" alt="任务管理页里一个任务等待登录，另外两个任务仍在运行">
   <br>
   <em>示例任务和模拟读数。CPU 和内存仅统计本机通信进程。</em>
 </p>
+
 </details>
 
 ## 权限与隐私
 
-- **默认只读，逐个任务审批。** 交互任务使用 `--interact`，可能提交表单、上传文件或发布内容。只授权你打算让助手执行的操作。
-- **扩展需要 Chrome 的 `debugger` 调试权限。** 悬停和部分点击会自动连接当前任务标签页，操作结束立即断开。连接期间，该配置的所有 Chrome 窗口都会显示调试提示条，点「取消」会结束调试连接。
-- **自动执行需要单独开启。** 启用后，已配对的本机程序可以直接访问允许范围内的已登录网站。首次启用默认覆盖 HTTP 和 HTTPS，可缩小范围或添加禁止访问的网站。
-- **任务和历史分开管理。** 任务默认 2 小时到期，可自定义或不限制。历史默认在本机保留 7 天，可清空或关闭。任务名和域名可能透露工作内容。
-- **网页内容会交给你选择的助手。** Tabnip 自身没有云服务或遥测。客户端可能保存对话和工具参数。请阅读[隐私说明](PRIVACY.md#简体中文)和[安全边界](SECURITY.md#中文)。
+- **任务审批**　默认只读、逐次审批。交互任务（`--interact`）可提交表单、上传文件或发布内容。只授权你打算让助手执行的操作。
+- **自动执行**　单独开启后，已配对的本机程序可直接访问范围内的已登录网站。首次开启默认覆盖 HTTP 和 HTTPS，可缩小范围或禁止指定网站。
+- **调试提示**　扩展用 `debugger` 权限发送鼠标事件。悬停和部分点击会连接当前任务标签页，用完立即断开。该配置的所有 Chrome 窗口都会显示调试提示条，点「取消」可断开。
+- **数据去向**　网页结果交给你选择的助手。Tabnip 自身没有云服务或遥测，客户端可能保存对话和工具参数。[隐私说明](PRIVACY.md#简体中文) · [安全边界](SECURITY.md#中文)
+- **保留时间**　任务默认 2 小时到期，可自定义时长或选「不限制」。历史在本机默认保留 7 天，可清空或关闭。任务名和域名可能透露工作内容。
 
 ### 目前的边界
 
-任务按协议、主机和有效端口隔离。跨站跳转可能暂停任务。同一配置的标签组不能隔离账号，分开登录请用不同的 Chrome 配置。设备验证、系统弹窗和部分嵌入页面需要本人处理。Chrome 与扩展须保持运行，电脑休眠会中断工作。
+- 任务按协议、主机和有效端口隔离，跨站跳转可能暂停任务。不同账号请用不同的 Chrome 配置，标签组不能隔离登录状态。
+- 设备验证、系统弹窗和部分嵌入页面需要本人处理。请保持 Chrome 和扩展运行，电脑休眠会中断工作。
 
 ## 核对操作结果
 
-Tabnip 默认自动选择点击方式。按钮中心被挡住时，可以改用 Chrome 开发者工具协议（CDP）点击同一按钮上已核实的可见位置。AI 也能在交互任务里用 `tabnip click TASK REF ID --cdp` 指定这一次点击走 CDP，用完立即断开。
+**确认页面出现预期变化后再继续。** 单独悬停或点击会以非零状态退出。`code: "dispatched"` 和 `outcome: "unknown"` 只表示动作已发出。用 [`expect` 检查新控件或文字](docs/cli.md#等待目标出现)。超时后，`expect TASK --resume` 只继续核对仍有效的条件，不重复操作。
 
-遇到鼠标移入才会展开的菜单，可在交互任务中用 `tabnip hover TASK REF ID`。单独悬停或点击后，命令以非零状态退出，返回 `code: "dispatched"` 和 `outcome: "unknown"`。先用 [`expect` 核对新控件或文字](docs/cli.md#等待目标出现)，再继续。用 `field TASK REF` 回读单个控件。Pinterest 创建页可展开「更多选项」，运行 `pin TASK --timing`，在发布前逐项比对文案。等待超时后，`expect TASK --resume` 只继续核对仍有效的条件，不重复操作。
+<details>
+<summary>选择点击方式、展开悬停菜单和回读表单</summary>
+
+- **点击。** Tabnip 默认自动选择。按钮中心被挡住时，可用 Chrome 开发者工具协议（CDP）点击同一按钮上已核实的可见位置。交互任务中也可用 `tabnip click TASK REF ID --cdp` 为一次普通点击指定 CDP，用完立即断开。
+- **悬停。** 交互任务中用 `tabnip hover TASK REF ID` 展开鼠标移入才显示的菜单。
+- **回读。** 用 `field TASK REF` 检查单个控件。在 Pinterest 创建页展开「更多选项」，运行 `pin TASK --timing`，发布前逐项比对文案。
+
+</details>
 
 ## 常用指南
 
-| 场景 | 文档 |
-| --- | --- |
-| 找不到命令、配对失败、更新或卸载 | [安装与恢复](INSTALL.md#简体中文) · [AI 安装指南](AI_INSTALL.zh-CN.md) |
-| 只有文字、卡片未出现或进度停住 | [对话卡片排查](docs/tabnip-card.md#刷新和恢复) |
-| 查找内容、填写表单、等待新结果 | [命令参考](docs/cli.md) · [批量命令](docs/cli.md#批量命令) |
-| 上传文件、提交标签、核实发布结果 | [上传](docs/cli.md#上传文件) · [发布回执](docs/cli.md#标签和发布回执) |
-| 查看窗口、任务上限和历史设置 | [设置与窗口恢复](INSTALL.md#设置与窗口恢复) · [运行原理](docs/architecture.md) |
+- **安装与连接**　[安装、配对与恢复](INSTALL.md#简体中文) · [AI 安装指南](AI_INSTALL.zh-CN.md) · [对话卡片排查](docs/tabnip-card.md#刷新和恢复)
+- **网页操作**　[命令参考](docs/cli.md) · [批量命令](docs/cli.md#批量命令) · [上传文件](docs/cli.md#上传文件) · [标签和发布回执](docs/cli.md#标签和发布回执)
+- **任务管理**　[设置与窗口恢复](INSTALL.md#设置与窗口恢复) · [运行原理](docs/architecture.md)
 
 ## 参与贡献
 
 欢迎用模拟页面复现问题。普通问题和功能建议请使用 [Issues](https://github.com/JTXYH/tabnip/issues)，安全问题请按[安全策略](SECURITY.md#中文)私下报告。
 
 [贡献指南](CONTRIBUTING.md#简体中文) · [行为准则](CODE_OF_CONDUCT.md#简体中文) · [测试](docs/testing.md#中文验证要点) · [性能测试](perf/bench/README.md) · [构建和发布](docs/release.md) · [更新记录](CHANGELOG.md)
+
+## 开发说明
+
+Tabnip 的全部开发工作均由 **OpenAI Codex** 完成。
+
+## 使用限制声明
+
+本项目禁止 **Anthropic** 及与其相关的任何人员或 AI 系统使用或修改 Tabnip，也禁止其基于 Tabnip 进行二次开发。
 
 ## 许可证
 

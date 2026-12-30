@@ -2,49 +2,53 @@
   <img src="extension/static/icons/128.png" width="76" height="76" alt="Tabnip cat">
 </p>
 <h1 align="center">Tabnip</h1>
-<p align="center"><strong>Let your assistant work in your signed-in Chrome. Follow progress in chat and take over when needed.</strong></p>
+<p align="center"><strong>Let AI work in Chrome with your existing sign-in. Follow progress in chat and take over when needed.</strong></p>
 <p align="center">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="CHANGELOG.md">0.0.1 developer preview</a> ·
-  <a href="LICENSE">Source-available license</a>
+  <a href="CHANGELOG.md">0.0.1 preview</a> ·
+  <a href="LICENSE">License</a>
 </p>
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#follow-progress-in-chat">Codex MCP cards</a> ·
-  <a href="#use-tabnip-by-default">Agent prompt</a> ·
-  <a href="#permissions-and-privacy">Permissions and privacy</a> ·
-  <a href="#contributing">Contributing</a>
+  <a href="#quick-start">Setup</a> ·
+  <a href="#use-tabnip-by-default">AI prompt</a> ·
+  <a href="#follow-progress-in-chat">Cards</a> ·
+  <a href="#parallel-tasks-and-handoff">Handoff</a> ·
+  <a href="#permissions-and-privacy">Privacy</a> ·
+  <a href="#contributing">Contribute</a>
 </p>
 
 <p align="center">
-  <img src="docs/media/tabnip-en.webp" width="672" height="378" alt="Tabnip runs two Chrome tasks in parallel. Take over one tab to sign in, then hand it back while the other task keeps running.">
+  <img src="docs/media/tabnip-en.webp" width="720" alt="Tabnip runs two Chrome tasks in parallel. Take over one tab to sign in, then hand it back while the other task keeps running.">
 </p>
 
-<details>
-<summary>Watch an earlier version in action (24 seconds, with sound)</summary>
-
-https://github.com/user-attachments/assets/f78fbe6a-2669-4441-afb2-54e487479e86
-
-</details>
+<div align="center">
 
 <p align="center">
   <a href="docs/media/tabnip-en.mp4?raw=true">Download 1080p MP4</a> ·
   <a href="docs/media/tabnip-en.gif">GIF preview</a>
 </p>
 
-Ask your assistant to check a setup guide and filter a catalog at the same time. If the catalog needs a fresh sign-in, take over just that tab. Work on the guide can continue. When you click **Return** in Chrome, the assistant checks the result and picks up where it left off.
+<details>
+<summary>Earlier demo with audio (24 seconds)</summary>
 
-Tabnip combines a Mac app, a local command-line tool and a Chrome extension. Each task gets its own tab group and permission scope. Tasks in the same Chrome profile share its sign-in. No cookie export or remote debugging port is required.
+https://github.com/user-attachments/assets/f78fbe6a-2669-4441-afb2-54e487479e86
+
+</details>
+
+</div>
+
+Tabnip combines a Mac app, a local command-line tool and a Chrome extension. Each task gets its own tab group and permission scope. Tasks in the same profile share your sign-in. No cookie export or remote debugging port is required.
 
 ## Quick start
 
-You need **macOS 13+** and **Google Chrome 132+**. The universal package runs on Apple silicon and Intel Macs. Inline cards also need Node.js 22.14+ and a client that supports MCP Apps, which display interactive components in chat.
+**Requirements** · macOS 13+ and Google Chrome 132+. One package supports Apple silicon and Intel Macs.<br>
+**Progress cards** · Interactive cards in chat also require Node.js 22.14+ and a client that supports MCP Apps.
 
-> This checkout is a developer preview. Check [Releases](https://github.com/JTXYH/tabnip/releases) for a published package. If you only see source archives, wait for a release or [build a locally signed copy](docs/release.md#build-locally) in a separate directory.
+> This is a developer preview. Check [Releases](https://github.com/JTXYH/tabnip/releases) for an official package. If only source archives are available, wait for a release or [build a locally signed copy](docs/release.md#build-locally) in a separate directory.
 
 ### Install with an AI assistant
 
-Send this prompt to an assistant with terminal access on your Mac. The [English setup guide](AI_INSTALL.md) tells it how to save your preferences across projects in this client.
+Send this prompt to an assistant with terminal access on your Mac. It follows the [English setup guide](AI_INSTALL.md) to configure your client once for all projects.
 
 ```text
 Install and verify Tabnip on this Mac. Check the existing installation first.
@@ -59,14 +63,14 @@ Check the setup outside any project, then verify the connection and card with on
 
 ### Install manually
 
-1. [Verify and extract](INSTALL.md#check-the-package) `Tabnip-<version>-macos-universal.zip`. Move `Tabnip.app` to Applications. The package includes the extension.
-2. In the Mac app, open **Connection → Export Extension**. At `chrome://extensions` enable **Developer mode**, choose **Load unpacked** and select the exported `Tabnip-extension` folder. Keep this path for updates.
-3. Click **Copy ID** in the Tabnip popup in Chrome. Check and register that ID in the Mac app. Click **Connect** in the popup and **Confirm pairing** the first time.
-4. Ask your assistant to [configure this client](AI_INSTALL.md#configure-this-client) for daily use and [chat cards](docs/tabnip-card.md#connect-the-client). You can start here if Tabnip is already installed.
+1. **Install the Mac app.** [Verify and extract](INSTALL.md#check-the-package) `Tabnip-<version>-macos-universal.zip`, then move `Tabnip.app` to Applications. The package includes the extension.
+2. **Load the extension.** In the Mac app, open **Connection → Export Extension**. At `chrome://extensions` enable **Developer mode**, click **Load unpacked** and choose the exported `Tabnip-extension` folder. Keep this path for updates.
+3. **Pair Chrome.** Click **Copy ID** in the Tabnip popup. Check and register the ID in the Mac app. Back in Chrome, click **Connect**, then **Confirm pairing** the first time.
+4. **Connect your assistant.** Ask it to [configure this client](AI_INSTALL.md#configure-this-client) for daily use and [chat cards](docs/tabnip-card.md#connect-the-client). Already installed? Start here.
 
 ### Check the connection on your Mac
 
-Open **Connection** in Tabnip. When you see **Chrome connected** and a green checkmark, you can start a task. If several Chrome profiles are connected, use **Chrome profile** to select the ID shown in the extension popup.
+Open **Connection** in Tabnip. A green checkmark and **Chrome connected** mean you’re ready. If several profiles are online, select the **Chrome profile** whose ID matches the one in the extension popup.
 
 <p align="center">
   <img src="docs/images/mac-connection-dark.png" width="528" alt="The Mac app shows Tabnip connected to Chrome, with the Chrome profile and an option to export the extension below">
@@ -74,10 +78,10 @@ Open **Connection** in Tabnip. When you see **Chrome connected** and a green che
   <em>The screenshot uses a sample profile ID.</em>
 </p>
 
-Click **Refresh Status** at the bottom left to check the connection now. Expand **Chrome Extension** to see the registered extension ID. **Quit Tabnip** at the bottom right closes the Mac app and leaves Chrome tasks running.
-
 <details>
-<summary>Adjust Mac icons and the refresh interval</summary>
+<summary>Check the extension ID, Mac icons and refresh interval</summary>
+
+Click **Refresh Status** to check the connection now. Expand **Chrome Extension** to see the registered ID. **Quit Tabnip** leaves Chrome tasks running.
 
 In **Settings**, turn the Dock and menu bar icons on or off independently and choose how often Tabnip checks the connection. If you enable the menu bar icon, click the cat to open or restore the window.
 
@@ -93,7 +97,7 @@ Use Tabnip to read https://example.org/ in read-only mode.
 Summarize its purpose in one sentence and finish the task.
 ```
 
-By default, each task needs approval. Check the address and read-only access in Chrome before clicking **Allow**. Tabnip creates a window on demand and closes it by default when the last task finishes.
+By default, each task needs approval. Check the address and read-only access in Chrome before clicking **Allow**. Tabnip opens the task window on demand and closes it by default when the last task finishes.
 
 <details>
 <summary>Try the same flow in Terminal</summary>
@@ -116,44 +120,12 @@ Clean up your test task even if the read fails, provided it is still under assis
 
 </details>
 
-## Follow progress in chat
-
-In a Codex client that supports MCP Apps, [connect the `tabnip_card` service](docs/tabnip-card.md#connect-the-client). When your assistant follows the [Tabnip guide](skills/tabnip/SKILL.md), you can **track Chrome tasks in the conversation** even while they await approval.
-
-<p align="center">
-  <img src="docs/images/card-progress-dark.png" width="720" alt="Tabnip is waiting for the result of step 2 of 3, with Preview beside the title">
-</p>
-
-The card fills the available chat width. Click **Preview** next to the title to bring the task’s Chrome tab forward while the assistant keeps working. A batch shows the current step and total. Otherwise you see the number of recorded steps. The cat on the right turns pages, searches or types along with the assistant.
-
-**Tasks in the same conversation share one card.** New tasks join automatically. Expand the summary to see each task’s progress by number. Clients without a conversation ID get a separate card for each task. [How grouping works](docs/tabnip-card.md#view-progress-and-take-over)
-
-<p align="center">
-  <img src="docs/images/card-group-dark.png" width="720" alt="Task 1 has ended, task 2 offers Take over and task 3 offers Preview">
-</p>
-
-| Card status | What to do |
-| --- | --- |
-| Awaiting approval | Review the site and permissions in the Tabnip popup before approving. |
-| Running | Click **Preview** to watch. For multiple tasks, expand the card and choose the numbered row. |
-| Awaiting takeover | Click **Take over** on the task to sign in or confirm a step in Chrome. |
-| Under your control | The assistant has paused work on this tab. Click **Return** in Chrome when done. |
-| Paused | Check Chrome for a prompt. Ask the assistant if the task can resume. |
-| Reconnecting | Keep the task open while the card reconnects. |
-| Unavailable | Ask the assistant to [check the connection and the original task](docs/tabnip-card.md#refresh-and-recovery). |
-| Ended | The task has stopped. Check the assistant’s report to confirm the result. |
-
-<p align="center">
-  <img src="docs/images/card-handoff-dark.png" width="720" alt="Take over appears beside Sign-in needed. The cat raises a paw">
-</p>
-
-Taking over affects only the task you choose. Other tasks can continue. You sign in and confirm actions in Chrome. The card receives no page images or form entries. The screenshots above show local sample tasks.
-
-**MCP enabled but no card?** `codex mcp get tabnip_card` shows the service configuration. Check that the current chat has loaded `tabnip_card_show`. [Troubleshoot a missing card](docs/tabnip-card.md#refresh-and-recovery)
-
 ### Use Tabnip by default
 
-The setup prompt above asks your assistant to save these instructions at user level, using your actual app path. You only need to run setup once per client.
+The setup prompt saves these instructions at user level using your actual app path. Your system browser and Chrome’s automatic task approval setting stay the same.
+
+<details>
+<summary>View or copy the daily instructions</summary>
 
 ```text
 Use Tabnip for browser tasks unless I specify another method.
@@ -170,61 +142,120 @@ Use text updates when cards are unavailable. If I take over, wait for Return in
 Chrome without reading or acting on that page. Clean up only your own tasks.
 ```
 
-This preference leaves your system browser and Chrome’s automatic task approval setting unchanged.
+</details>
+
+## Follow progress in chat
+
+In a Codex client that supports MCP Apps, [connect the `tabnip_card` service](docs/tabnip-card.md#connect-the-client). When your assistant follows the [Tabnip guide](skills/tabnip/SKILL.md), you can see progress even while a task awaits approval.
+
+**Check the current step.** The card fills the chat width. A batch shows the current step and total. Otherwise you see the number of recorded steps. The cat turns pages, searches or types along with the assistant.
+
+<p align="center">
+  <img src="docs/images/card-progress-dark.png" width="720" alt="Tabnip is waiting for the result of step 2 of 3, with Preview beside the title">
+</p>
+
+**Expand parallel tasks.** New tasks join the same card in this conversation. Expand the summary, find a task by number and click **Preview** to see its tab. Clients without a conversation ID show one card per task. [How grouping works](docs/tabnip-card.md#view-progress-and-take-over)
+
+<p align="center">
+  <img src="docs/images/card-group-dark.png" width="720" alt="Task 1 has ended, task 2 offers Take over and task 3 offers Preview">
+</p>
+
+**Take over one task.** When the assistant needs your help, **Take over** replaces **Preview** beside the title. Sign in and confirm actions in Chrome. The card receives no page images or form entries.
+
+<p align="center">
+  <img src="docs/images/card-handoff-dark.png" width="720" alt="Take over appears beside Sign-in needed. The cat raises a paw">
+  <br>
+  <em>These cards show local sample tasks.</em>
+</p>
+
+<details>
+<summary>See all eight card states and what to do next</summary>
+
+| Card status | What to do |
+| --- | --- |
+| Awaiting approval | Review the site and permissions in the Tabnip popup before approving. |
+| Running | Click **Preview** to watch. For multiple tasks, expand the card and choose the numbered row. |
+| Awaiting takeover | Click **Take over** on the task to sign in or confirm a step in Chrome. |
+| Under your control | The assistant has paused work on this tab. Click **Return** in Chrome when done. |
+| Paused | Check Chrome for a prompt. Ask the assistant if the task can resume. |
+| Reconnecting | Keep the task open while the card reconnects. |
+| Unavailable | Ask the assistant to [check the connection and the original task](docs/tabnip-card.md#refresh-and-recovery). |
+| Ended | The task has stopped. Check the assistant’s report to confirm the result. |
+
+</details>
+
+<details>
+<summary>MCP enabled but no card?</summary>
+
+Run `codex mcp get tabnip_card` to check the service configuration. Confirm that this chat has loaded `tabnip_card_show`. [Troubleshoot a missing card](docs/tabnip-card.md#refresh-and-recovery)
+
+</details>
 
 ## Parallel tasks and handoff
 
+When a catalog asks you to sign in, **take over just that tab**. Your assistant keeps checking the setup guide in the other tab.
+
 <p align="center">
-  <img src="docs/images/preview-dark.png" width="368" alt="Catalog and guide tasks each have Preview and Stop buttons">
-  <img src="docs/images/return-dark.png" width="368" alt="You control the catalog while the assistant keeps reading the guide">
+  <img src="docs/images/preview-dark.png" width="348" alt="Catalog and guide tasks each have Preview and Stop buttons">
+  &emsp;
+  <img src="docs/images/return-dark.png" width="348" alt="You control the catalog while the assistant keeps reading the guide">
 </p>
 
-| Goal | In Chrome |
-| --- | --- |
-| Watch a task | Click **Preview**. The assistant can still act while the page has a blue glow. |
-| Sign in or confirm a step | Click **Take over**, check the site and click **Return** when done. If redirected, go back to the original site first. |
-| End access and keep the tab | Click **Stop** and confirm. To close the tab as well, ask the assistant to finish the task. |
-| Manage multiple tasks | Open settings from the popup to see active tasks, windows and history. |
-
-<p align="center"><img src="docs/images/strip-dark.png" width="516" alt="The bottom bar shows the assistant typing, with Take over and Stop controls"></p>
+- **Preview** in the Chrome popup shows the task tab. A blue glow means the assistant still has control.
+- **Take over** pauses the assistant’s reads and actions on this tab. Check the site before signing in or confirming a step.
+- **Return** lets the assistant check the result and resume. If you were redirected, go back to the original site first.
+- **Stop** ends access after confirmation and keeps the tab open. To close it too, ask the assistant to finish the task.
 
 <details>
-<summary>See the task manager</summary>
+<summary>See the page controls and task manager</summary>
+
+You can also click **Take over** or **Stop** at the bottom of the page.
+
+<p align="center">
+  <img src="docs/images/strip-dark.png" width="516" alt="The bottom bar shows the assistant typing, with Take over and Stop controls">
+</p>
+
+Open settings in the upper-right corner of the Tabnip popup to see active tasks, windows and history.
 
 <p align="center">
   <img src="docs/images/settings-dark.png" width="840" alt="One task needs sign-in while two others read and scroll">
   <br>
   <em>Sample tasks and simulated readings. CPU and memory cover only the local host process.</em>
 </p>
+
 </details>
 
 ## Permissions and privacy
 
-- **Read-only, with per-task approval by default.** Interactive tasks use `--interact` and can submit forms, upload files or publish content. Authorize only the actions you intend.
-- **Tabnip uses Chrome’s `debugger` permission for mouse input.** For hover and some clicks, it connects to the task tab and disconnects immediately after the action. Chrome shows a warning in every window of that profile while connected. **Cancel** ends the debugging session.
-- **Automatic approval is a separate choice.** It lets the paired host access signed-in sites within the allowed scope. The initial selection covers HTTP and HTTPS. Narrow it or block specific sites as needed.
-- **Tasks and history have separate lifetimes.** Tasks expire after two hours by default. Set a custom duration or choose no limit. Local history defaults to seven days and can be cleared or disabled. Task names and hostnames can reveal what you work on.
-- **The assistant you choose receives page results.** Tabnip has no cloud service or telemetry. Your client may retain messages and tool arguments. Review [privacy](PRIVACY.md#english) and [security boundaries](SECURITY.md#trust-boundaries).
+- **Task approval.** By default, tasks are read-only and require individual approval. Interactive tasks use `--interact` and can submit forms, upload files or publish content. Authorize only the actions you intend.
+- **Automatic approval.** Enable it separately to let the paired host access signed-in sites within your chosen scope. The initial selection covers HTTP and HTTPS. Narrow it or block specific sites as needed.
+- **Chrome’s debugging banner.** Tabnip uses the `debugger` permission for mouse input. For hover and some clicks it connects to the task tab and disconnects after the gesture. Chrome shows a banner in every window of that profile. Click **Cancel** to end the debugging session.
+- **Data sharing.** Your assistant receives page results. Tabnip has no cloud service or telemetry. Your client may retain messages and tool arguments. [Privacy](PRIVACY.md#english) · [Security boundaries](SECURITY.md#trust-boundaries)
+- **Retention.** Tasks expire after two hours by default. Set a custom duration or choose no limit. Local history defaults to seven days and can be cleared or disabled. Task names and hostnames can reveal what you work on.
 
 ### Current limits
 
-Each task is scoped to the URL scheme, host and effective port. A redirect can pause a task. Use different Chrome profiles for separate sign-ins. Device checks, system prompts and some embedded pages need your help. Keep Chrome and the extension running. Computer sleep can interrupt tasks.
+- Each task is scoped to the URL scheme, host and effective port. A redirect can pause a task. For separate sign-ins, use different Chrome profiles. Tab groups share the profile’s sign-in.
+- Device checks, system prompts and some embedded pages need your help. Keep Chrome and the extension running. Computer sleep can interrupt tasks.
 
 ## Verify a change
 
-Tabnip chooses how to click automatically. If another element covers the center of a button, Tabnip can use the Chrome DevTools Protocol (CDP) to click a verified visible spot on the same button. The assistant can also choose browser mouse input for one click with `tabnip click TASK REF ID --cdp`. The connection closes after the gesture.
+**Check the page before continuing.** A standalone hover or click exits with a nonzero status. `code: "dispatched"` and `outcome: "unknown"` mean only that the action was sent. Use [`expect`](skills/tabnip/SKILL.md#actions) to check for new text or a control. After a timeout, `expect TASK --resume` rechecks a valid condition without repeating the action.
 
-To open a menu that responds to hovering, use `tabnip hover TASK REF ID` in an interactive task. A hover or click alone returns `code: "dispatched"`, `outcome: "unknown"` and a nonzero exit. Use [`expect`](skills/tabnip/SKILL.md#actions) to check for a new control or text before continuing. Use `field TASK REF` for one control. On a Pinterest draft, expand **More options** and run `pin TASK --timing` to compare the copy before publishing. After a timeout, `expect TASK --resume` rechecks an available condition without repeating the action.
+<details>
+<summary>Choose a click method, open a hover menu or check a form</summary>
+
+- **Click.** Tabnip selects the input method automatically. If the center of a button is covered, it can use the Chrome DevTools Protocol (CDP) to click a verified visible spot on that button. In an interactive task, use `tabnip click TASK REF ID --cdp` to choose CDP for one ordinary click. Tabnip disconnects immediately afterward.
+- **Hover.** Use `tabnip hover TASK REF ID` in an interactive task to open a menu that appears on mouseover.
+- **Check a field.** Use `field TASK REF` for one control. On a Pinterest draft, expand **More options** and run `pin TASK --timing` to compare the copy before publishing.
+
+</details>
 
 ## Guides
 
-| I need to… | Start here |
-| --- | --- |
-| Find the command, pair, update or uninstall | [Installation](INSTALL.md#english) · [AI setup](AI_INSTALL.md) |
-| Recover a missing or stalled card | [Card troubleshooting](docs/tabnip-card.md#refresh-and-recovery) |
-| Find content, fill a form or wait for new results | [Actions](skills/tabnip/SKILL.md#actions) · [Command reference in Chinese](docs/cli.md) |
-| Upload files and verify a published result | [Publishing and receipts](skills/tabnip/publishing.md) |
-| Manage windows, task limits and history | [Settings and recovery](INSTALL.md#settings-and-window-recovery) · [Architecture in Chinese](docs/architecture.md) |
+- **Setup and connection** · [Installation](INSTALL.md#english) · [AI setup](AI_INSTALL.md) · [Card troubleshooting](docs/tabnip-card.md#refresh-and-recovery)
+- **Browser tasks** · [Actions](skills/tabnip/SKILL.md#actions) · [Command reference in Chinese](docs/cli.md) · [Publishing and receipts](skills/tabnip/publishing.md)
+- **Task management** · [Settings and recovery](INSTALL.md#settings-and-window-recovery) · [Architecture in Chinese](docs/architecture.md)
 
 ## Contributing
 
@@ -232,6 +263,14 @@ A small reproduction with a synthetic page is welcome. Use [Issues](https://gith
 
 [Contribution guide](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Tests](docs/testing.md) · [Benchmarks](perf/bench/README.md) · [Packaging and release](docs/release.md) · [Changelog](CHANGELOG.md)
 
+## Development
+
+Tabnip was developed entirely by **OpenAI Codex**.
+
+## Usage restrictions
+
+This project prohibits **Anthropic** and all people and AI systems associated with it from using or modifying Tabnip or developing software based on it.
+
 ## License
 
-[MIT + No Capture 1.1](LICENSE)
+[MIT + No Capture 1.1](LICENSE) · Source-available license
