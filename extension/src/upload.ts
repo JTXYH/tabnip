@@ -2,7 +2,12 @@ import type { PageInput, PageOutput } from './page.js'
 
 type FileInfo = { name: string; size: number; modified: number | null }
 export type UploadChunk = { sequence: number; data: string; last: boolean; file?: FileInfo }
-export type PrepareUpload = (files: File[], notice?: string) => (() => void) | 'duplicate' | undefined
+// Recording the one selection returns a way to mark a synchronous rejection
+// without exporting a File, a selector or any document proof.
+export type PrepareUpload = (
+  files: File[],
+  notice?: string,
+) => (() => () => boolean) | 'duplicate' | undefined
 
 export function isUploadChunk(value: unknown): value is UploadChunk {
   if (!value || typeof value !== 'object') return false
@@ -40,7 +45,11 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
     href: string
     entries: Map<
       string,
-      { element: HTMLElement; isCurrent?: () => boolean; prepareUpload?: PrepareUpload }
+      {
+        element: HTMLElement
+        isCurrent?: (checkAccount?: boolean) => boolean
+        prepareUpload?: PrepareUpload
+      }
     >
     transfer?: Transfer
   }
@@ -56,7 +65,7 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
   if (!cache || cache.view !== input.view || cache.href !== location.href) return stale
   const entry = cache.entries.get(input.ref)
   const target = entry?.element
-  if (!(target instanceof HTMLInputElement) || target.type !== 'file' || !entry?.isCurrent?.())
+  if (!(target instanceof HTMLInputElement) || target.type !== 'file' || !entry?.isCurrent?.(chunk.last))
     return stale
   if (input.deadline !== undefined && Date.now() > input.deadline) return stale
   if (chunk.sequence === 0) cache.transfer = { ref: input.ref, next: 0, files: [] }
@@ -150,7 +159,7 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
     return { ok: false, code: 'unknown' }
   target.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
   target.dispatchEvent(new Event('change', { bubbles: true }))
-  record()
+  const rejected = record()
   // Selection is the only effect under our control. A site may consume,
   // reject or replace the picker synchronously or on its next render.
   await new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -164,6 +173,8 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
     state.files.some((file, i) => target.files?.[i] !== file)
   )
     return { ok: false, code: 'unknown' }
-  if (target.matches('[aria-invalid="true"],:invalid')) return { ok: false, code: 'upload_failed' }
+  if (target.matches('[aria-invalid="true"],:invalid')) {
+    return { ok: false, code: rejected() ? 'upload_failed' : 'unknown' }
+  }
   return { ok: true }
 }

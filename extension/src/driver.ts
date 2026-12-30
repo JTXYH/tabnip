@@ -3,6 +3,7 @@ import { compact, runBatch } from './batch.js'
 import { checkpoint, conclude, lastActionStep, phaseOf, unverified } from './outcome.js'
 import type { PageInput } from './page.js'
 import { isUploadChunk } from './upload.js'
+import { Verification, studioOrigin, taskDigest, videoIdPattern } from './verification.js'
 import { motionFor, setMotion, type Motion } from './motion.js'
 import {
   deadline,
@@ -27,7 +28,6 @@ import {
   integer,
   isExpectation,
   isRequest,
-  matchingControls,
   random,
   safeNavigation,
   safeSummary,
@@ -118,7 +118,20 @@ function controlKind(role: string): Box['kind'] {
 
 function isSubmission(control: Control, expected?: Evidence) {
   if (expected && 'submitted' in expected) return true
-  if (control.submitter === true && (!expected || control.role === 'link')) return true
+  if (control.submitter === true) return true
+  if (control.submitter === 'post-form') {
+    // An expectation describes a proposed check. It cannot supply the missing
+    // purpose of an arbitrary form submitter, including a formmethod override.
+    if (expected && 'account' in expected && control.accountSwitch && expected.account === control.label)
+      return false
+    return !(
+      expected &&
+      'saved' in expected &&
+      /^(?:save(?: draft| changes| as draft)?|保存(?:草稿|更改|修改)?|另存为草稿|儲存(?:草稿|變更)?|另存為草稿)$/iu.test(
+        control.label,
+      )
+    )
+  }
   // A same-origin link can open the composer and share its label with
   // the final button. Only button-like controls need the name fallback.
   if (control.role === 'link' && !control.submitter) return false
@@ -161,7 +174,13 @@ export class Driver {
   private seq = 0
   private queue = Promise.resolve()
   private queued = 0
-  private checking?: { id: string; until: number; abort: AbortController; reading?: boolean }
+  private checking?: {
+    id: string
+    until: number
+    abort: AbortController
+    reading?: boolean
+    refreshId?: string
+  }
   private pendingPlan?: Promise<void>
   private batching?: string
   fillId?: string
@@ -180,6 +199,11 @@ export class Driver {
   }
   get waiting() {
     return Boolean(this.waiter)
+  }
+  get refreshId() {
+    const check = this.checking
+    if (check && !check.abort.signal.aborted && Date.now() <= check.until) return check.refreshId
+    return
   }
 
   // One animation tail per task. New work supersedes it immediately, without
@@ -342,9 +366,9 @@ export class Driver {
       : { ok: true, state: 'idle', extensionVersion: this.version }
   }
 
-  private async save(publish = true, step?: Step) {
+  private async save(publish = true, step?: Step, snapshot = this.task) {
     try {
-      await this.hooks.save(this.task)
+      await this.hooks.save(snapshot)
     } catch {
       // Never dispatch or acknowledge an unrecorded transition. Recovery
       // from persisted session storage also requires an explicit return.
@@ -365,6 +389,31 @@ export class Driver {
     }
     if (step && this.task?.page) this.record(this.task, step)
     if (publish) this.hooks.changed()
+  }
+
+  // Commit the result and release together. During the write, a concurrent
+  // finish, handoff or storage failure must still see the original lock.
+  private async resolvePending(
+    task: Task,
+    key: 'pendingUpload' | 'pendingSubmission',
+    lastOperation: NonNullable<Task['lastOperation']>,
+    guard: Guard,
+  ) {
+    const pending = task[key]
+    if (!pending || pending === true) throw new Unsafe('interrupted')
+    const next: Task = { ...task, phase: 'running', lastOperation }
+    delete next[key]
+    if (lastOperation.phase === 'submitted' && 'studio' in pending)
+      next.submittedVideos = [...(task.submittedVideos ?? []), pending.studio]
+    if (lastOperation.phase === 'submitted' && 'receipt' in pending && pending.draftDigest)
+      next.submittedDrafts = [...(task.submittedDrafts ?? []), pending.draftDigest]
+    await this.save(false, undefined, next)
+    guard()
+    if (pending !== task[key]) throw new Unsafe('interrupted')
+    delete task[key]
+    if (next.submittedVideos) task.submittedVideos = next.submittedVideos
+    if (next.submittedDrafts) task.submittedDrafts = next.submittedDrafts
+    task.lastOperation = lastOperation
   }
 
   private clearView() {
@@ -445,6 +494,8 @@ export class Driver {
       await this.hooks.save(undefined)
       return
     }
+    if (saved.pendingSubmission && saved.lastOperation?.phase === 'dispatched')
+      saved.lastOperation.phase = 'unknown'
     this.task = saved
     this.expireAt(saved)
     if (saved.phase !== 'human') {
@@ -957,38 +1008,41 @@ export class Driver {
       const loading =
         confirming ||
         !pin ||
+        result.assetLoading ||
         fields.some((key) => {
           const field = pin[key]
           return field.status === 'unavailable' && field.reason === 'loading'
         })
       const settling =
-        pin &&
-        fields.some((key) => {
-          if (
-            key !== 'title' &&
-            key !== 'description' &&
-            key !== 'board' &&
-            !(pin.view !== 'detail' && key === 'destination') &&
-            !(key === 'altText' && (pin.view === 'create' || result.expanded))
-          )
-            return false
-          const field = pin[key]
-          if (field.status === 'empty') return key !== 'destination'
-          return (
-            field.status === 'unavailable' &&
-            (field.reason === 'not_visible' || field.reason === 'not_exposed')
-          )
-        })
-      // In the edit dialog the board picker mounts separately, even after
-      // the saved text and blank link have appeared. Allow one more retry
-      // interval for this case only. A rendered board never incurs a wait.
+        result.assetSettling ||
+        (pin &&
+          fields.some((key) => {
+            if (
+              key !== 'title' &&
+              key !== 'description' &&
+              key !== 'board' &&
+              !(pin.view !== 'detail' && key === 'destination') &&
+              !(key === 'altText' && (pin.view === 'create' || result.expanded))
+            )
+              return false
+            const field = pin[key]
+            if (field.status === 'empty') return key !== 'destination'
+            return (
+              field.status === 'unavailable' &&
+              (field.reason === 'not_visible' || field.reason === 'not_exposed')
+            )
+          }))
+      // A saved editor can restore the entire media region or board picker
+      // separately, even after the document is complete. Allow one more
+      // retry interval within the original budget, without delaying ready data.
       const latePicker =
         pin?.view === 'edit' &&
         pin.title.status === 'value' &&
         pin.description.status === 'value' &&
         pin.board.status === 'unavailable' &&
         pin.board.reason === 'not_exposed'
-      const settleUntil = stableSince + protocolLimits.readRetryMaxMs * (latePicker ? 2 : 1)
+      const settleUntil =
+        stableSince + protocolLimits.readRetryMaxMs * (latePicker || result.assetSettling ? 2 : 1)
       // A previously observed picker on this exact Pin is a reason to
       // wait for the first asynchronous mount, not to combine receipts.
       const openingPicker =
@@ -1351,9 +1405,12 @@ export class Driver {
             this.show(t)
             return answer({ ...this.status(), ...fail(reason) })
           }
-          // The tab can start loading between lookup and dispatch. Loading is
-          // reported before browser mutation, and a reserved action stays spent.
+          // The tab can start loading between lookup and dispatch.
           if (reason === 'loading' && t.phase === 'running') {
+            // The browser only reports loading for a write before injection.
+            // The reservation stays spent, but there is no receipt to wait for.
+            if (raw.op === 'click') delete t.pendingSubmission
+            if (raw.op === 'upload') delete t.pendingUpload
             if (generation === this.fence) {
               this.show(t, 'loading')
               // A batch may still be waiting for this document to finish.
@@ -1498,7 +1555,10 @@ export class Driver {
       return fail('stale')
     const expected =
       evidence(m.args.expected) && 'uploaded' in m.args.expected ? m.args.expected : undefined
-    if (expected && chunk.last) {
+    const count = (chunk.sequence ? (seen.upload?.count ?? 0) : 0) + (chunk.file ? 1 : 0)
+    const pin = t.origin === 'https://www.pinterest.com' || t.origin === 'https://pinterest.com'
+    let pinDraft: string | undefined
+    if ((expected || pin) && chunk.last) {
       if (
         chunk.sequence &&
         (seen.upload?.action !== action ||
@@ -1508,15 +1568,24 @@ export class Driver {
         return fail('stale')
       const before = await this.pages.execute(
         t.page,
-        { mode: 'check', origin: t.origin, view: seen.page.view, ref, expected, inspect: true },
+        {
+          mode: 'check',
+          origin: t.origin,
+          view: seen.page.view,
+          ref,
+          expected,
+          inspect: true,
+          ...(pin ? { uploadCount: count } : {}),
+        },
         guard,
         seen.documentId,
       )
       guard()
       if (before.documentId !== seen.documentId || before.verified) return fail('stale')
       if (!before.ok) return fail(before.code ?? 'unknown')
+      if (pin && count === 1 && before.pinDraft && /^[a-f0-9]{64}$/.test(before.pinDraft))
+        pinDraft = before.pinDraft
     }
-    const count = (chunk.sequence ? (seen.upload?.count ?? 0) : 0) + (chunk.file ? 1 : 0)
     if (chunk.sequence === 0) {
       if (t.actions.length >= (t.maxActions ?? defaults.maxActions)) return fail('limit')
       t.actions.push(action)
@@ -1530,7 +1599,13 @@ export class Driver {
     }
     // Reserve the check before the only frame that can select files. A lost
     // reply may leave no live observation, even in the same document.
-    if (chunk.last) t.pendingUpload = { view: seen.page.view, documentId: seen.documentId, count }
+    if (chunk.last)
+      t.pendingUpload = {
+        view: seen.page.view,
+        documentId: seen.documentId,
+        count,
+        ...(pinDraft ? { pinDraft } : {}),
+      }
     if (!chunk.sequence || chunk.last) {
       t.lastOperation = { op: 'upload', phase: chunk.last ? 'unknown' : 'transferring', done: 0 }
       await this.save(false)
@@ -1554,8 +1629,14 @@ export class Driver {
       )
       guard()
       if (!result.ok) {
-        if (
-          result.code === 'upload_failed' ||
+        if (result.code === 'upload_failed' && chunk.last)
+          await this.resolvePending(
+            t,
+            'pendingUpload',
+            checkpoint('upload', fail('upload_failed')),
+            guard,
+          )
+        else if (
           result.code === 'blocked' ||
           result.code === 'stale' ||
           result.code === 'duplicate_file'
@@ -1564,8 +1645,9 @@ export class Driver {
         return fail(result.code ?? 'unknown')
       }
       if (chunk.last) {
-        if (!expected) delete t.pendingUpload
-        t.lastOperation = { op: 'upload', phase: 'selected', done: 1 }
+        const selected = { op: 'upload', phase: 'selected', done: 1 } as const
+        if (!expected) await this.resolvePending(t, 'pendingUpload', selected, guard)
+        else t.lastOperation = selected
         this.record(t, 'upload')
         this.hooks.changed('activity')
       } else {
@@ -1606,10 +1688,16 @@ export class Driver {
       if (op === 'select' && control.role !== 'select' && !control.options?.includes(String(value)))
         return fail('scope')
     }
-    const expected = m.id === this.batching && evidence(m.args.expected) ? m.args.expected : undefined
+    const direct = op === 'click' && m.args.inputMode === 'cdp'
+    const expected =
+      m.id === this.batching && evidence(m.args.expected)
+        ? m.args.expected
+        : op === 'click' && control?.accountSwitch && !direct && !this.batching
+          ? { account: control.label }
+          : undefined
     const submission = op === 'click' && control && isSubmission(control, expected)
     if (t.pendingSubmission || t.pendingUpload) return fail('unknown')
-    const direct = op === 'click' && m.args.inputMode === 'cdp'
+    if (submission && expected && !('submitted' in expected)) return fail('blocked')
     if (direct && (submission || expected)) return fail('blocked')
     // A timeout alone never queues another gesture. Only a fresh, authorized
     // action can use this hint and the page must still match the same node.
@@ -1625,7 +1713,47 @@ export class Driver {
         : undefined
     if (submission && m.id === this.batching && (this.baseline || m.args.unresolved))
       return fail('unknown')
-    if (submission) t.pendingSubmission = true
+    let studioVideoId: string | undefined
+    if (submission && control) {
+      const draftScope = t.origin === studioOrigin ? undefined : await taskDigest(t, 'draft')
+      guard()
+      const before = await this.pages.execute(
+        t.page,
+        {
+          mode: 'check',
+          origin: t.origin,
+          view: seen.page.view,
+          ref: control.ref,
+          inspect: true,
+          submission: true,
+          ...(draftScope ? { draftScope } : {}),
+        },
+        guard,
+        seen.documentId,
+      )
+      guard()
+      if (!before.ok) return fail(before.code ?? 'stale')
+      if (before.documentId !== seen.documentId) return fail('stale')
+      const binding = { view: seen.page.view, documentId: seen.documentId }
+      if (t.origin === studioOrigin) {
+        studioVideoId = before.studioVideoId
+        if (!studioVideoId || !videoIdPattern.test(studioVideoId)) return fail('stale')
+        const studio = await taskDigest(t, studioVideoId)
+        guard()
+        if (t.submittedVideos?.includes(studio)) return fail('duplicate')
+        t.pendingSubmission = { studio, ...binding }
+      } else {
+        const { draftDigest } = before
+        if (draftDigest !== undefined && !/^[a-f0-9]{64}$/.test(draftDigest)) return fail('stale')
+        if (draftDigest && t.submittedDrafts?.includes(draftDigest)) return fail('duplicate')
+        t.pendingSubmission = {
+          receipt: true,
+          ...binding,
+          ...(draftDigest ? { draftDigest } : {}),
+          ...(before.editorPath === true ? { editorPath: true } : {}),
+        }
+      }
+    }
     t.lastOperation = { op, phase: 'unknown', done: (this.progress?.step ?? 1) - 1 }
     // Reserve the unique action before dispatch. On failure it stays spent.
     this.observation = undefined
@@ -1643,6 +1771,7 @@ export class Driver {
           expected,
           ...(direct ? { forcePointer: true } : {}),
           ...(submission ? { submission: true } : {}),
+          ...(studioVideoId ? { studioVideoId } : {}),
           ...(retryView ? { retryView } : {}),
           origin: t.origin,
           view: seen.page.view,
@@ -1667,7 +1796,12 @@ export class Driver {
     const tags = receipt?.tags
     // For clicks these rejections happen before el.click(). Never clear a
     // reservation on a transport failure or on an ambiguous later response.
-    if (submission && (result.code === 'stale' || result.code === 'blocked')) delete t.pendingSubmission
+    if (
+      submission &&
+      !result.ok &&
+      (result.code === 'stale' || result.code === 'blocked' || result.code === 'duplicate')
+    )
+      delete t.pendingSubmission
     if (result.code === 'stale') {
       this.show(t)
       return { ...fail('stale'), ...tags, ...mouse }
@@ -1684,7 +1818,13 @@ export class Driver {
     const dispatched = op === 'click' || op === 'hover' || op === 'open'
     t.lastOperation = {
       op,
-      phase: dispatched ? 'dispatched' : op === 'scroll' ? 'ready' : 'committed',
+      phase: submission
+        ? 'unknown'
+        : dispatched
+          ? 'dispatched'
+          : op === 'scroll'
+            ? 'ready'
+            : 'committed',
       done: index,
       ...(dispatched ? { dispatched: [index] } : {}),
     }
@@ -1716,6 +1856,54 @@ export class Driver {
     return result.scroll ? { ...this.status(), scroll: result.scroll } : { ...this.status(), ...tags }
   }
 
+  // This is a navigation, never a probe that can outlive a wait. Reserve it
+  // before dispatch, including across disconnects, and pin it to the document
+  // that originally sent Publish. The isolated reader rechecks the list again.
+  private async refreshStudio(t: Task, videoId: string, guard: Guard) {
+    const pending = t.pendingSubmission
+    const check = this.checking
+    if (
+      !check ||
+      !t.page ||
+      !t.interact ||
+      t.origin !== studioOrigin ||
+      t.pendingUpload ||
+      typeof pending !== 'object' ||
+      !('studio' in pending) ||
+      pending.refreshed ||
+      Date.now() >= check.until
+    )
+      return
+    pending.refreshed = true
+    await this.save(false)
+    guard()
+    if (Date.now() >= check.until) return
+    this.observation = undefined
+    check.refreshId = random(12)
+    try {
+      await this.pages.execute(
+        t.page,
+        {
+          mode: 'refreshStudio',
+          origin: t.origin,
+          view: pending.view,
+          studioVideoId: videoId,
+          refreshId: check.refreshId,
+          deadline: check.until,
+        },
+        guard,
+        pending.documentId,
+      )
+    } catch (e) {
+      // A GET can replace its own execution context before the reply arrives.
+      // Never retry it. Only new observations can prove the outcome.
+      if (e instanceof Unsafe && e.reason !== 'unknown' && e.reason !== 'loading') throw e
+    } finally {
+      delete check.refreshId
+    }
+    guard()
+  }
+
   private async expect(m: Request, latest = Infinity): Promise<Reply> {
     const t = this.task
     if (!t || t.id !== m.task || t.grant !== m.grant || !t.page) return fail('task')
@@ -1728,24 +1916,31 @@ export class Driver {
     // Only the authenticated task can supply the binding. No condition,
     // filename or URL from the caller can replace the original evidence.
     const upload = t.pendingUpload
+    const submission = typeof t.pendingSubmission === 'object' ? t.pendingSubmission : undefined
     if (upload && !batch && !resume) return fail('stale')
-    if (upload === true) return { ...this.status(), ...fail('unknown') }
-    const baseline: typeof this.baseline = upload ? { ...upload, viewport: false } : this.baseline
-    if (!baseline || (resume && !upload && !baseline.condition)) return fail('stale')
+    if (upload === true || t.pendingSubmission === true || (upload && submission))
+      return { ...this.status(), ...fail('unknown') }
+    const durable = upload ?? submission
+    const baseline: typeof this.baseline = durable ? { ...durable, viewport: false } : this.baseline
+    if (!baseline || (resume && !durable && !baseline.condition)) return fail('stale')
     const target = batch ? m.args.expected : resume ? baseline.condition : m.args.text
     const expected = isExpectation(target) ? target : undefined
     const seconds = m.args.useDefault === true ? this.limits.expectSeconds : m.args.seconds
-    if (!expected && !(upload && resume)) return fail('request')
+    if (!expected && !(durable && resume)) return fail('request')
+    const checkSubmission =
+      submission && (resume || (batch && evidence(expected) && 'submitted' in expected))
     if (!validLimit('expectSeconds', seconds)) return fail('request')
     const label =
       typeof expected === 'string' ? expected : expected && 'control' in expected ? expected.control : ''
-    const unmatched = upload
-      ? 'uploaded'
-      : evidence(expected)
-        ? evidenceKind(expected)
-        : displayValue(label) && !/(?:https?:\/\/|www\.|@|[?#]\S*=)/iu.test(label)
-          ? expected
-          : '[redacted]'
+    const unmatched = checkSubmission
+      ? 'submitted'
+      : upload
+        ? 'uploaded'
+        : evidence(expected)
+          ? evidenceKind(expected)
+          : displayValue(label) && !/(?:https?:\/\/|www\.|@|[?#]\S*=)/iu.test(label)
+            ? expected
+            : '[redacted]'
     // A standalone check did not know what to look for before dispatch.
     // A truncated baseline cannot establish that the text is new.
     if (!batch && !resume) {
@@ -1773,12 +1968,10 @@ export class Driver {
       // Only while an explicit expectation is pending. Yield between checks so
       // takeover and stop can cancel immediately without waiting for timeout.
       let delay: number = protocolLimits.readRetryMs
+      const verification = new Verification(t, baseline.documentId, expected, resume, !!checkSubmission)
       while (Date.now() <= end) {
         const loads = this.loads
-        let found = false
-        let attached = false
-        let urls: string[] | undefined
-        let failure: Reply | undefined
+        let reply: Reply | undefined
         await this.serial(async () => {
           guard()
           if (t.phase !== 'verify' || !t.page) throw new Unsafe('interrupted')
@@ -1791,86 +1984,81 @@ export class Driver {
                 view: baseline.view ?? '',
                 viewport: baseline.viewport,
                 expected,
-                ...(upload ? { uploadCount: upload.count, resumeUpload: resume } : {}),
+                ...(upload
+                  ? { uploadCount: upload.count, resumeUpload: resume, pinDraft: upload.pinDraft }
+                  : {}),
+                ...(checkSubmission ? { submission: true } : {}),
               },
               guard,
               abort.signal,
               end,
             )
             guard()
-            if (!result) return
-            const newDocument = result.documentId !== baseline.documentId
-            if (upload && newDocument) return
-            if (upload && result.code === 'upload_failed') {
-              delete t.pendingUpload
-              t.phase = 'running'
-              this.baseline = undefined
-              this.show(t)
-              failure = { ...this.status(), ...fail(result.code) }
+            const decision = await verification.observe(result)
+            guard()
+            if (Date.now() > end) return
+            if (motionFor(t) === 'loading' && result) this.show(t, 'verify')
+            if (!decision) {
+              if (verification.confirming) delay = protocolLimits.readRetryMs
               return
             }
-            if (motionFor(t) === 'loading') this.show(t, 'verify')
-            // After a full navigation the destination heading may be outside
-            // the restored viewport. Offscreen text on the old page is not evidence.
-            const page = result.page
-            attached = !!upload && resume && result.verified === 'attached'
-            const matches = upload
-              ? attached || result.verified === 'uploaded'
-              : typeof expected === 'string'
-                ? page?.text.includes(expected) || (newDocument && result.outsideViewport)
-                : evidence(expected)
-                  ? (!newDocument || 'account' in expected) &&
-                    result.verified === evidenceKind(expected) &&
-                    (!('submitted' in expected) || result.urls?.length === 1)
-                  : expected &&
-                    page &&
-                    !page.next &&
-                    !page.incompleteControls &&
-                    matchingControls(page, expected).length === 1
-            if (result.ok && matches) {
-              if (t.pendingSubmission && !(evidence(expected) && 'submitted' in expected)) {
-                t.phase = 'running'
-                this.show(t)
-                failure = { ...this.status(), ...fail('unknown') }
-                return
-              }
-              if (upload) delete t.pendingUpload
-              if (evidence(expected) && 'submitted' in expected) {
-                urls = result.urls
-                delete t.pendingSubmission
-              }
-              this.baseline = undefined
-              t.phase = 'running'
-              setMotion(t, 'verify')
-              this.settle(t)
-              await this.save(true, 'expect')
+            const { kind } = decision
+            if (kind === 'refresh') {
+              await this.refreshStudio(t, decision.videoId, guard)
+              delay = protocolLimits.readRetryMs
+              return
+            }
+            const release =
+              kind === 'submitted' || (kind === 'failed' && decision.code === 'submission_failed')
+                ? 'pendingSubmission'
+                : kind === 'uploaded' ||
+                    kind === 'attached' ||
+                    (kind === 'failed' && decision.code === 'upload_failed')
+                  ? 'pendingUpload'
+                  : undefined
+            if (release) {
+              const state = kind === 'failed' ? fail(decision.code) : { ok: true, outcome: kind }
+              await this.resolvePending(t, release, checkpoint('expect', state, t.lastOperation), guard)
               guard()
-              found = true
+            }
+            if (kind === 'failed') {
+              if (release) this.baseline = undefined
+              t.phase = 'running'
+              this.show(t)
+              if (!release) await this.save(false)
+              guard()
+              reply = { ...this.status(), ...fail(decision.code) }
+              return
+            }
+            this.baseline = undefined
+            t.phase = 'running'
+            setMotion(t, 'verify')
+            this.settle(t)
+            if (release) {
+              this.record(t, 'expect')
+              this.hooks.changed()
+            } else await this.save(true, 'expect')
+            guard()
+            reply = {
+              ...this.status(),
+              ...(upload ? { selected: upload.count } : {}),
+              ...baseline.mouse,
+              code: 'ready',
+              outcome: kind,
+              ...('videoId' in decision
+                ? { videoId: decision.videoId, visibility: 'public' as const }
+                : {}),
+              ...('urls' in decision ? { urls: decision.urls } : {}),
+              ...('sameDraft' in decision ? { sameDraft: decision.sameDraft } : {}),
             }
           } catch (e) {
             if (why(e) !== 'loading' && why(e) !== 'page_unavailable') throw e
+            verification.reset()
             if (generation === this.fence && motionFor(t) !== 'loading') this.show(t, 'loading')
           }
         })
         guard()
-        if (failure) return failure
-        if (found) {
-          const kind = upload
-            ? attached
-              ? 'attached'
-              : 'uploaded'
-            : evidence(expected)
-              ? evidenceKind(expected)
-              : 'ready'
-          return {
-            ...this.status(),
-            ...(upload ? { selected: upload.count } : {}),
-            ...baseline.mouse,
-            code: 'ready',
-            outcome: kind === 'account' ? 'ready' : kind,
-            ...(urls ? { urls } : {}),
-          }
-        }
+        if (reply) return reply
         // Probe once at the end of the last backoff instead of sleeping
         // through the entire tail of the configured expectation window.
         const left = end - Date.now()

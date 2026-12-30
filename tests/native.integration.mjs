@@ -199,6 +199,15 @@ async function updateClients(host, maxClients) {
   return sample.clients
 }
 
+// The length prefix and JSON payload can arrive in separate socket reads.
+async function socketReply(socket) {
+  const chunks = []
+  for await (const chunk of socket) chunks.push(chunk)
+  const data = Buffer.concat(chunks)
+  assert.equal(data.readUInt32LE(), data.length - 4)
+  return JSON.parse(data.subarray(4))
+}
+
 test('only paired extension updates can change the client limit from hello', async (t) => {
   const env = await environment({ maxClients: 1 })
   t.after(env.close)
@@ -214,9 +223,7 @@ test('only paired extension updates can change the client limit from hello', asy
   const socket = createConnection(join(env.root, host.profile + '.sock'))
   await once(socket, 'connect')
   socket.write(message({ v: 1, op: 'limits', auth: host.proof, maxClients: 0 }))
-  const chunks = []
-  for await (const chunk of socket) chunks.push(chunk)
-  assert.equal(JSON.parse(Buffer.concat(chunks).subarray(4)).code, 'request')
+  assert.equal((await socketReply(socket)).code, 'request')
 
   const args = ['start', 'https://example.org/', 'Test capacity']
   const first = env.cli(args)
@@ -411,9 +418,7 @@ test('one-time pairing, file modes, restricted client and conservative uninstall
   const socket = createConnection(join(e.root, e.profile + '.sock'))
   await once(socket, 'connect')
   socket.write(message({ v: 1, op: 'status', auth: hex(32) }))
-  const [data] = await once(socket, 'data')
-  assert.equal(JSON.parse(data.subarray(4)).code, 'unpaired')
-  socket.destroy()
+  assert.equal((await socketReply(socket)).code, 'unpaired')
   assert.equal((await e.cli(['pair'])).ok, false)
   e.confirm() // replay must be ignored, without disrupting the existing profile
   assert.equal((await e.cli(['uninstall'])).code, 'busy')
@@ -1112,9 +1117,7 @@ test('only the current extension port can confirm a new profile, without any ter
     const sock = createConnection(join(e.root, profile + '.sock'))
     await once(sock, 'connect')
     sock.end(message({ v: 1, op, request: pairRequest, auth: proof }))
-    const [data] = await once(sock, 'data')
-    assert.equal(JSON.parse(data.subarray(4)).code, 'unpaired')
-    sock.destroy()
+    assert.equal((await socketReply(sock)).code, 'unpaired')
   }
   assert.equal((await e.cli(['pair'])).code, 'unpaired')
   await assert.rejects(stat(join(e.root, profile + '.key')), { code: 'ENOENT' })
@@ -1331,6 +1334,103 @@ test('CLI checks positive proofs at the native boundary and refuses inconsistent
   for (const [args, response, data] of [
     [['expect', task, 'Ready', '2'], { ok: true }],
     [['expect', task, '--resume', '2'], { ok: true, code: 'ready', outcome: 'submitted' }],
+    [['expect', task, '--resume', '2'], { ok: true, code: 'ready', outcome: 'uploaded' }],
+    [
+      ['expect', task, '--resume', '2'],
+      { ok: false, code: 'upload_failed', outcome: 'uploaded', selected: 1 },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      { ok: false, code: 'timeout', outcome: 'attached', selected: 1 },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      { ok: true, code: 'ready', outcome: 'ready', submission: 'submitted', sameDraft: true },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      { ok: true, code: 'ready', outcome: 'ready', videoId: 'AbCdEf12345', visibility: 'public' },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      {
+        ok: true,
+        code: 'ready',
+        outcome: 'attached',
+        selected: 1,
+        urls: ['https://example.org/private?token=private'],
+      },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      { ok: false, code: 'submission_failed', outcome: 'failed', submission: 'unknown' },
+    ],
+    [
+      ['upload', task, 'r', 'contradiction', path],
+      { ok: true, code: 'upload_failed', selected: 1, outcome: 'selected' },
+    ],
+    [
+      ['upload', task, 'r', 'conflict', path],
+      { ok: true, code: 'timeout', selected: 1, outcome: 'selected' },
+    ],
+    [['expect', task, '--resume', '2'], { ok: false, code: 'submission_failed', outcome: 'timeout' }],
+    [
+      ['expect', task, '--resume', '2'],
+      {
+        ok: true,
+        code: 'ready',
+        outcome: 'submitted',
+        submission: 'submitted',
+        videoId: 'AbCdEf12345',
+        visibility: 'public',
+        currentUrl: 'https://example.org/private',
+      },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      { ok: true, code: 'ready', outcome: 'ready', upload: 'unknown' },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      {
+        ok: true,
+        code: 'ready',
+        outcome: 'submitted',
+        submission: 'submitted',
+        sameDraft: true,
+        urls: ['https://x.com/demo/status/7'],
+      },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      {
+        ok: true,
+        code: 'ready',
+        outcome: 'submitted',
+        submission: 'submitted',
+        urls: ['https://example.org/private?token=private'],
+      },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      { ok: true, code: 'ready', outcome: 'uploaded', selected: 1, upload: 'unknown' },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      { ok: true, code: 'ready', outcome: 'attached', selected: 1, visibility: 'public' },
+    ],
+    [
+      ['expect', task, '--resume', '2'],
+      {
+        ok: true,
+        code: 'ready',
+        outcome: 'submitted',
+        submission: 'submitted',
+        upload: 'unknown',
+        videoId: 'AbCdEf12345',
+        visibility: 'public',
+      },
+    ],
     [['upload', task, 'r', 'choose', path], { ok: true }],
     [
       ['upload', task, 'r', 'choose2', '--expect', 'Ready', path],
@@ -1373,6 +1473,33 @@ test('CLI checks positive proofs at the native boundary and refuses inconsistent
     const result = await call
     assert.equal(result.ok, false, args[0])
     assert.equal(result.outcome, 'unknown', args[0])
+    assert.doesNotMatch(JSON.stringify(result), /private|AbCdEf12345|sameDraft|visibility/)
+  }
+  for (const [args, data] of [
+    [['expect', task, '--resume', '2']],
+    [['batch', task, 'verified'], JSON.stringify(steps)],
+  ]) {
+    const call = e.cli(args, data)
+    e.reply(await e.receive(), {
+      ok: true,
+      outcome: 'submitted',
+      code: 'ready',
+      submission: 'submitted',
+      sameDraft: true,
+      ...(data
+        ? {
+            done: 2,
+            steps: [
+              { op: 'click', phase: 'dispatched' },
+              { op: 'expect', phase: 'submitted' },
+            ],
+          }
+        : {}),
+    })
+    const result = await call
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(result.sameDraft, true)
+    assert.equal(result.urls, undefined)
   }
 })
 
@@ -1387,10 +1514,15 @@ test('a repeated CLI finish verifies an exact closed-task receipt without a gran
   assert.equal(closing.grant, req.grant)
   e.reply(closing, { ok: true, kept: false })
   assert.equal((await first).kept, false)
+  const closed = { ok: true, kept: false, alreadyFinished: true, task }
   for (const response of [
-    { ok: true, kept: false, alreadyFinished: true, task },
+    closed,
+    { ...closed, submission: 'unknown' },
+    { ...closed, state: 'running' },
+    { ...closed, code: 'timeout' },
+    { ...closed, outcome: 'attached', selected: 1 },
     { ok: true, state: 'idle' },
-    { ok: true, kept: false, alreadyFinished: true, task: 'ffffffffffff' },
+    { ...closed, task: 'ffffffffffff' },
   ]) {
     const again = e.cli(['finish', task])
     const check = await Promise.race([e.receive(), again])
@@ -1400,7 +1532,7 @@ test('a repeated CLI finish verifies an exact closed-task receipt without a gran
     assert.equal(check.task, undefined)
     e.reply(check, response)
     const result = await again
-    assert.equal(result.ok, response.task === task)
+    assert.equal(result.ok, response === closed)
     if (result.ok) assert.deepEqual(result, { ok: true, kept: false, alreadyFinished: true })
   }
 })
@@ -1429,6 +1561,15 @@ test('finish requires an explicit close receipt before removing the task grant',
     { ok: true, kept: true },
     { ok: true, kept: false, state: 'running' },
     { ok: true, kept: false, task: 'ffffffffffff' },
+    { ok: true, kept: false, code: 'timeout' },
+    { ok: true, kept: false, code: 'unknown', alreadyFinished: true },
+    { ok: true, kept: false, alreadyFinished: 'false' },
+    { ok: true, kept: false, upload: 'uploaded' },
+    { ok: false, code: 'ended', state: 'running' },
+    { ok: false, code: 'ended', kept: false, upload: 'unknown' },
+    { ok: true, kept: false, submission: 'unknown' },
+    { ok: true, kept: false, outcome: 'attached', selected: 1 },
+    { ok: true, kept: false, submission: 'submitted', outcome: 'submitted', sameDraft: true },
     { ok: true, kept: false },
   ]) {
     const pending = e.cli(['finish', task])
@@ -1436,7 +1577,7 @@ test('finish requires an explicit close receipt before removing the task grant',
     assert.equal(closing.grant, req.grant)
     e.reply(closing, reply)
     const got = await pending
-    if (reply.kept === false && !reply.task && !reply.state) assert.equal(got.ok, true)
+    if (reply.kept === false && Object.keys(reply).length === 2) assert.equal(got.ok, true)
     else assert.deepEqual([got.ok, got.code, got.outcome], [false, 'unknown', 'unknown'])
   }
 })

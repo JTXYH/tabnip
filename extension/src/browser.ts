@@ -703,7 +703,22 @@ export const browser: PageBridge = {
         const { tab } = await check(page, input.origin)
         guard()
         return tab.url
+      }).catch((error: unknown) => {
+        // Loading here is after injection. The page may have navigated in
+        // response to the write, so keep its pending receipt and never retry.
+        if (!reading && error instanceof Unsafe && error.reason === 'loading')
+          throw new Unsafe('unknown')
+        throw error
       })
+      // The one-shot Studio list navigation deliberately keeps its URL.
+      // Losing its own frame is inconclusive even if the GET already finished.
+      if (
+        input.mode === 'refreshStudio' &&
+        initialUrl &&
+        initialUrl === current &&
+        documentId === done.documentId
+      )
+        throw new Unsafe('unknown')
       // A null script result alone is not evidence of a redirect.
       if (input.mode !== 'check' || documentId) {
         if (

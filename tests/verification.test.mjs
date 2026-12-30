@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { Verification, studioOrigin, taskDigest } from '../dist/extension/verification.js'
+
+const original = { view: 'v', documentId: 'page' }
+const observation = { documentId: 'page', ok: true }
+const video = 'AbCdEf12345'
+const other = 'OtherVid999'
+const publisher = { ...original, receipt: true, editorPath: true }
+const post = { ...observation, verified: 'submitted', sameDraft: true }
+const rejected = { documentId: 'page', ok: false, code: 'submission_failed' }
+const visible = { ...observation, studioPublic: [video] }
+const stale = { ...observation, studioRefresh: video }
+const failed = { ...observation, studioFailed: [video] }
+const upload = { ...original, count: 1 }
+const site = 'https://writing.example.test:8443'
+const pin = 'https://www.pinterest.com'
+
+function* combinations(...sets) {
+  if (!sets.length) {
+    yield []
+    return
+  }
+  const [first, ...rest] = sets
+  for (const value of first) for (const suffix of combinations(...rest)) yield [value, ...suffix]
+}
+
+async function studio() {
+  const task = { id: 'one', origin: studioOrigin, interact: true }
+  task.pendingSubmission = { ...original, studio: await taskDigest(task, video) }
+  return task
+}
+
+const start = (task) =>
+  new Verification(task, original.documentId, undefined, true, !!task.pendingSubmission)
+
+test('every interrupted pair of observations needs a fresh complete pair in the same document', async () => {
+  const drafts = { origin: site, pendingSubmission: publisher }
+  const youtube = await studio()
+  const events = [
+    undefined,
+    observation,
+    { ...visible, studioFailed: [video] },
+    { ...post, code: 'submission_failed' },
+    { ...visible, studioPublic: [other] },
+    { ...observation, verified: 'ready' },
+    { ...observation, verified: 'uploaded' },
+    { ...observation, ok: false, code: 'loading' },
+    'cancel',
+    'reconnect',
+  ]
+  const pairs = [
+    [youtube, visible, 'submitted'],
+    [youtube, stale, 'refresh'],
+    [drafts, post, 'submitted'],
+    [drafts, rejected, 'failed'],
+  ]
+  for (const [[task, proof, outcome], interruption] of combinations(pairs, events)) {
+    let check = start(task)
+    assert.equal(await check.observe(proof), undefined)
+    if (interruption === 'cancel') check.reset()
+    else if (interruption === 'reconnect') check = start(structuredClone(task))
+    else assert.equal(await check.observe(interruption), undefined)
+    assert.equal(await check.observe(proof), undefined)
+    assert.equal((await check.observe(proof))?.kind, outcome)
+  }
+})
+
+test('a wait cannot apply an old decision to a replacement operation even with the same labels', async () => {
+  for (const task of [
+    await studio(),
+    { origin: site, pendingSubmission: publisher },
+    { origin: site, pendingUpload: upload },
+  ]) {
+    const check = start(task)
+    const key = task.pendingUpload ? 'pendingUpload' : 'pendingSubmission'
+    const proof = task.pendingUpload
+      ? { ...observation, verified: 'uploaded' }
+      : task.origin === studioOrigin
+        ? visible
+        : post
+    if (task.pendingSubmission) assert.equal(await check.observe(proof), undefined)
+    task[key] = structuredClone(task[key])
+    assert.equal(await check.observe(proof), undefined)
+    assert.equal(await check.observe(proof), undefined)
+  }
+})
+
+test('all orderings of Studio public, stale, loading, unrelated and conflicting observations are safe', async () => {
+  const task = await studio()
+  const samples = {
+    P: visible,
+    Q: { ...visible, documentId: 'next' },
+    D: stale,
+    C: { ...visible, ...stale },
+    X: { ...visible, studioPublic: [other] },
+    L: undefined,
+    U: observation,
+  }
+  let positives = 0
+  for (const sequence of combinations(...Array(3).fill(Object.keys(samples)))) {
+    const check = start(task)
+    let prefix = ''
+    for (const event of sequence) {
+      prefix += event
+      const result = await check.observe(samples[event])
+      const pair = prefix.slice(-2)
+      const expected = pair === 'DD' ? 'refresh' : ['PP', 'QQ'].includes(pair) ? 'submitted' : undefined
+      assert.equal(result?.kind, expected, prefix)
+      if (result) {
+        positives++
+        assert.equal(result.videoId, video)
+        break
+      }
+    }
+  }
+  assert.equal(positives, 39)
+  assert.equal(task.pendingSubmission.refreshed, undefined)
+})
+
+test('neither a wrong task nor a simultaneous verdict can publish or release the pending video', async () => {
+  const task = await studio()
+  for (const bad of [
+    { ...visible, ...failed },
+    { ...failed, ...stale },
+    { ...visible, ...stale },
+    { ...visible, verified: 'attached' },
+    { ...visible, code: 'upload_failed' },
+    { ...visible, ok: false },
+    { ...visible, urls: ['https://youtu.be/' + video] },
+  ]) {
+    const check = start(task)
+    for (let i = 0; i < 3; i++) assert.equal(await check.observe(bad), undefined)
+  }
+  for (const changed of [
+    { ...task, id: 'two' },
+    { ...task, origin: site },
+    { ...task, pendingSubmission: true },
+    { ...task, pendingUpload: upload },
+  ]) {
+    const check = start(changed)
+    for (const event of [visible, visible, failed, stale, stale])
+      assert.equal(await check.observe(event), undefined)
+  }
+  for (const changed of [
+    { ...task, interact: false },
+    { ...task, pendingSubmission: { ...task.pendingSubmission, refreshed: true } },
+  ]) {
+    const check = start(changed)
+    for (const event of [stale, stale, stale]) assert.equal(await check.observe(event), undefined)
+  }
+  assert.equal((await start(task).observe(failed))?.code, 'submission_failed')
+})
+
+test('an upload outcome is scoped to one selection, with only a matching saved Pin allowed across pages', async () => {
+  const digest = 'a'.repeat(64)
+  const verdicts = {
+    attached: { ...observation, verified: 'attached' },
+    uploaded: { ...observation, verified: 'uploaded' },
+    failed: { ...observation, ok: false, code: 'upload_failed' },
+  }
+  let positives = 0
+  const bool = [true, false]
+  for (const [origin, count, resume, [outcome, event], changed, binding, withSubmission] of combinations(
+    [site, pin],
+    [0, 1, 2],
+    bool,
+    Object.entries(verdicts),
+    bool,
+    [undefined, digest, 'b'.repeat(64)],
+    bool,
+  )) {
+    const task = {
+      origin,
+      pendingUpload: { ...original, count, pinDraft: digest },
+      ...(withSubmission ? { pendingSubmission: publisher } : {}),
+    }
+    const check = new Verification(
+      task,
+      'page',
+      resume ? undefined : { uploaded: 'Done' },
+      resume,
+      false,
+    )
+    const result = await check.observe({
+      ...event,
+      documentId: changed ? 'next' : 'page',
+      pinDraft: binding,
+    })
+    if (result) {
+      positives++
+      assert.equal(result.kind, outcome)
+      assert.ok(count > 0 && !withSubmission)
+      if (outcome === 'attached') assert.ok(resume && count === 1 && !changed)
+      if (changed) assert.ok(resume && count === 1 && origin === pin && binding === digest)
+      else assert.equal(binding, undefined)
+    }
+  }
+  assert.equal(positives, 20)
+})
+
+test('stale, unsolicited and contradictory receipts are never a substitute for the original operation', async () => {
+  const unbound = start({ origin: site, pendingSubmission: { ...original, receipt: true } })
+  assert.equal(await unbound.observe(post), undefined)
+  assert.equal(await unbound.observe(post), undefined)
+  for (const [task, result] of combinations(
+    [
+      { origin: site, pendingUpload: true },
+      { origin: site, pendingSubmission: true },
+      { origin: site },
+      { origin: site, pendingUpload: upload },
+      { origin: site, pendingSubmission: publisher },
+    ],
+    [
+      { ...post, urls: [site + '/articles/3571'] },
+      { ...post, documentId: 'new' },
+      { ...post, ok: false, code: 'submission_failed' },
+      { ...post, studioPublic: [video] },
+      { ...observation, verified: 'attached', code: 'upload_failed' },
+      { ...observation, verified: 'uploaded', ok: false, code: 'upload_failed' },
+      { ...observation, verified: 'uploaded', sameDraft: true },
+      { ...observation, verified: 'submitted', urls: ['https://other.example.test/articles/3571'] },
+      { ...observation, verified: 'submitted', urls: [site + '/private?token=secret'] },
+    ],
+  )) {
+    const check = start(task)
+    for (let i = 0; i < 2; i++)
+      assert.equal(await check.observe(result), undefined, JSON.stringify([task, result]))
+  }
+})

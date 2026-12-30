@@ -82,7 +82,9 @@ export function conclude(op: Operation, result: Reply, steps?: OperationStep[]):
 }
 
 export function checkpoint(op: Operation, result: Reply, prior?: Checkpoint): Checkpoint {
-  const phase = result.code === 'dispatched' ? 'dispatched' : phaseOf(op, result)
+  // Preserve delivery as a step index, separately from the submission outcome.
+  const sent = result.code === 'dispatched'
+  const phase = sent && !result.submission ? 'dispatched' : phaseOf(op, result)
   if (prior && op === 'expect') {
     return {
       op,
@@ -93,11 +95,13 @@ export function checkpoint(op: Operation, result: Reply, prior?: Checkpoint): Ch
     }
   }
   const dispatched =
-    result.dispatched ?? result.steps?.flatMap((step, i) => (step.phase === 'dispatched' ? [i + 1] : []))
+    result.dispatched ??
+    result.steps?.flatMap((step, i) => (step.phase === 'dispatched' ? [i + 1] : [])) ??
+    (sent && result.submission ? [1] : undefined)
   return {
     op,
     phase,
-    done: result.done ?? (result.ok || phase === 'dispatched' ? 1 : 0),
+    done: result.done ?? (result.ok || sent ? 1 : 0),
     ...(result.at ? { at: result.at } : {}),
     ...(dispatched?.length ? { dispatched } : {}),
   }

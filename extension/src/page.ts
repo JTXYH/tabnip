@@ -19,6 +19,9 @@ export interface PageInput {
   // These flags are set by the task driver, never read from a page.
   forcePointer?: boolean
   submission?: boolean
+  draftScope?: string
+  studioVideoId?: string
+  refreshId?: string
   retryView?: string
   // Internal re-check only. The native protocol never accepts a pixel position.
   pointerPhase?: 'move' | 'press' | 'release'
@@ -33,13 +36,14 @@ export interface PageInput {
   forAction?: boolean
   matchLabel?: string
   expected?: Expectation
-  mode: 'read' | 'check' | 'receipt' | 'upload' | Action
+  mode: 'read' | 'check' | 'receipt' | 'upload' | 'refreshStudio' | Action
   detail?: 'links' | 'media' | 'pin' | 'field'
   timing?: boolean
   inspect?: boolean
   upload?: UploadChunk
   uploadCount?: number
   resumeUpload?: boolean
+  pinDraft?: string
   origin: string
   view: string
   ref?: string
@@ -56,6 +60,14 @@ export interface PageOutput extends TagReceipt, MouseInput {
   scroll?: ScrollResult
   // Internal candidates for the worker's navigation policy, never CLI data.
   links?: Record<string, string>
+  // Internal Studio evidence. The worker compares the reserved video's
+  // digest before reporting a result. Other video IDs never reach the CLI.
+  studioVideoId?: string
+  studioPublic?: string[]
+  studioFailed?: string[]
+  studioRefresh?: string
+  draftDigest?: string
+  editorPath?: true
   code?:
     | 'scope'
     | 'stale'
@@ -68,16 +80,23 @@ export interface PageOutput extends TagReceipt, MouseInput {
     | 'pin_unavailable'
     | 'pin_ambiguous'
     | 'pin_changed'
+    | 'duplicate'
     | 'duplicate_file'
+    | 'submission_failed'
     | 'upload_failed'
     | 'no_media'
     | 'media_unavailable'
   urls?: string[]
+  sameDraft?: true
   field?: FieldReceipt
   verified?: 'account' | 'submitted' | 'saved' | 'uploaded' | 'attached'
   currentUrl?: string
   pin?: PinReceipt
+  // Internal, bound to a single selection. Never forwarded to the CLI.
+  pinDraft?: string
   expanded?: boolean
+  assetLoading?: true
+  assetSettling?: true
   // A parser-blocking script can hold readyState at loading after the
   // visible Pin is complete. This flag is internal and never a write grant.
   parsing?: boolean
@@ -100,7 +119,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   if (input.deadline !== undefined && Date.now() > input.deadline) return { ok: false, code: 'stale' }
   // A delayed injection can arrive after the user asked to take over. Ask Chrome
   // about this exact sender before touching the document. No page data leaves.
-  const checkAccess = () => chrome.runtime.sendMessage({ op: 'task-access', fillId: input.fillId })
+  const checkAccess = () =>
+    chrome.runtime.sendMessage({ op: 'task-access', fillId: input.fillId, refreshId: input.refreshId })
   if (input.checkOwnership) {
     return checkAccess().then((allowed): PageOutput | Promise<PageOutput> => {
       if (allowed !== true) return { ok: false, code: 'scope' }
@@ -123,10 +143,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   }
   type Entry = {
     element: HTMLElement
+    studioVideoId?: string
+    account?: string | null
     signature: string
     proxy?: HTMLLabelElement
     dialog?: Element | null
-    isCurrent?: () => boolean
+    isCurrent?: (checkAccount?: boolean) => boolean
     prepareUpload?: PrepareUpload
   }
   type Proof = {
@@ -136,14 +158,29 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     dialog: Element | null
     draft: Element | null
     draftId: string | null
-    priorLinks?: Set<string>
+    composer?: Element
+  }
+  type SubmissionProof = Proof & {
+    priorLinks: Set<string>
+    anonymous?: { control: WeakRef<Element>; signature: string }
+    notice?: string
+    account?: string | null
+    hadSuccess: boolean
+    hadFailure: boolean
+    confirmed?: true
   }
   type UploadProof = Proof & {
     picker: HTMLInputElement
     files: WeakRef<File>[]
     keys: Set<string>
     recovered?: true
+    previousCompletionGone?: true
     video: boolean
+    image: boolean
+    originalImage?: ReturnType<typeof imageIdentity>
+    mismatchedCompletion?: true
+    rejected?: true
+    wasInvalid?: boolean
     notice?: string
     before: ReturnType<typeof uploadSignals>
   }
@@ -165,8 +202,18 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       anchor: HTMLElement
     }
     __tabnipProof?: Proof
+    __tabnipSubmission?: SubmissionProof
+    __tabnipSubmitted?: WeakMap<Element, { href: string; signature: string }>
+    __tabnipStudio?: { view: string; href: string; id: string }
     __tabnipUpload?: UploadProof
-    __tabnipDraft?: { probe: string; href: string; draft?: string }
+    __tabnipPinSelection?: { view: string; account?: string }
+    __tabnipDraft?: {
+      probe: string
+      href: string
+      draft?: string
+      root?: WeakRef<HTMLElement>
+      account?: string | null
+    }
   }
   const omittedTags = 'script,style,noscript,template,svg,canvas,iframe,object,embed,video,audio,option'
   const hidden = '[hidden],[inert],[aria-hidden="true"]'
@@ -453,13 +500,14 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     return state === 'true' ? true : state === 'false' ? false : undefined
   }
 
+  const x = /^https:\/\/(?:www\.)?(?:x|twitter)\.com$/.test(input.origin)
   const pinterest = /^https:\/\/(?:www\.)?pinterest\.com$/.test(input.origin)
   const textControl = 'input,textarea,' + editor
   const pinPath = /^\/pin\/[1-9]\d{0,19}\/?$/
   const creating = /^\/(?:pin-creation-tool|pin-builder)\/?$/.test(location.pathname)
   const editMarker =
     '#TitleField,[data-test-id="story-pin-description"],[data-test-id="save-pin-button"]'
-  const draftForm = '[data-test-id="pin-draft"],[data-test-id="pin-creation-form"]'
+  const draftForm = '[data-test-id="pin-draft"],[data-test-id="pin-creation-form"],[data-draft-id]'
   const switches = ':is(input[type="checkbox"],[role="switch"],[role="checkbox"],button[aria-pressed])'
   const disclosure = switches + '[id*="ai-disclosure-switch"]'
   const pinSwitches = {
@@ -497,6 +545,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       for (const el of tree.querySelectorAll<HTMLElement>(selector)) matches.push(el)
     return matches
   }
+  const draftKeyOf = (root: Element) => root.getAttribute('data-draft-id') ?? root.id
   function pinRegions() {
     const dialogs = find(document.body, dialogSelector).filter(shown)
     const edits = dialogs.filter(
@@ -517,10 +566,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         edits.push(dialog)
     }
     const view = creating ? 'create' : edits.length ? 'edit' : 'detail'
+    const liveDraft = (el: HTMLElement) => shown(el) && inPinEditor(el, document.body, false)
     const roots = creating
       ? find(edits[0] ?? document.body, draftForm)
-          .filter(shown)
-          .filter((draft) => !find(draft, draftForm).some(shown))
+          .filter(liveDraft)
+          .filter((draft) => !find(draft, draftForm).some(liveDraft))
       : edits.length
         ? edits
         : find(document.body, '[data-test-id="closeup-lego-container"]').filter(shown)
@@ -587,8 +637,59 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       !!proxy?.closest('[aria-disabled="true"]')
     )
   }
+  // X may give the entire switcher one button role and delegate clicks to
+  // non-tabbable cells. Never turn arbitrary mentions in the feed into actions.
+  const xActive = '[data-testid="SideNav_AccountSwitcher_Button"]'
+  const xList = '[data-testid="AccountSwitcher_AccountList"],[data-testid="AccountSwitcher"]'
+  const xSwitch = '[data-testid="AccountSwitcher_SwitchToAccountButton"]'
+  const xMenu = xList + ',' + xSwitch + ',[data-testid="Dropdown"],[role="menu"]'
+  const xRow = xSwitch + ',[data-testid="UserCell"],[data-account]'
+  const xCandidates =
+    xSwitch + ',:is(' + xMenu + ') :is(' + xRow + '),:is(' + xList + ') > :is(div,li,button)'
+  const controlTarget = x ? actionTarget + ',' + xCandidates : actionTarget
+  function xHandle(el: HTMLElement) {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    const handles = new Set<string>()
+    const active = el.matches(xActive)
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const parent = n.parentElement
+      if (!parent || !shown(parent) || parent.closest(excludeLabel)) continue
+      if (active && parent.closest(xMenu)) continue
+      for (const match of (n.nodeValue ?? '').matchAll(/(?:^|\s)(@\w{1,15})(?=\s|$)/g))
+        handles.add(match[1]!)
+    }
+    if (handles.size === 1) return handles.values().next().value
+    return
+  }
+  function xChoice(el: HTMLElement) {
+    if (!el.closest(xMenu)) return
+    // A button may itself contain several account rows. Only offer the
+    // innermost row so delegated clicks reach the account that was named.
+    if (el.matches(xList) || el.querySelector(xRow)) return false
+    const row = el.closest(xRow)
+    if (row && el !== row) return false
+    if (!row && !el.matches(xCandidates)) return
+    // Keep other menu commands (including "Log out @name") under their
+    // original labels. A bare delegated row must have a separate handle.
+    if (
+      el.closest('[data-testid*="logout" i]') ||
+      /^(?:log\s*out|sign\s*out|退出登录|登出|登出帳號)\s*@/iu.test(el.textContent.trim())
+    )
+      return
+    if (
+      !row &&
+      ![el, ...el.querySelectorAll('span,bdi')].some((part) =>
+        /^@\w{1,15}$/.test(part.textContent.trim()),
+      )
+    )
+      return
+    if (el.closest('form,a[href],:disabled,[aria-busy="true"]')) return false
+    return xHandle(el) || false
+  }
   function description(el: HTMLElement) {
     const file = el instanceof HTMLInputElement && el.type === 'file'
+    const account = x ? xChoice(el) : undefined
+    if (account === false) return
     // A styled label can itself advertise a button role. Only the actual
     // disclosure control may issue a ref, even when its label has tabindex.
     if (pinterest) {
@@ -672,7 +773,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         if (!route) return
       }
     }
-    const label = controlLabel(el, role, caption, pin?.pinField)
+    const label = account ?? controlLabel(el, role, caption, pin?.pinField)
     // Only the label is sent to the client. Bind a choice to its original
     // identity so that a replacement with the same text cannot inherit a ref.
     const choices =
@@ -680,9 +781,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     return {
       role,
       label: clip(mask(label) || pin?.pinField || role, 96),
-      submitter:
-        method?.toLowerCase() === 'post' ||
-        /^(?:submit|publish|post|send)$/iu.test(el.getAttribute('data-action') ?? ''),
+      accountSwitch: !!account,
+      submitter: /^(?:submit|publish|post|send)$/iu.test(el.getAttribute('data-action') ?? '')
+        ? (true as const)
+        : method?.toLowerCase() === 'post'
+          ? ('post-form' as const)
+          : undefined,
       pinField: pin?.pinField,
       proxy,
       checked,
@@ -695,6 +799,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       signature: JSON.stringify([
         role,
         el.id,
+        account,
         pin?.pinField,
         el.getAttribute('name'),
         el.getAttribute('role'),
@@ -713,6 +818,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         el.getAttribute('aria-expanded'),
         el.getAttribute('data-id'),
         el.getAttribute('data-action'),
+        closest(el, '[data-draft-id]')?.getAttribute('data-draft-id'),
       ]),
     }
   }
@@ -796,6 +902,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const localList = (node: Element | null): node is HTMLElement => {
       if (
         !(node instanceof HTMLElement) ||
+        node.matches('input,textarea,' + editor) ||
         node.closest(suggestions + ',' + hidden) ||
         node.querySelector('input,textarea,' + editor)
       )
@@ -1020,7 +1127,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         .replace(/\s+/gu, ' ')
         .replace(/\s*(?:(?:\(|（)(?:optional|可选|選填)(?:\)|）)|[：:*])$/iu, '')
         .trim()
-      const name = el.getAttribute('name') ?? ''
+      const name = (el.getAttribute('name') ?? '').replace(/[-_]/g, ' ')
       let specific = false
       const possible = (Object.keys(candidates) as PinInput[]).filter((key) => {
         const marker = el.closest(pinMarkers[key])
@@ -1105,7 +1212,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       absent: PinField = missing,
       isVisible = shown,
     ): PinField => {
-      const candidates = find(root, selector)
+      const candidates =
+        view === 'detail'
+          ? find(root, selector)
+          : findControls(root, selector).filter(
+              (el) => dialogOf(el) === dialogOf(root) && inPinEditor(el, root, false),
+            )
       const matches = candidates.filter(isVisible)
       if (matches.length > 1) return unavailable('ambiguous')
       const el = matches[0]
@@ -1322,15 +1434,26 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           }
     }
     const readInput = pinInputs(root)
-    if (creating && input.inspect && input.view) {
-      const draft = root.getAttribute('data-draft-id') ?? root.id
+    const media = creating ? pinAsset(root) : undefined
+    if (media && input.inspect && input.view) {
+      const draft = media.draftKey
       const prior = isolated.__tabnipDraft
+      const account = activeOwner()
       if (
         prior?.probe === input.view &&
-        (prior.href !== location.href || (prior.draft && prior.draft !== draft))
+        (prior.href !== location.href ||
+          (prior.draft && prior.draft !== draft) ||
+          (prior.root && prior.root.deref() !== media.root) ||
+          account !== prior.account)
       )
         return { ok: false, code: 'pin_changed' }
-      isolated.__tabnipDraft = { probe: input.view, href: location.href, draft }
+      isolated.__tabnipDraft = {
+        probe: input.view,
+        href: location.href,
+        draft,
+        account,
+        ...(!draft && media.root !== document.body ? { root: new WeakRef(media.root) } : {}),
+      }
     }
     const boardPicker = ':is([data-test-id="edit-board"],[data-test-id="board-dropdown-select-button"])'
     const pin: PinReceipt = {
@@ -1355,6 +1478,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         return field
       }),
       destination: readInput('destination'),
+      ...(media ? { asset: media.asset } : {}),
       aiDisclosure: observe(pinSwitches.aiDisclosure, toggle, missing, switchVisible),
       syntheticPerformer: observe(pinSwitches.syntheticPerformer, toggle, missing, switchVisible),
     }
@@ -1364,13 +1488,19 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         (el.matches('[data-test-id="story-pin-show-more-options-dropdown"]') ||
           /^(?:more options|show more options|更多选项|更多選項)$/iu.test(controlLabel(el))),
     )
-    return { ok: true, ...(currentUrl ? { currentUrl } : {}), pin, ...(expanded ? { expanded } : {}) }
+    return {
+      ok: true,
+      ...(currentUrl ? { currentUrl } : {}),
+      pin,
+      ...(expanded ? { expanded } : {}),
+      ...(media?.loading ? { assetLoading: true } : {}),
+      ...(media?.settling ? { assetSettling: true } : {}),
+    }
   }
 
   const urls = new Set<string>()
   const media: MediaInfo[] = []
   let sawPlayer = false
-  const x = /^https:\/\/(?:www\.)?(?:x|twitter)\.com$/.test(input.origin)
   const youtube = /^https:\/\/(?:(?:www\.|m\.|studio\.)?youtube\.com|youtu\.be)$/.test(input.origin)
   const local = /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)
 
@@ -1420,19 +1550,23 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     '[role="menu"],[role="listbox"],[role="option"],[role="menuitem"],[role="menuitemradio"],nav,aside,input,textarea,select,' +
     editor
   function noticeText(el: HTMLElement) {
+    return readNotice(el, shown)
+  }
+  function readNotice(el: HTMLElement, present: (el: HTMLElement) => boolean) {
     // An adjacent link is independent of the message. Ignore hidden text,
     // user input and suggestions when checking an exact notice.
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
     let text = ''
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const parent = n.parentElement
-      if (!parent || parent.closest('a[href],' + omitEvidence) || !shown(parent)) continue
+      if (!parent || parent.closest('a[href],' + omitEvidence) || !present(parent)) continue
       text += n.nodeValue
     }
     return mask(text)
   }
   function contextOf(target: HTMLElement): Proof {
     const draft = draftOf(target)
+    const composer = x && target.matches('input[type="file"]') ? xComposer(target) : undefined
     return {
       view: input.view,
       href: location.href,
@@ -1440,20 +1574,325 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       dialog: dialogOf(target),
       draft,
       draftId: draft?.getAttribute('data-draft-id') ?? null,
+      composer,
     }
   }
   const sameEditor = (el: HTMLElement, proof: Proof) =>
-    formOf(el) === proof.form && dialogOf(el) === proof.dialog && draftOf(el) === proof.draft
+    formOf(el) === proof.form &&
+    dialogOf(el) === proof.dialog &&
+    draftOf(el) === proof.draft &&
+    (!proof.composer || proof.composer.contains(el))
+
+  // An inline composer can have neither a native form nor a dialog. Bind
+  // its nearest private editing region, never the whole timeline.
+  function xComposer(picker: HTMLElement) {
+    if (draftOf(picker) || formOf(picker) || dialogOf(picker)) return
+    const marker = '[data-testid^="tweetTextarea_"][contenteditable],textarea'
+    for (let node = picker.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (node.matches('article,aside,nav') || node.querySelector('article')) return
+      if (node.matches('[data-testid="tweetComposer"]') || find(node, marker).filter(shown).length === 1)
+        return node
+    }
+    return
+  }
+
+  function decodedImage(el?: HTMLElement): el is HTMLImageElement {
+    return el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0
+  }
+
+  // Some editors paint the image as a background and keep a transparent
+  // <img> as the decoder. Count it only if a visible layer of the same
+  // preview actually paints that exact resource.
+  function displayedImage(el: HTMLElement) {
+    if (shown(el)) return true
+    if (!(el instanceof HTMLImageElement) || closest(el, '[hidden],[inert]')) return false
+    const parent = el.parentElement
+    const src = el.currentSrc || el.src
+    if (!parent || !src || !shown(parent)) return false
+    return [parent, ...parent.children].some(
+      (layer) =>
+        layer !== el &&
+        layer instanceof HTMLElement &&
+        shown(layer) &&
+        getComputedStyle(layer).backgroundImage === 'url("' + src + '")',
+    )
+  }
+
+  // Use the actual resource selected by <picture>/srcset. Only Pinterest's
+  // canonical, sharded object name can be returned, never a URL or filename.
+  function pinImageId(img: HTMLImageElement) {
+    const match =
+      /^https:\/\/i\.pinimg\.com\/(?:originals|\d+x(?:\d+)?)\/([a-f0-9]{2})\/([a-f0-9]{2})\/([a-f0-9]{2})\/([a-f0-9]{32})\.(?:jpe?g|png|webp|gif|avif)(?:[?#]|$)/.exec(
+        img.currentSrc || img.src,
+      )
+    return match?.[4]?.startsWith(match.slice(1, 4).join('')) ? match[4] : undefined
+  }
+
+  // An image picker, alt text or an "Uploaded image" button alone is not
+  // proof of an upload. Inspect only the draft's own decoded preview.
+  function pinAsset(root: HTMLElement) {
+    // Older restored drafts omit the draft wrapper. Only narrow the media
+    // search when one editor owns both named fields, never the whole feed.
+    if (root === document.body) {
+      const regions = findControls(root, 'main,[role="main"],form,[role="form"]')
+        .filter((el) => shown(el) && inPinEditor(el, root, false))
+        .filter((el) => {
+          const field = pinInputs(el)
+          return field('title').status !== 'unavailable' && field('description').status !== 'unavailable'
+        })
+      const editors = regions.filter(
+        (el) => !regions.some((other) => el !== other && el.contains(other)),
+      )
+      if (editors.length === 1) root = editors[0]!
+    }
+    const here = (selector: string) =>
+      findControls(root, selector).filter(
+        (el) =>
+          dialogOf(el) === dialogOf(root) &&
+          inPinEditor(el, root, false) &&
+          !closest(el, 'article,[role="menu"],[role="listbox"],' + editor),
+      )
+    const pickers = here('input[type="file"]')
+    const picker = pickers.length === 1 ? pickers[0] : undefined
+    const imageLabel =
+      /^(?:(?:uploaded|edit) (?:image|photo)|(?:pin |image )?preview|pin image|已上传的?图片|已上傳的?圖片|编辑图片|編輯圖片|图片预览|圖片預覽|预览|預覽)$/iu
+    const previewRegion =
+      '[data-test-id="pin-draft-image"],[data-test-id="media-preview"],[data-test-id="uploaded-image"],[data-test-id="pin-image-preview"],[data-test-id="pin-draft-media"],[data-test-id="story-pin-media"],[data-test-id="story-pin-image"],[data-test-id="pin-builder-image"]'
+    const images = here('img').filter((el) => {
+      if (
+        !(el instanceof HTMLImageElement) ||
+        closest(
+          el,
+          'a[href],header,[role="navigation"],[data-test-id*="avatar" i],[data-test-id*="profile" i],[data-test-id*="board" i],[data-test-id*="thumbnail" i],[data-test-id*="logo" i],[data-test-id*="suggest" i],[data-test-id*="carousel" i]',
+        )
+      )
+        return false
+      const button = closest(el, 'button,[role="button"]')
+      if (
+        closest(el, previewRegion) ||
+        imageLabel.test(el.alt) ||
+        imageLabel.test(el.getAttribute('aria-label') ?? '') ||
+        (button instanceof HTMLElement && imageLabel.test(controlLabel(button)))
+      )
+        return true
+      // A restored draft may render a plain CDN picture next to the editor
+      // and omit the picker and its upload button entirely.
+      return !button && !!pinImageId(el) && root !== document.body
+    })
+    const alerts = here(notices).filter(
+      (el) => shown(el) && !closest(el, '[aria-busy="true"],' + omitEvidence),
+    )
+    const messages = alerts.map(noticeText)
+    const completed = messages.filter((s) =>
+      /^(?:(?:image )?upload (?:complete|finished)|(?:图片|圖片)?(?:上传完成|上傳完成|上传成功|上傳成功))$/iu.test(
+        s,
+      ),
+    ).length
+    const failed =
+      !!picker?.matches('[aria-invalid="true"]') ||
+      messages.some((s) =>
+        /^(?:(?:image )?upload failed|(?:图片|圖片)?(?:上传失败|上傳失敗))$/iu.test(s),
+      )
+    const visible = images.filter(displayedImage)
+    const img = visible.length === 1 ? visible[0] : undefined
+    const busy =
+      closest(root, '[aria-busy="true"]') ||
+      (img && closest(img, '[aria-busy="true"]')) ||
+      (picker && closest(picker, '[aria-busy="true"]')) ||
+      here('progress,[role="progressbar"]').some(shown)
+    const mixedForms = new Set([...pickers, ...visible, ...alerts].map(formOf)).size > 1
+    const ambiguous = mixedForms || pickers.length > 1 || visible.length > 1 || (failed && !!completed)
+    let asset: NonNullable<PinReceipt['asset']> = { status: 'unknown' }
+    if (!busy && !ambiguous) {
+      if (failed) asset = { status: 'failed' }
+      else if (decodedImage(img)) {
+        const id = pinImageId(img)
+        asset = {
+          status: id && completed === 1 ? 'uploaded' : 'preview',
+          width: img.naturalWidth,
+          height: img.naturalHeight,
+          ...(id ? { id } : {}),
+        }
+      }
+    }
+    const saved =
+      !!root.getAttribute('data-draft-id') ||
+      messages.some((s) => /^(?:draft saved|草稿已保存|已保存草稿|草稿已儲存)[.!。！]?$/iu.test(s))
+    const mounting =
+      !visible.length &&
+      here(previewRegion).some((el) => shown(el) && (closest(el, '[aria-busy="true"]') || saved))
+    return {
+      root,
+      draftKey: draftKeyOf(root),
+      asset,
+      picker,
+      // readyState describes the document, not a lazily restored preview.
+      loading:
+        asset.status === 'unknown' &&
+        !ambiguous &&
+        (mounting ||
+          !!busy ||
+          (img instanceof HTMLImageElement && (!img.complete || (!img.currentSrc && !img.src)))),
+      settling: asset.status === 'unknown' && !ambiguous && !images.length && saved,
+      singleImage:
+        picker instanceof HTMLInputElement &&
+        !picker.multiple &&
+        picker.accept
+          .split(',')
+          .every((type) =>
+            /^(?:image\/\*|(?:image\/|\.)(?:jpe?g|png|webp|gif|avif|heic))$/i.test(type.trim()),
+          ),
+      images: images.length,
+      completed,
+      occupied: !!(images.length || failed || completed || busy || mounting || ambiguous),
+    }
+  }
+
+  function draftAsset() {
+    if (!pinterest || !creating) return
+    const { roots, dialogs, edits } = pinRegions()
+    if (roots.length !== 1 || dialogs.length > 1 || (dialogs.length && !edits.length)) return
+    return pinAsset(roots[0]!)
+  }
+
+  // After a reload File and Element identities are gone. Only a single
+  // previously empty, explicitly identified draft can be bound across it.
+  async function pinSelection(view: string, picker?: HTMLInputElement): Promise<PageOutput> {
+    const pending = { ok: true }
+    const draft = draftAsset()
+    if (!draft || !view || input.uploadCount !== 1) return pending
+    const { root, asset } = draft
+    const id = root.getAttribute('data-draft-id')
+    if (picker) {
+      if (draft.picker !== picker || !draft.singleImage) return pending
+      if (asset.status === 'unknown' && draft.occupied) return { ok: false, code: 'stale' }
+      if (
+        (asset.status === 'uploaded' || asset.status === 'preview') &&
+        !/(?:replace|change image|替换|替換|更换|更換)/iu.test(controlLabel(picker))
+      )
+        return { ok: false, code: 'duplicate_file' }
+      if (draft.occupied || picker.files?.length) return pending
+    } else if (
+      !input.pinDraft ||
+      isolated.__tabnipPinSelection?.view === view ||
+      (asset.status !== 'uploaded' && asset.status !== 'failed') ||
+      (draft.picker instanceof HTMLInputElement && draft.picker.files?.length)
+    )
+      return pending
+    if (!id || !/^[\w-]{1,128}$/.test(id) || !crypto.subtle) return pending
+    const account = activeOwner()
+    if (account === null) return pending
+    const href = location.href
+    const binding = new TextEncoder().encode(
+      JSON.stringify(account ? [view, href, id, account] : [view, href, id]),
+    )
+    const digest = await crypto.subtle.digest('SHA-256', binding)
+    components.clear()
+    const current = draftAsset()
+    if (
+      href !== location.href ||
+      account !== activeOwner() ||
+      current?.root !== root ||
+      current.draftKey !== id ||
+      current.picker !== draft.picker ||
+      current.occupied !== draft.occupied ||
+      JSON.stringify(current.asset) !== JSON.stringify(asset)
+    )
+      return picker ? { ok: false, code: 'stale' } : pending
+    const pinDraft = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('')
+    if (picker) {
+      isolated.__tabnipPinSelection = { view, account }
+      return { ok: true, pinDraft }
+    }
+    if (pinDraft !== input.pinDraft) return pending
+    return asset.status === 'uploaded'
+      ? { ok: true, verified: 'uploaded', pinDraft }
+      : { ok: false, code: 'upload_failed', pinDraft }
+  }
+
+  // A cleared picker no longer exposes a File. Compare the decoded content
+  // in the isolated document. Never request the URL, read the screen or send
+  // pixels or a file fingerprint to the worker. Inaccessible previews fail closed.
+  async function imageIdentity(source: File | HTMLImageElement) {
+    let bitmap: ImageBitmap | undefined
+    try {
+      if (source instanceof File && source.type === 'image/svg+xml') return
+      const picture = source instanceof File ? (bitmap = await createImageBitmap(source)) : source
+      const w = picture instanceof HTMLImageElement ? picture.naturalWidth : picture.width
+      const h = picture instanceof HTMLImageElement ? picture.naturalHeight : picture.height
+      if (!w || !h) return
+      // Read all pixels at native size, with at most 4 MiB per RGBA tile.
+      // A downscaled thumbnail could hide differences between two images.
+      const tile = 1024
+      const ctx = new OffscreenCanvas(Math.min(w, tile), Math.min(h, tile)).getContext('2d', {
+        willReadFrequently: true,
+      })
+      if (!ctx) return
+      ctx.globalCompositeOperation = 'copy'
+      const hashes: string[] = []
+      for (let y = 0; y < h; y += tile) {
+        for (let x = 0; x < w; x += tile) {
+          const width = Math.min(tile, w - x)
+          const height = Math.min(tile, h - y)
+          ctx.drawImage(picture, x, y, width, height, 0, 0, width, height)
+          const { data } = ctx.getImageData(0, 0, width, height)
+          const digest = await crypto.subtle.digest('SHA-256', data)
+          hashes.push(String.fromCharCode(...new Uint8Array(digest)))
+        }
+      }
+      return { w, h, digest: hashes.join('') }
+    } catch {
+      return
+    } finally {
+      bitmap?.close()
+    }
+  }
+
+  function imageSignals(scoped: (selector: string) => HTMLElement[], before: boolean) {
+    const attachments = '[data-testid="attachments"]'
+    const regions = attachments + ',[data-testid="mediaPreview"],[data-testid="tweetPhoto"]'
+    const active = (el: HTMLElement) =>
+      !closest(el, 'article,[data-testid="UserCell"],[data-testid*="avatar" i],' + omitEvidence) &&
+      (before || (displayedImage(el) && !closest(el, '[aria-busy="true"]')))
+    const preview = /^(?:preview|(?:image|media|photo) preview|预览|預覽|图片预览|圖片預覽)$/iu
+    const controls = scoped('button,[role="button"]').filter(
+      (el) => active(el) && (before || !disabledSwitch(el)),
+    )
+    const buttons = (label: RegExp) => controls.filter((el) => label.test(controlLabel(el)))
+    const edits = buttons(
+      /^(?:edit(?: image| photo| media)?|编辑(?:图片|照片|媒体)?|編輯(?:圖片|相片|媒體)?)$/iu,
+    )
+    const removals = buttons(
+      /^(?:remove(?: image| photo| media)?|(?:移除|删除|刪除)(?:图片|圖片|照片|相片|媒体|媒體)?)$/iu,
+    )
+    const images = scoped('img').filter(
+      (el) =>
+        active(el) &&
+        (closest(el, regions + ',[aria-label="Preview" i],[aria-label="预览"],[aria-label="預覽"]') ||
+          preview.test(el.getAttribute('alt') ?? '') ||
+          preview.test(el.getAttribute('aria-label') ?? '')),
+    )
+    const img = images.length === 1 ? images[0] : undefined
+    const group = img && closest(img, attachments)
+    const unique =
+      edits.length === 1 &&
+      removals.length === 1 &&
+      [...edits, ...removals].every((el) => closest(el, attachments) === group)
+    return {
+      existing: !!(images.length || edits.length || removals.length || buttons(preview).length),
+      photo: unique && decodedImage(img) ? img : undefined,
+    }
+  }
 
   // Only the original document compares file objects and editor identities.
   // Neither file metadata nor private draft URLs travel back to the worker.
-  function uploadSignals(proof: Proof, notice?: string, before = false) {
+  function uploadSignals(proof: Proof, notice?: string, before = false, image = false) {
     const scoped = (selector: string) =>
       findControls(document.body, selector).filter((el) => sameEditor(el, proof))
     const visibleHere = (el: HTMLElement) => shown(el) && !closest(el, '[aria-busy="true"]')
     const studio = input.origin === 'https://studio.youtube.com'
     const messages = scoped(studio ? notices + ',ytcp-video-upload-progress' : notices)
-      .filter((el) => visibleHere(el) && !closest(el, omitEvidence))
+      .filter((el) => visibleHere(el) && !closest(el, 'article,' + omitEvidence))
       .map(noticeText)
     const links = new Set<string>()
     if (studio) {
@@ -1478,17 +1917,18 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       }
     }
     const ids = new Set([...links].map((link) => link.slice(-11)))
-    const videos = x
-      ? scoped('video').filter(
-          (el) =>
-            before ||
-            (visible(
-              el,
-              hidden + ',iframe,object,embed,article,aside,nav,[aria-busy="true"],' + editor,
-            ) &&
-              box(el)),
-        )
-      : []
+    const videos =
+      x || image
+        ? scoped('video').filter(
+            (el) =>
+              before ||
+              (visible(
+                el,
+                hidden + ',iframe,object,embed,article,aside,nav,[aria-busy="true"],' + editor,
+              ) &&
+                box(el)),
+          )
+        : []
     const video = videos[0]
     const remove = x
       ? scoped('button,[role="button"]').filter(
@@ -1505,10 +1945,22 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       : 0
     return {
       pickers: scoped('input[type="file"]').length,
+      pin: draftAsset(),
+      picture: image && !(pinterest && creating) ? imageSignals(scoped, before) : undefined,
+      account: activeOwner(),
+      busy: scoped('[role="progressbar"],progress,[aria-busy="true"]').some(
+        (el) => shown(el) && !closest(el, 'article,' + omitEvidence),
+      ),
       notice: messages.filter((s) => s === notice).length,
-      failed: messages.some((s) => /^(?:upload failed|上传失败|上傳失敗)$/iu.test(s)),
+      failed: messages.some((s) =>
+        /^(?:(?:(?:image|photo|media) )?upload failed|(?:图片|圖片|媒体|媒體)?(?:上传失败|上傳失敗))[.!。！]?$/iu.test(
+          s,
+        ),
+      ),
       complete: messages.filter((s) =>
-        /^(?:upload complete|upload finished|上传完毕|上傳完畢|上传完成|上傳完成)$/iu.test(s),
+        /^(?:(?:(?:image|photo|media) )?upload (?:complete|finished)|(?:图片|圖片|媒体|媒體)?(?:上传完毕|上傳完畢|上传完成|上傳完成|上传成功|上傳成功))[.!。！]?$/iu.test(
+          s,
+        ),
       ).length,
       ids,
       remove,
@@ -1521,7 +1973,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
   }
 
-  function inspectUpload(): PageOutput {
+  function inspectUpload(matched?: {
+    img: HTMLImageElement
+    src: string
+  }): PageOutput | Promise<PageOutput> {
     const proof = isolated.__tabnipUpload
     const pending = { ok: true }
     if (
@@ -1529,14 +1984,24 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       proof.view !== input.view ||
       proof.files.length !== input.uploadCount ||
       proof.href !== location.href ||
-      !proof.picker.isConnected ||
       proof.picker.ownerDocument !== document ||
       proof.picker.type !== 'file' ||
-      !sameEditor(proof.picker, proof) ||
       (proof.draft && proof.draft.getAttribute('data-draft-id') !== proof.draftId)
     )
       return pending
     const { picker, files, before } = proof
+    // An image composer may consume the picker entirely. A replacement picker
+    // cannot inherit this selection, even in a draft with the same name.
+    const consumed = !picker.isConnected
+    const pinImage = proof.image && pinterest && creating
+    if (
+      consumed
+        ? !input.resumeUpload ||
+          !proof.image ||
+          (pinImage && (!proof.draftId || proof.draft !== before.pin?.root))
+        : !sameEditor(picker, proof)
+    )
+      return pending
     const live = picker.files
     if (
       !live ||
@@ -1544,13 +2009,107 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         (live.length !== files.length || files.some((file, i) => file.deref() !== live[i])))
     )
       return pending
-    if (picker.matches('[aria-invalid="true"]') || (live.length && picker.matches(':invalid')))
-      return { ok: false, code: 'upload_failed' }
-    const now = uploadSignals(proof, proof.notice)
-    if (now.pickers !== 1 || before.pickers !== 1 || closest(picker, '[aria-busy="true"]'))
+    const invalid =
+      !consumed &&
+      (picker.matches('[aria-invalid="true"]') || (live.length && picker.matches(':invalid')))
+    const now = uploadSignals(proof, proof.notice, false, proof.image)
+    if (
+      now.pickers !== (consumed ? 0 : 1) ||
+      before.pickers !== 1 ||
+      now.account === null ||
+      now.account !== before.account ||
+      (invalid && proof.wasInvalid) ||
+      closest(picker, '[aria-busy="true"]')
+    )
       return pending
-    const scoped = proof.dialog || proof.draft || proof.form
-    if (!live.length && !scoped) return pending
+    const pin = now.pin
+    const scoped =
+      proof.dialog || proof.draft || proof.form || proof.composer || (pin && pin.root !== document.body)
+    if ((!live.length || consumed) && !scoped) return pending
+    if (invalid && !pinImage) return { ok: false, code: 'upload_failed' }
+    if (now.busy || (now.failed && (now.complete || now.notice))) return pending
+    // Standard form/dialog editors can expose the same preview evidence as
+    // X. An image's exact pixels and its controls must belong to this editor.
+    if (proof.image && !pinImage && (x || now.picture?.existing || before.picture?.existing)) {
+      const picture = now.picture
+      const prior = before.picture
+      if (!scoped || !picture || !prior || prior.existing || before.videos || now.videos) return pending
+      if (!now.complete) delete proof.mismatchedCompletion
+      if (now.failed) {
+        if (before.failed) return pending
+        if (!picture.existing) return { ok: false, code: 'upload_failed' }
+      }
+      const img = picture.photo
+      if (!img || !proof.originalImage) return pending
+      const src = img.currentSrc || img.src
+      if (!src) return pending
+      if (!matched) {
+        return proof.originalImage.then(async (original) => {
+          const preview =
+            original && original.w === img.naturalWidth && original.h === img.naturalHeight
+              ? await imageIdentity(img)
+              : undefined
+          if (
+            (recheckOwnership && (await checkAccess()) !== true) ||
+            isolated.__tabnipUpload !== proof ||
+            (input.deadline !== undefined && Date.now() > input.deadline)
+          )
+            return pending
+          if (!original || original.digest !== preview?.digest) {
+            if (now.complete) proof.mismatchedCompletion = true
+            return pending
+          }
+          // Decoding and hashing yield. Revalidate the file, controls, account,
+          // preview and editor after the last await, including any late error.
+          components.clear()
+          return inspectUpload({ img, src })
+        })
+      }
+      if (matched.img !== img || matched.src !== src) return pending
+      if (now.failed) return { ok: false, code: 'upload_failed' }
+      if (
+        !before.complete &&
+        !proof.mismatchedCompletion &&
+        now.complete === 1 &&
+        (proof.notice ? !before.notice && now.notice === 1 : input.resumeUpload)
+      )
+        return { ok: true, verified: 'uploaded' }
+      return input.resumeUpload ? { ok: true, verified: 'attached' } : pending
+    }
+    if (pinImage) {
+      if (
+        !pin ||
+        pin.picker !== (consumed ? undefined : picker) ||
+        pin.root !== before.pin?.root ||
+        pin.draftKey !== before.pin.draftKey ||
+        before.pin.picker !== picker
+      )
+        return pending
+      if (invalid || pin.asset.status === 'failed')
+        return before.pin.asset.status === 'failed' ? pending : { ok: false, code: 'upload_failed' }
+      if (input.resumeUpload || before.pin.singleImage) {
+        // Require both signals even on the initial --expect. An explicit
+        // replacement must produce a different image, and cannot reuse a
+        // completion left over from the previous one.
+        if (!pin.completed) proof.previousCompletionGone = true
+        if (
+          pin.asset.status !== 'uploaded' ||
+          (before.pin.completed && !proof.previousCompletionGone) ||
+          (!input.resumeUpload && (!proof.notice || before.notice || now.notice !== 1))
+        )
+          return pending
+        const previous = before.pin.asset
+        if (
+          before.pin.images &&
+          (before.pin.images !== 1 ||
+            !('id' in previous) ||
+            !previous.id ||
+            previous.id === pin.asset.id)
+        )
+          return pending
+        return { ok: true, verified: 'uploaded' }
+      }
+    }
     if (now.failed) return before.failed ? pending : { ok: false, code: 'upload_failed' }
     if (input.resumeUpload && proof.video && (x || input.origin === 'https://studio.youtube.com')) {
       // Even a requested notice cannot identify the current video by itself.
@@ -1567,29 +2126,564 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         return { ok: true, verified: 'uploaded' }
       return pending
     }
-    if (proof.notice && !before.notice && now.notice === 1) return { ok: true, verified: 'uploaded' }
+    // After consumption a generic notice alone cannot identify the file.
+    // A retained FileList must still consist of the original File objects.
+    if (
+      live.length &&
+      !consumed &&
+      (proof.notice
+        ? !before.notice && now.notice === 1
+        : input.resumeUpload && scoped && !before.complete && now.complete === 1)
+    )
+      return { ok: true, verified: 'uploaded' }
     return pending
   }
 
+  // Bound page responses for the native messaging frame.
+  const pageSize = 40
+  const studioSubmission =
+    input.origin === 'https://studio.youtube.com' &&
+    (input.submission || (typeof input.expected === 'object' && 'submitted' in input.expected))
+  const studioEditId = (path: string) => /^\/video\/([\w-]{11})\/edit\/?$/.exec(path)?.[1]
+  function studioIds(el: Element) {
+    const ids = new Set<string>()
+    for (const key of ['data-video-id', 'video-id']) {
+      const id = el.getAttribute(key)
+      if (id !== null) ids.add(id)
+    }
+    return ids
+  }
+
+  // A restored draft already has a watch link. Bind to the active editor,
+  // never the linked/related video or a title in the background list.
+  function studioDraft(target: HTMLElement) {
+    const owner = closest(target, '[data-video-id],[video-id]')
+    const ids = studioIds(owner ?? target)
+    const path = studioEditId(location.pathname)
+    if (path) ids.add(path)
+    const root =
+      closest(target, dialogSelector + ',ytcp-uploads-dialog,ytcp-video-upload-dialog') ??
+      owner ??
+      draftOf(target) ??
+      formOf(target)
+    const links = new Set<string>()
+    if (root instanceof HTMLElement) {
+      for (const id of studioIds(root)) ids.add(id)
+      const selector =
+        '#video-url,#share-url,[aria-label="Video link" i],[aria-label="视频链接"],a[href]'
+      for (const el of findControls(root, selector)) {
+        if (
+          !shown(el) ||
+          dialogOf(el) !== dialogOf(target) ||
+          closest(el, editor + ',nav,aside,[role="listbox"],[role="menu"],[aria-busy="true"]')
+        )
+          continue
+        if (el instanceof HTMLAnchorElement) {
+          if (
+            closest(el, '#video-url,#share-url,ytcp-video-info') ||
+            /^(?:video link|视频链接|影片連結)$/iu.test(controlLabel(el))
+          )
+            collect(el.href, links)
+        } else if (el instanceof HTMLInputElement && el.readOnly) collect(el.value, links)
+        else if (!el.childElementCount) collect(el.textContent.trim(), links)
+      }
+    }
+    for (const url of links) ids.add(url.slice(-11))
+    const id = ids.values().next().value
+    return ids.size === 1 && id && /^[\w-]{11}$/.test(id) ? id : undefined
+  }
+
+  // A date in the post-publish dialog can explain a stale or inert list.
+  // It is never a visibility receipt and no dialog button is activated.
+  const studioDialogs =
+    dialogSelector + ',ytcp-video-share-dialog,ytcp-video-published-dialog,tp-yt-paper-dialog'
+  type StudioState = 'draft' | 'covered' | 'unknown' | 'public' | 'failed'
+  const publishFailure = /^(?:publish failed|publishing failed|发布失败|發布失敗|發佈失敗)$/iu
+  const publishNotice =
+    /^(?:(?:已)?(?:发布于|發佈於|發布於)\s*\d{4}年\s*\d{1,2}月\s*\d{1,2}日|published (?:on )?[a-z]+ \d{1,2}, \d{4}|video published|视频已发布|影片已發佈|影片已發布)$/iu
+  function studioListRefresh(state: StudioState | undefined, modal: ReturnType<typeof studioModal>) {
+    const proof = isolated.__tabnipStudio
+    if (
+      !proof ||
+      proof.view !== input.view ||
+      proof.href !== location.href ||
+      (state && state !== 'draft' && state !== 'covered') ||
+      location.origin !== 'https://studio.youtube.com' ||
+      !/^\/channel\/[\w-]+\/videos(?:\/(?:upload|shorts?|live))?\/?$/.test(location.pathname) ||
+      location.hash ||
+      [...new URLSearchParams(location.search).keys()].some((key) => key !== 'filter' && key !== 'sort')
+    )
+      return
+    if (
+      modal &&
+      (!modal.published ||
+        modal.failed ||
+        modal.blocked ||
+        (modal.ids.size && (modal.ids.size !== 1 || !modal.ids.has(proof.id))))
+    )
+      return
+    if (state !== 'draft' && !(modal && (state === 'covered' || modal.ids.has(proof.id)))) return
+    const editors = findControls(
+      document.body,
+      'textarea,[role="textbox"],input,select,[role="progressbar"],[aria-busy="true"],' + editor,
+    )
+    if (
+      editors.some((el) => {
+        if (el instanceof HTMLInputElement && el.type === 'file' && el.files?.length) return true
+        if (el.matches('input[type="hidden"],input[readonly],textarea[readonly]')) return false
+        if (
+          el instanceof HTMLInputElement &&
+          !el.value &&
+          (el.type === 'search' || (el.type === 'text' && closest(el, '[role="search"],ytcp-header')))
+        )
+          return false
+        // Studio also has list selection checkboxes, unrelated to draft edits.
+        if (el.matches('input[type="checkbox"]') && closest(el, 'ytcp-video-row')) return false
+        return visible(el, '[hidden]')
+      })
+    )
+      return
+    return proof.id
+  }
+
+  function studioModal() {
+    // Ignore a wrapper around the actual modal, but never skip a second one.
+    const dialogs = findControls(document.body, studioDialogs).filter(shown)
+    const modal = dialogs.filter((el) => !findControls(el, studioDialogs).some(shown))
+    const dialog = modal[0]
+    if (!dialog) return
+    const ids = studioIds(dialog)
+    let blocked = modal.length > 1 || !!closest(dialog, 'form,[role="form"],[aria-busy="true"]')
+    let published = false
+    let failed = false
+    const inspectLink = (raw: string) => {
+      if (
+        !/^https?:\/\/(?:youtu\.be\/|(?:(?:www|m)\.)?youtube\.com\/(?:watch|shorts|live)\b)/iu.test(raw)
+      )
+        return
+      const links = new Set<string>()
+      collect(raw, links)
+      // A malformed or ambiguous watch link cannot be treated as an absent one.
+      if (!links.size) blocked = true
+      for (const link of links) ids.add(link.slice(-11))
+    }
+    const items = findControls(dialog, '*')
+    for (const el of [dialog, ...items]) {
+      if (input.deadline !== undefined && Date.now() > input.deadline)
+        return { ids, published, failed, blocked: true }
+      if (!shown(el) || closest(el, 'aside,nav,article,' + editor)) continue
+      for (const id of studioIds(el)) ids.add(id)
+      if (el instanceof HTMLAnchorElement) {
+        inspectLink(el.href)
+        const id = el.origin === input.origin && studioEditId(el.pathname)
+        if (id) ids.add(id)
+      }
+      if (el instanceof HTMLInputElement && el.readOnly) inspectLink(el.value)
+      if (
+        el.matches('button,[role="button"],[role="alert"]') &&
+        /^(?:publish|save|submit|discard|发布|發布|發佈|保存|提交|放弃|放棄)$/iu.test(controlLabel(el))
+      )
+        blocked = true
+      if (closest(el, 'button,a,input,[role="button"],#video-title')) continue
+      // The date can be a direct text node next to Close or a share link.
+      const text = [...el.childNodes]
+        .filter((n) => n.nodeType === Node.TEXT_NODE)
+        .map((n) => n.nodeValue)
+        .join('')
+        .trim()
+        .replace(/\s+/gu, ' ')
+      if (publishFailure.test(text)) failed = true
+      if (publishNotice.test(text) || (el.children.length && publishNotice.test(noticeText(el))))
+        published = true
+    }
+    return { ids, published, failed, blocked }
+  }
+
+  // Only the persisted visibility column in the content list is evidence.
+  // A radio button, a toast or even a watch URL can exist while still a draft.
+  function studioStatus(target?: HTMLElement): PageOutput {
+    const rows = 'ytcp-video-row,[role="row"],tr'
+    const visibility = '.tablecell-visibility,#visibility,#visibility-text,[data-video-visibility]'
+    const choices =
+      'label,input,select,option,button,[role="radio"],[role="radiogroup"],[role="listbox"]'
+    const states = new Map<string, StudioState>()
+    const proof = isolated.__tabnipStudio
+    const active = target && studioDraft(target)
+    if (target && (!active || closest(target, '[aria-busy="true"]'))) return { ok: false, code: 'stale' }
+    for (const row of findControls(document.body, rows)) {
+      if (input.deadline !== undefined && Date.now() > input.deadline)
+        return { ok: false, code: 'stale' }
+      // An inert row can veto a redundant click or qualify a refresh.
+      // It cannot provide a success or failure receipt.
+      const covered = !!(target || proof) && !!closest(row, '[inert],[aria-hidden="true"]')
+      const present = (el: HTMLElement) =>
+        covered ? visible(el, omitEvidence + ',[hidden]') : shown(el)
+      if (
+        !present(row) ||
+        dialogOf(row) ||
+        formOf(row) ||
+        closest(row, omitEvidence + ',' + notices + ',[aria-busy="true"]')
+      )
+        continue
+      const ids = studioIds(row)
+      const here = (el: HTMLElement) => present(el) && closest(el, rows) === row
+      for (const link of findControls(row, 'a[href]').filter(here)) {
+        if (!(link instanceof HTMLAnchorElement) || link.origin !== input.origin) continue
+        const id = studioEditId(link.pathname)
+        if (id) ids.add(id)
+      }
+      if (!ids.size || (active && !ids.has(active))) continue
+      if (active && (ids.size !== 1 || states.has(active))) return { ok: false, code: 'stale' }
+      if (covered && !target && proof) {
+        if (ids.has(proof.id))
+          states.set(
+            proof.id,
+            ids.size === 1 &&
+              !states.has(proof.id) &&
+              !findControls(row, '[role="alert"],[data-publish-error]').some(here)
+              ? 'covered'
+              : 'unknown',
+          )
+        continue
+      }
+      const cells = findControls(row, visibility).filter(here)
+      const values = cells.map((el) => {
+        if (closest(el, choices + ',' + omitEvidence + ',' + notices + ',[aria-busy="true"]')) return ''
+        const value = readNotice(el, present)
+        if (!el.querySelector(choices)) return value
+        // A status label can share a cell with an icon-only menu button.
+        // Keep both readings only if all text belongs to the status itself.
+        const status = cells.filter(
+          (child) =>
+            child !== el &&
+            el.contains(child) &&
+            child.matches('#visibility-text,[data-video-visibility]'),
+        )
+        if (
+          status.length !== 1 ||
+          readNotice(status[0]!, present) !== value ||
+          [...el.querySelectorAll(choices)].some(
+            (control) =>
+              !control.matches('button') || control.contains(status[0]!) || control.textContent.trim(),
+          )
+        )
+          return ''
+        return value
+      })
+      const published = (s: string) => /^(?:public|公开|公開)$/iu.test(s)
+      const failed = findControls(row, '[role="alert"],[data-publish-error]').some(
+        (el) =>
+          here(el) &&
+          !closest(el, omitEvidence + ',[aria-busy="true"]') &&
+          publishFailure.test(readNotice(el, present)),
+      )
+      if (active && (values.some(published) || failed)) return { ok: false, code: 'stale' }
+      for (const id of ids) {
+        if (!/^[\w-]{11}$/.test(id)) continue
+        if (ids.size !== 1 || states.has(id) || !values.length) states.set(id, 'unknown')
+        else if (!failed && values.every(published)) states.set(id, 'public')
+        else if (values.every((s) => /^(?:draft|草稿)$/iu.test(s)))
+          states.set(id, failed ? 'failed' : 'draft')
+        else states.set(id, 'unknown')
+      }
+    }
+    if (input.deadline !== undefined && Date.now() > input.deadline) return { ok: false, code: 'stale' }
+    if (active) return { ok: true, studioVideoId: active }
+    const modal = studioModal()
+    // A conflicting post-publish message must not authorize either a new
+    // publish attempt or a close, even when its underlying list is visible.
+    if (modal) {
+      for (const [id, state] of states) {
+        if (
+          (state === 'public' && modal.failed) ||
+          (state === 'failed' && modal.published) ||
+          (proof?.id === id &&
+            (modal.published || modal.failed) &&
+            (modal.blocked || modal.ids.size > 1 || (modal.ids.size && !modal.ids.has(id))))
+        )
+          states.set(id, 'unknown')
+      }
+    }
+    // Internal IDs are checked against the task digest and never forwarded
+    // as a snapshot. The target can be beyond the first page of controls.
+    const candidates = (state: 'public' | 'failed') =>
+      [...states].filter(([, s]) => s === state).map(([id]) => id)
+    const studioPublic = candidates('public')
+    const studioFailed = candidates('failed')
+    const studioRefresh = proof && studioListRefresh(states.get(proof.id), modal)
+    // The last row, dialog or editor scan can use up the remaining budget.
+    // Never export a partial result, even to a caller that checks time too.
+    if (input.deadline !== undefined && Date.now() > input.deadline) return { ok: false, code: 'stale' }
+    return {
+      ok: true,
+      studioPublic,
+      ...(studioFailed.length ? { studioFailed } : {}),
+      ...(studioRefresh ? { studioRefresh } : {}),
+    }
+  }
+
+  if (input.mode === 'refreshStudio') {
+    if (
+      !recheckOwnership ||
+      !input.refreshId ||
+      !input.studioVideoId ||
+      studioStatus().studioRefresh !== input.studioVideoId ||
+      input.deadline === undefined ||
+      Date.now() >= input.deadline
+    )
+      return { ok: false, code: 'stale' }
+    // Request the same, allowlisted list with GET. reload() could replay a
+    // POST. A click, a form submission or a destination from the site is unsafe.
+    delete isolated.__tabnipStudio
+    delete isolated.__tabnipView
+    location.replace(location.href)
+    return { ok: true }
+  }
+
+  // Treat a switch of account just like a switch of draft. Keep handles in
+  // the isolated document, never in the task or a verification reply.
+  function activeOwner() {
+    const accounts = findControls(
+      document.body,
+      (x ? xActive + ',' : '') + '[data-active-account],[data-current-account]',
+    ).filter((el) => shown(el) && !closest(el, xMenu + ',article,aside [role="option"],' + editor))
+    if (!accounts.length) return
+    if (accounts.length !== 1) return null
+    const el = accounts[0]!
+    return (
+      (x
+        ? xHandle(el)
+        : el.getAttribute('data-active-account') ||
+          el.getAttribute('data-current-account') ||
+          el.textContent.trim()) || null
+    )
+  }
+
+  // On an unfamiliar host a new URL is not evidence by itself. An editor
+  // for /…/<id>/edit can point to its exact object. Its private path never
+  // leaves the document. The CLI receives no assertion about public access.
+  function draftPath(proof: Proof) {
+    if (x || pinterest || youtube || !(proof.draft || proof.form || proof.dialog)) return
+    const url = new URL(proof.href)
+    const match =
+      /^(\/(?:[\w-]+\/)+([1-9]\d{0,19}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}))\/edit\/?$/i.exec(
+        url.pathname,
+      )
+    if (!match || url.search || url.hash || (proof.draftId && proof.draftId !== match[2])) return
+    return match[1]
+  }
+
+  function alreadySubmitted(el: HTMLElement, signature: string) {
+    const prior = isolated.__tabnipSubmitted?.get(formOf(el) ?? dialogOf(el) ?? el)
+    return prior?.href === location.href && prior.signature === signature
+  }
+
+  async function reserveDraft(entry: Entry, scope: string): Promise<PageOutput> {
+    const el = entry.element
+    const proof = contextOf(el)
+    const owner = activeOwner()
+    if (owner === null || owner !== entry.account || description(el)?.signature !== entry.signature)
+      return { ok: false, code: 'stale' }
+    if (alreadySubmitted(el, entry.signature)) return { ok: false, code: 'duplicate' }
+    // Recheck on the original element after focus. Page code can recycle
+    // a submit button synchronously without changing its label or role.
+    entry.isCurrent = () => {
+      components.clear()
+      return (
+        sameEditor(el, proof) &&
+        proof.href === location.href &&
+        (!proof.draft || proof.draft.getAttribute('data-draft-id') === proof.draftId) &&
+        owner === activeOwner()
+      )
+    }
+    const path = draftPath(proof)
+    // A draft ID can prevent replay on other editors too. It cannot grant
+    // the bookmark-based success check without the original stable edit path.
+    const result: PageOutput = { ok: true, ...(path ? { editorPath: true } : {}) }
+    const id = proof.draftId
+    const key = path || (id && /^[\w-]{1,128}$/.test(id) ? ['draft', id] : undefined)
+    if (!key || !crypto.subtle) return result
+    const encoded = new TextEncoder().encode(JSON.stringify([scope, input.origin, key]))
+    const hash = await crypto.subtle.digest('SHA-256', encoded)
+    return {
+      ...result,
+      draftDigest: Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, '0')).join(''),
+    }
+  }
+
+  function inspectSubmission(
+    before: boolean,
+    target?: HTMLElement,
+    requested?: string,
+  ): PageOutput | undefined {
+    const pending = { ok: true }
+    const proof = isolated.__tabnipSubmission
+    const owner = activeOwner()
+    const needle = before ? requested : proof?.notice
+    const signals = findControls(document.body, notices)
+      .filter(
+        (el) =>
+          shown(el) &&
+          !closest(el, 'article,' + omitEvidence) &&
+          (before || !closest(el, '[aria-busy="true"]')),
+      )
+      .map((el) => ({ el, text: noticeText(el) }))
+    const success =
+      /^(?:(?:post |article |pin |video )?(?:published|submitted)(?: successfully)?|your post was sent|发布成功|提交成功|已发布|已提交|發佈成功|發布成功|已發佈|已發布)[.!。！]?$/iu
+    const failure =
+      /^(?:publish(?:ing)? failed|submission failed|failed to (?:publish|submit)|发布失败|提交失败|發布失敗|發佈失敗|提交失敗)[.!。！]?$/iu
+    const confirmed = signals.filter(({ text }) => (needle ? text === needle : success.test(text)))
+    const failed = signals.filter(({ text }) => failure.test(text))
+    if (before) {
+      if (
+        target &&
+        proof?.confirmed &&
+        proof.href === location.href &&
+        proof.draftId === (draftOf(target)?.getAttribute('data-draft-id') ?? null) &&
+        (proof.draftId || draftPath(proof)) &&
+        sameEditor(target, proof)
+      )
+        return { ok: false, code: 'duplicate' }
+      if (needle && confirmed.length) return { ok: false, code: 'stale' }
+      if (!target) return
+      const context = contextOf(target)
+      const path = draftPath(context)
+      let anonymous: SubmissionProof['anonymous']
+      if (!path && !context.draftId) {
+        const signature = description(target)?.signature
+        if (!signature) return { ok: false, code: 'stale' }
+        anonymous = { control: new WeakRef(context.form ?? context.dialog ?? target), signature }
+      }
+      collect(location.href)
+      for (const link of findControls(document.body, 'a[href]')) {
+        if (input.deadline !== undefined && Date.now() > input.deadline)
+          return { ok: false, code: 'stale' }
+        if (!(link instanceof HTMLAnchorElement)) continue
+        collect(link.href)
+        if (path && link.origin === input.origin && link.pathname.replace(/\/$/, '') === path)
+          urls.add(path)
+      }
+      isolated.__tabnipSubmission = {
+        ...context,
+        anonymous,
+        notice: needle,
+        priorLinks: urls,
+        account: owner,
+        hadSuccess: !!confirmed.length,
+        hadFailure: !!failed.length,
+      }
+      return
+    }
+    if (
+      !proof ||
+      proof.view !== input.view ||
+      owner === null ||
+      proof.account !== owner ||
+      (proof.draft && proof.draft.getAttribute('data-draft-id') !== proof.draftId) ||
+      (requested && requested !== proof.notice)
+    )
+      return pending
+    if (failed.length) {
+      if (
+        !proof.hadFailure &&
+        failed.length === 1 &&
+        !confirmed.length &&
+        !signals.some(({ text }) => success.test(text)) &&
+        proof.href === location.href &&
+        (proof.draft || proof.form || proof.dialog) &&
+        sameEditor(failed[0]!.el, proof)
+      ) {
+        delete proof.confirmed
+        return { ok: false, code: 'submission_failed' }
+      }
+      return pending
+    }
+    if (confirmed.length !== 1 || proof.hadSuccess) return pending
+    // A toast can outlive a dialog, but cannot belong to another editor.
+    const only = confirmed[0]!.el
+    if (
+      (formOf(only) && formOf(only) !== proof.form) ||
+      (dialogOf(only) && dialogOf(only) !== proof.dialog) ||
+      (draftOf(only) && draftOf(only) !== proof.draft)
+    )
+      return pending
+    const links = findControls(only, 'a[href]').filter(shown)
+    const link = links[0]
+    if (
+      links.length !== 1 ||
+      !(link instanceof HTMLAnchorElement) ||
+      link.origin !== input.origin ||
+      closest(link, 'article,[aria-busy="true"],' + omitEvidence)
+    )
+      return pending
+    const raw = link.getAttribute('href')
+    if (!raw || (raw !== link.href && input.origin + raw !== link.href)) return pending
+    if (proof.href !== location.href && location.href !== link.href) return pending
+    const path = draftPath(proof)
+    if (
+      path &&
+      sameEditor(only, proof) &&
+      !proof.priorLinks.has(path) &&
+      (link.href === input.origin + path || link.href === input.origin + path + '/') &&
+      link.relList.contains('bookmark')
+    ) {
+      proof.confirmed = true
+      return { ok: true, verified: 'submitted', sameDraft: true }
+    }
+    if (youtube) return pending
+    collect(link.href)
+    const url = urls.values().next().value
+    if (urls.size !== 1 || !url || proof.priorLinks.has(url)) return pending
+    if (x) {
+      const statusId = url.slice(url.lastIndexOf('/'))
+      if ([...proof.priorLinks].some((old) => old.endsWith(statusId))) return pending
+      if (
+        owner &&
+        !link.pathname.startsWith('/i/web/') &&
+        link.pathname.split('/')[1]?.toLowerCase() !== owner.slice(1).toLowerCase()
+      )
+        return pending
+    }
+    proof.confirmed = true
+    // Anonymous composers may keep the original, enabled submitter even
+    // after clearing the form. Retain only a weak document-local binding.
+    const control = proof.anonymous?.control.deref()
+    if (control && proof.anonymous) {
+      isolated.__tabnipSubmitted ??= new WeakMap()
+      isolated.__tabnipSubmitted.set(control, { href: proof.href, signature: proof.anonymous.signature })
+    }
+    return { ok: true, verified: 'submitted', urls: [url] }
+  }
+
   function inspectEvidence(before: boolean, target?: HTMLElement): PageOutput | undefined {
+    if (studioSubmission) return before ? undefined : studioStatus()
     const condition = input.expected
+    if (typeof condition === 'object' && 'submitted' in condition)
+      return inspectSubmission(before, target, condition.submitted)
+    if (input.submission) return inspectSubmission(before, target)
     if (!condition || typeof condition !== 'object' || 'control' in condition) return
     const active = 'account' in condition
     const needle = active
       ? condition.account
       : 'saved' in condition
         ? condition.saved
-        : 'submitted' in condition
-          ? condition.submitted
-          : condition.uploaded
+        : condition.uploaded
     const selector = active
-      ? '[data-active-account],[data-current-account],[data-account][aria-current="true"]'
+      ? '[data-active-account],[data-current-account],[data-account][aria-current="true"]' +
+        (x ? ',' + xActive : '')
       : notices
-    const markers = findControls(document.body, selector).filter(
-      (el) => shown(el) && !closest(el, omitEvidence) && !(active && dialogOf(el)),
-    )
+    const markers = findControls(document.body, selector).filter((el) => {
+      if (!shown(el) || (active && dialogOf(el))) return false
+      if (active && x) {
+        if (closest(el, xMenu + ',[data-testid="UserCell"],[role="listbox"]')) return false
+        // This specific signed-in marker lives inside the sidebar navigation.
+        if (el.matches(xActive)) return !closest(el, editor)
+      }
+      return !closest(el, omitEvidence)
+    })
     const exact = (el: HTMLElement) => {
       if (el.closest('[aria-busy="true"]') && !before) return false
+      if (active && x && el.matches(xActive)) return xHandle(el) === needle
       if (active) return mask(el.innerText ?? el.textContent ?? '') === needle
       return noticeText(el) === needle
     }
@@ -1597,6 +2691,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (before) {
       if (matches.length) return { ok: false, code: 'stale' }
       if (!target) return
+      if (active && x) {
+        const choice = xChoice(target)
+        if (choice && choice !== needle) return { ok: false, code: 'stale' }
+      }
       // Capture only the identity of the editing context, after focus and
       // before the first event. This record stays in the isolated document.
       if (
@@ -1609,19 +2707,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         return target instanceof HTMLInputElement && target.type === 'file'
           ? { ok: true }
           : { ok: false, code: 'stale' }
-      const proof = contextOf(target)
-      if ('submitted' in condition) {
-        // An existing recommendation can later move inside a toast. Never
-        // accept that link as evidence that a new post was created.
-        collect(location.href)
-        for (const link of document.links) {
-          if (input.deadline !== undefined && Date.now() > input.deadline)
-            return { ok: false, code: 'stale' }
-          collect(link.href)
-        }
-        proof.priorLinks = urls
-      }
-      isolated.__tabnipProof = proof
+      isolated.__tabnipProof = contextOf(target)
       return
     }
     const pending = { ok: true }
@@ -1674,34 +2760,23 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       }
       return { ok: true, verified: 'saved' }
     }
-    if ('uploaded' in condition) return pending
-    // A page-level toast may outlive the submitting modal. A receipt
-    // explicitly owned by another form, draft or dialog is never ours.
-    const receiptDraft = draftOf(only)
-    if (
-      (formOf(only) && formOf(only) !== proof.form) ||
-      (dialogOf(only) && dialogOf(only) !== proof.dialog) ||
-      (receiptDraft &&
-        (receiptDraft !== proof.draft || receiptDraft.getAttribute('data-draft-id') !== proof.draftId))
-    )
-      return pending
-    const links = find(only, 'a[href]').filter(shown)
-    if (links.length !== 1 || !(links[0] instanceof HTMLAnchorElement)) return pending
-    const link = links[0]
-    const raw = link.getAttribute('href')
-    if (raw && (raw === link.href || input.origin + raw === link.href)) collect(link.href)
-    const url = urls.values().next().value
-    return urls.size === 1 && url && proof.priorLinks && !proof.priorLinks.has(url)
-      ? { ok: true, verified: 'submitted', urls: [url] }
-      : pending
+    return pending
   }
 
   if (input.mode === 'read' || input.mode === 'check') {
-    if (input.mode === 'check' && input.uploadCount !== undefined) {
+    if (input.mode === 'check' && input.uploadCount !== undefined && !input.inspect) {
+      if (input.pinDraft && !isolated.__tabnipUpload && input.resumeUpload)
+        return pinSelection(input.view)
+      const proof = isolated.__tabnipUpload
+      const finish = (result: PageOutput) => {
+        if (proof && isolated.__tabnipUpload === proof) {
+          if (result.code === 'upload_failed') proof.rejected = true
+          else if (result.verified) proof.recovered = true
+        }
+        return result
+      }
       const result = inspectUpload()
-      if (input.resumeUpload && result.verified && isolated.__tabnipUpload)
-        isolated.__tabnipUpload.recovered = true
-      return result
+      return result instanceof Promise ? result.then(finish) : finish(result)
     }
     const preflight = input.mode === 'check' && input.inspect && input.ref
     if (preflight) {
@@ -1715,14 +2790,30 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         !sameDialog(entry)
       )
         return { ok: false, code: 'stale' }
-      return inspectEvidence(true, entry.element) ?? { ok: true }
+      if (studioSubmission) {
+        const status = studioStatus(entry.element)
+        if (
+          entry.account === null ||
+          entry.account !== activeOwner() ||
+          !entry.studioVideoId ||
+          status.studioVideoId !== entry.studioVideoId
+        )
+          return { ok: false, code: 'stale' }
+        return status
+      }
+      if (input.submission && input.draftScope) return reserveDraft(entry, input.draftScope)
+      const result = inspectEvidence(true, entry.element) ?? { ok: true }
+      if (result.ok && pinterest && creating && input.uploadCount !== undefined) {
+        if (!(entry.element instanceof HTMLInputElement) || !entry.isCurrent?.())
+          return { ok: false, code: 'stale' }
+        return pinSelection(input.view, entry.element)
+      }
+      return result
     }
     const proof = inspectEvidence(input.mode === 'read')
     if (proof) return proof
   }
 
-  // Bound page responses for the native messaging frame.
-  const pageSize = 40
   // A receipt is an explicit, read-only observation. Do not change the view
   // cache, follow links, inspect the clipboard or return a media source URL.
   if (input.mode === 'receipt') {
@@ -1910,6 +3001,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     let outsideViewport = false
     const controls: Control[] = []
     const entries = new Map<string, Entry>()
+    let account: { value: string | null | undefined } | undefined
     const links: Record<string, string> = {}
     const chunks: string[] = []
     const lines: Box[] = []
@@ -2036,7 +3128,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         (checking && !expectedControl) ||
         (input.textOnly && observed) ||
         !(node instanceof HTMLElement) ||
-        !node.matches(actionTarget)
+        !node.matches(controlTarget)
       )
         continue
       let bounds = box(node)
@@ -2092,13 +3184,32 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         proxy: info.proxy,
         dialog: dialogOf(node),
       }
+      if (!input.inspect && ['file', 'button', 'link'].includes(info.role)) {
+        account ??= { value: activeOwner() }
+        entry.account = account.value
+      }
+      if (
+        input.origin === 'https://studio.youtube.com' &&
+        (info.role === 'button' || info.role === 'link')
+      )
+        entry.studioVideoId = studioDraft(node)
       if (info.role === 'file' && node instanceof HTMLInputElement) {
         const context = contextOf(node)
-        entry.isCurrent = () =>
-          node.ownerDocument === document &&
-          sameEditor(node, context) &&
-          (!context.draft || context.draft.getAttribute('data-draft-id') === context.draftId) &&
-          description(node)?.signature === signature
+        const draft = pinterest && creating ? closest(node, draftForm) : null
+        const draftKey = draft && draftKeyOf(draft)
+        entry.isCurrent = (checkAccount = true) => {
+          if (checkAccount) {
+            components.clear()
+            if (entry.account === null || entry.account !== activeOwner()) return false
+          }
+          return (
+            node.ownerDocument === document &&
+            sameEditor(node, context) &&
+            (!context.draft || context.draft.getAttribute('data-draft-id') === context.draftId) &&
+            (!draft || (closest(node, draftForm) === draft && draftKeyOf(draft) === draftKey)) &&
+            description(node)?.signature === signature
+          )
+        }
         entry.prepareUpload = (files, notice) => {
           // A new action ID must not select the recovered file again. These
           // comparison keys live only in this document, never in task storage.
@@ -2106,36 +3217,75 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
             files.map((file) => JSON.stringify([file.name, file.size, file.lastModified])),
           )
           const prior = isolated.__tabnipUpload
+          components.clear()
+          const image = files.length === 1 && files[0]!.type.startsWith('image/') && files[0]!.size > 0
+          const before = uploadSignals(context, notice, true, image)
+          if (before.pin?.singleImage && before.pin.occupied && before.pin.asset.status === 'unknown')
+            return
+          // Clearing files asynchronously does not undo the selection.
+          // Scope this guard to the original draft, including anonymous
+          // editors whose DOM nodes are recycled for another draft.
+          const protectedSelection =
+            pinterest && creating && prior?.image
+              ? before.pin &&
+                prior.before.pin &&
+                before.pin.root === prior.before.pin.root &&
+                before.pin.draftKey === prior.before.pin.draftKey &&
+                prior.href === location.href &&
+                (prior.recovered ||
+                  (!node.matches('[aria-invalid="true"]') && before.pin.asset.status !== 'failed'))
+              : prior?.href === location.href &&
+                (prior.recovered || prior.image || (prior.picker === node && !!node.files?.length))
           if (
-            prior?.recovered &&
+            prior &&
+            protectedSelection &&
+            !prior.rejected &&
             sameEditor(node, prior) &&
             prior.draftId === context.draftId &&
             [...keys].some((key) => prior.keys.has(key))
           )
             return 'duplicate'
-          components.clear()
-          const before = uploadSignals(context, notice, true)
           if (before.notice) return
+          // A draft may finish restoring between preflight and file dispatch.
+          if (
+            input.view === isolated.__tabnipPinSelection?.view &&
+            (before.account !== isolated.__tabnipPinSelection.account ||
+              before.pin?.picker !== node ||
+              before.pin.occupied ||
+              node.files?.length ||
+              files.length !== 1 ||
+              !files[0]!.type.startsWith('image/') ||
+              !files[0]!.size)
+          )
+            return
           const proof: UploadProof = {
             ...context,
             picker: node,
             files: files.map((file) => new WeakRef(file)),
             keys,
             video: files.length === 1 && files[0]!.type.startsWith('video/') && files[0]!.size > 0,
+            image,
+            wasInvalid: node.matches('[aria-invalid="true"]') || node.validity.customError,
             notice,
             before,
           }
           return () => {
             isolated.__tabnipUpload = proof
+            if (before.picture) proof.originalImage = imageIdentity(files[0]!)
             // A later choice (including a manual one during a handoff)
             // invalidates the association even if the site clears it again.
-            node.addEventListener(
-              'change',
-              () => {
-                if (isolated.__tabnipUpload === proof) delete isolated.__tabnipUpload
-              },
-              { once: true },
-            )
+            const invalidate = () => {
+              node.removeEventListener('input', invalidate)
+              node.removeEventListener('change', invalidate)
+              if (isolated.__tabnipUpload === proof) delete isolated.__tabnipUpload
+            }
+            node.addEventListener('input', invalidate)
+            node.addEventListener('change', invalidate)
+            return () => {
+              if (proof.wasInvalid) return false
+              proof.rejected = true
+              return true
+            }
           }
         }
       }
@@ -2164,11 +3314,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         label: info.label,
         checked: info.checked,
         ...(info.submitter
-          ? { submitter: true as const }
+          ? { submitter: info.submitter }
           : actionLink
             ? { submitter: 'check-label' as const }
             : {}),
         ...(info.pinField ? { pinField: info.pinField } : {}),
+        ...(info.accountSwitch ? { accountSwitch: true as const } : {}),
         ...(input.refs && entry.dialog ? { inDialog: true as const } : {}),
         options: info.options,
         box: bounds,
@@ -2330,6 +3481,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   if (!current || current.signature !== found.signature || current.proxy !== found.proxy)
     return { ok: false, code: 'stale' }
   if (current.role === 'file') return { ok: false, code: 'blocked' }
+  if (input.mode === 'click' && alreadySubmitted(el, current.signature))
+    return { ok: false, code: 'duplicate' }
   let target: Box | undefined
   // Both focus (including the previous field's blur) and beforeinput can run
   // application code synchronously. Never reuse geometry across those events.
@@ -2374,7 +3527,21 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     HTMLElement.prototype.focus.call(el, { preventScroll: true })
     const issue = validate(true)
     if (issue) return issue
-    if (input.expected && inspectEvidence(true, el)) return 'stale' as const
+    if (input.submission && !studioSubmission && !found.isCurrent?.()) return 'stale' as const
+    if (
+      studioSubmission &&
+      (!input.studioVideoId ||
+        found.account === null ||
+        found.account !== activeOwner() ||
+        found.studioVideoId !== input.studioVideoId ||
+        studioStatus(el).studioVideoId !== input.studioVideoId)
+    )
+      return 'stale' as const
+    if (input.expected || input.submission) {
+      const problem = inspectEvidence(true, el)
+      if (problem) return problem.code === 'duplicate' ? ('duplicate' as const) : ('stale' as const)
+      if (input.deadline !== undefined && Date.now() > input.deadline) return 'stale' as const
+    }
     return
   }
   if ((input.mode === 'hover' || input.mode === 'click') && ['button', 'link'].includes(current.role)) {
@@ -2422,6 +3589,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
             signature: found.signature,
             ...(found.dialog ? { dialog: new WeakRef(found.dialog) } : {}),
           }
+        if (studioSubmission && input.studioVideoId)
+          isolated.__tabnipStudio = { view: input.view, href: location.href, id: input.studioVideoId }
         el.click()
         return { ok: true, target, inputMode: 'dom' }
       }

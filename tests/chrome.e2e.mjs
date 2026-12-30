@@ -5,6 +5,7 @@ import { popup } from './popup.mjs'
 import { pointerChecks } from './pointer.mjs'
 import { stabilityChecks } from './stability.mjs'
 import { publishingChecks } from './publishing.mjs'
+import { xAccountChecks } from './x-accounts.mjs'
 import { inspectSettings, muteNotifications, checkStandby, checkReload } from './settings.mjs'
 import { cp, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -403,6 +404,7 @@ try {
     assert.equal((await editor('finish')).kept, false)
     await pointerChecks({ ctx, worker, e, click, until, popupOpen })
     await publishingChecks({ ctx, e, click, until, popupOpen })
+    await xAccountChecks({ ctx, e, click, until, popupOpen })
     await stabilityChecks({ ctx, e, click, until, popupOpen, out })
     assert.equal((await cli('status')).state, 'running')
     assert.equal(await active.evaluate(() => window.attempts), 3)

@@ -966,6 +966,8 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         task?.page &&
         !expired(task) &&
         (msg.fillId === undefined || tasks.get(task.id)?.fillId === msg.fillId) &&
+        (msg.refreshId === undefined ||
+          (task.phase === 'verify' && tasks.get(task.id)?.refreshId === msg.refreshId)) &&
         !tasks.isTaking(task.id) &&
         task.origin === sender.origin &&
         (task.phase === 'running' || task.phase === 'verify') &&

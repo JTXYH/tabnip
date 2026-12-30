@@ -57,17 +57,17 @@ tabnip batch TASK lookup1 <<'JSON'
 JSON
 ```
 
-Place one `expect` immediately after `hover`, `click` or `open`. Use new case-sensitive text or a new enabled control. Existing matches stop that action with `stale`. Standalone `expect` needs a complete pre-action `read`. On `ambiguous`, compare refs (`inDialog` marks dialog controls).
+Place one `expect` immediately after `hover`, `click` or `open`. Use new case-sensitive text or a new enabled control. Existing matches stop that action with `stale`. Standalone `expect TASK TEXT` needs a complete pre-action `read`. On `ambiguous`, compare refs (`inDialog` marks dialog controls).
 
 Check `outcome` and each step even on nonzero exit. `code: "dispatched"` with `ok: false` and `outcome: "unknown"` means the action was sent. `inputMode` shows how (`dom` or `cdp`). `fallback: true` marks an automatic switch. `ready` confirms only the requested condition. A verified fill or selection is `committed`. Verify the account, save or submission separately using [explicit evidence](publishing.md).
 
-During `verify`, inspect without acting or use `tabnip cancel TASK` to cancel the check and remaining steps. On failure check `at`, `done`, `dispatched` and `status TASK`. After timeout or cancellation, `expect TASK --resume [SECONDS]` rechecks only the original condition. If lost, inspect the page. Only after confirming a harmless click had no effect, get fresh refs and issue a new click. After a page click times out, Tabnip can prefer CDP for that same control in the same task and document. See [controls, scrolling and recovery](troubleshooting.md).
+During `verify`, inspect without acting or use `tabnip cancel TASK` to cancel the check and remaining steps. On failure check `at`, `done`, `dispatched` and `status TASK`. After timeout or cancellation, `expect TASK --resume [SECONDS]` rechecks only the original condition. An X account choice or a recognized submission can also be checked after a standalone click. Verify the active handle or the [original item’s receipt](publishing.md#check-the-outcome). Studio may refresh the same safe content list once and requires two public readings of the original video ID. If the check is lost, inspect the page. Only after confirming a harmless click had no effect, get fresh refs and issue a new click. After a page click times out, Tabnip can prefer CDP for that same control in the same task and document. See [controls, scrolling and recovery](troubleshooting.md).
 
 ## Uploading files
 
 Use `tabnip refs TASK file` to identify the intended file input, then `tabnip upload TASK REF ID "FILE"`. This verifies selection only. The site may start uploading immediately. With a known completion notice, use `tabnip upload TASK REF ID --expect "Upload complete" "FILE"` instead. For uploads, tags, publishing, `links`, `pin`, disclosure switches or `media`, read [publishing and receipts](publishing.md). Verify the actual saved item before reporting success.
 
-For `upload: "unknown"`, run `tabnip expect TASK --resume` on the original running task, even if the upload omitted `--expect`. Never choose the file again. An `attached` video is present in the draft. Verify upload completion and publication separately.
+For `upload: "unknown"`, run `tabnip expect TASK --resume` on the original running task, even if the upload omitted `--expect`. Never choose the file again. An `attached` image or video is present in the draft. Image verification compares the decoded preview with the original file. Verify upload completion and publication separately.
 
 ## Human handoff
 

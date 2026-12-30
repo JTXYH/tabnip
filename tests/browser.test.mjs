@@ -1406,6 +1406,38 @@ test('the empty expect result still checks origin, permission, task and ownershi
   await assert.rejects(probe(revoke), { reason: 'permission' })
 })
 
+test('a navigation after injection cannot report that a write was never sent', async (t) => {
+  const { b, lookup } = await startPair(t)
+  const tab = lookup(b.tab)
+  let calls = 0
+  chrome.scripting.executeScript = async () => {
+    calls++
+    tab.pendingUrl = origin + '/results'
+    return [{ frameId: 0, documentId: 'doc', result: null }]
+  }
+  for (const mode of ['click', 'upload']) {
+    const inject = () => browser.execute(b, { mode, origin, view: 'v' }, guard, 'doc')
+    await assert.rejects(inject(), { reason: 'unknown' })
+    await assert.rejects(inject(), { reason: 'loading' })
+    delete tab.pendingUrl
+  }
+  assert.equal(calls, 2)
+})
+
+test('a same-URL list refresh can lose its response but never releases another frame', async (t) => {
+  const { b } = await startPair(t)
+  const input = { mode: 'refreshStudio', view: 'v', origin }
+  const inject = () => browser.execute(b, input, guard, 'doc')
+  for (const [frameId, documentId, reason] of [
+    [0, 'doc', 'unknown'],
+    [1, 'doc', 'scope'],
+    [0, 'other', 'scope'],
+  ]) {
+    chrome.scripting.executeScript = async () => [{ frameId, documentId, result: null }]
+    await assert.rejects(inject(), { reason })
+  }
+})
+
 test('only a top-level unbound expect probe may wait on a null result', async (t) => {
   const { b } = await startPair(t)
   const empty = { frameId: 0, documentId: 'doc', result: null }

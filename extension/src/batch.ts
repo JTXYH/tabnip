@@ -144,6 +144,8 @@ export async function runBatch(
   let scroll: Reply['scroll']
   let tags: TagReceipt | undefined
   let urls: string[] | undefined
+  let videoId: string | undefined
+  let sameDraft: true | undefined
   const dispatched: number[] = []
   const stopped = (done: number, error: Reply): Reply => ({
     ...fail(error.code ?? 'unknown'),
@@ -253,7 +255,10 @@ export async function runBatch(
     }
     if (op === 'expect') {
       code = 'ready'
-      if (result.urls) urls = result.urls
+      // A later expectation cannot inherit an earlier receipt.
+      urls = result.urls
+      videoId = result.visibility === 'public' ? result.videoId : undefined
+      sameDraft = result.sameDraft
     }
     if (result.scroll) scroll = result.scroll
   }
@@ -261,6 +266,8 @@ export async function runBatch(
     ok: true,
     done: steps.length,
     ...(urls ? { urls } : {}),
+    ...(videoId ? { videoId, visibility: 'public' as const } : {}),
+    ...(sameDraft ? { sameDraft } : {}),
     ...(code ? { code } : {}),
     ...tags,
     ...(scroll ? { scroll } : {}),

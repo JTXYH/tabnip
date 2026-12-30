@@ -32,6 +32,10 @@ Simulate an account switch that still shows the old account for the first read. 
 
 The isolated browser suite runs `tests/publishing.mjs` alongside another active task. It checks ordinary text, comma and Enter chip commits, a visible post link, hidden query parameters, missing media, a positive expectation and an absent result. A separate chip list records each keydown. Check that an ignored tag stops the batch before the click, that the receipt separates verified, uncertain and untouched values, and that resuming skips existing chips. During a second wait, inspect the page, reject another write and cancel. Finish during a third wait and verify the neighboring page. For screen-lock testing, independently check the macOS lock flag throughout this part of the run. Do not infer lock state from tab visibility.
 
+The [draft scenarios](../tests/drafts.mjs) exercise a restored Studio editor with seven tags and a related video, and a Pinterest draft with a decoded image. Check the site's stored model, the original video's public row and the count of actual clicks and selections after reload. The [X account checks](../tests/x-accounts.mjs) distinguish menu choices from the signed-in sidebar account. All requests use local fixtures. The [Pin bridge tests](../tests/pin-draft.integration.mjs) restart the native host and restore a saved task against a replacement document.
+
+Use the separate `draftEvents` log for the one-off checks. The covered Studio list must make exactly one new GET and no second Publish click. Check both public observations in the [driver tests](../tests/stability.test.mjs). Exercise a consumed PNG, a same-size replacement differing only at the final pixel of a multi-tile image, a late Pin image without a placeholder after document completion, and a generic editor on a custom port. Verify the original image, event counts, and duplicate protection after reload. The [state tests](../tests/verification.test.mjs) enumerate interrupted and contradictory observations.
+
 For Pinterest, run the rich editor, receipt and driver tests. With a local controlled Draft.js editor, compare the model after blur against the requested multiline value, including blank lines and replacement of existing text. Count paste events and verify that a rollback stops a publish batch. On an authorized existing Pin, compare `links TASK` and `pin TASK` with the visible detail. In an authorized interactive task, reopen **Edit Pin** and expand **More options** to check the same URL, the actual fields and both disclosure states. Record unavailable fields separately from empty ones. Do not save, toggle or publish to obtain a receipt.
 
 For slow Pin details, start a fresh read-only task and run `pin TASK --timing` immediately. Record each attempt separately. Compare the first complete receipt with a later one for the same URL after `links` succeeds. Compare navigation milestones within the same document. Worker wait time overlaps page load. Keep ordinary `pin` output free of timing data. In simulations, vary when the fields appear independently of parser completion and change the document or revoke ownership between samples.
@@ -136,6 +140,8 @@ Each round holds one navigation open, closes it twice, verifies every other tab,
 
 Once per run, the X profile fixture withholds the editor for 10 seconds. Verify that the **Post** link times out with no pending submission, then read, navigate and close the owned tab. Each round also checks an empty editor and two consumed file selections. Studio must provide a fresh completion notice and a unique new video link. X must show a removal control and a decoded [portrait test clip](../tests/fixtures/portrait.webm). The clip contains 16.5 seconds of black frames at 1080 × 1920, generated with `ffmpeg -f lavfi -i color=c=black:s=1080x1920:r=2:d=16.5 -c:v libvpx-vp9 -threads 2 -speed 5 -an portrait.webm`. Verify that `--resume` sends no more input events and that only a separate publication check reports `submitted`.
 
+The anonymous editor in `draftEvents` must reject an unrelated account check before dispatching a POST. After a confirmed submission, remove the notification and try a different action ID on the unchanged editor. Verify that the only recorded event is the original submission.
+
 ## Performance
 
 After `npm run build` and `cargo build --locked`, run `node perf/bench/focused.mjs` for [CLI response sizes](../perf/bench/README.md#focused-reads).
@@ -179,6 +185,10 @@ Review the actual archive, permissions and state transitions even if every check
 `npm run test:bridge` 用真实的命令行、本机程序和卡片服务连接模拟扩展。即使没有快捷命令，第二个配置在卡片显示前上线，`progressCard.arguments` 仍应指向原任务。启动失败、编号不匹配或其他命令的结果都不应触发卡片。打包后用 `TABNIP_PACKAGE=1 node --test tests/*.integration.mjs` 复验。
 
 常规测试不打开浏览器。仅在获准运行独立测试浏览器时，才执行上面的可选实测。各模式使用原始权限清单。先检查安装时仅声明的 HTTP 和 HTTPS 网站权限，再验证保存自动执行范围后多次访问带端口的测试页无需再次授权。重新加载测试只在临时配置打开开发者模式，所有测试站点由本地模拟。实测不接触日常浏览器。每次运行前先检查工作目录和构建产物，确认扩展已声明 `debugger` 权限，未声明历史、Cookie 或全局注入权限。
+
+在 `draftEvents` 中单独检查旧列表刷新、单图和普通站点。Studio 有成功弹窗时只允许一次列表 GET 和一次发布点击。核对同尺寸换图不会通过，Pinterest 延迟恢复的预览能读到素材编号和固有尺寸，普通端口与自定义端口不会串稿。逐项检查文件选择、提交和关闭次数。
+
+没有稿件编号的编辑器还要核对两种情况。用途不明的 POST 表单配上无关账号检查时，表单提交次数必须为零。核实发布后移除提示，再换操作编号点击同一按钮，实际发布次数必须仍为一次。
 
 逐次审批模式的完整实测包含[鼠标操作](../tests/pointer.mjs)。核对 SVG 加号、带标题的图标和只在浏览器鼠标移入时展开的菜单。悬停不应产生点击，树项内部的文字只收到一次点击。每次鼠标操作都应只连接对应标签页一次并立即断开，普通读取和无遮挡的普通按钮点击不应连接调试器。检查控件中心被挡但仍有安全点击位置、单步 `click TASK REF ID --cdp` 和批次 `["click", LABEL, "cdp"]` 的返回值，核对 `inputMode` 及自动切换时的 `fallback`。确认超时不会额外点击，再单独验证对原控件发起的新点击。只读任务拒绝悬停。仅检查清单时跳过交互场景。
 

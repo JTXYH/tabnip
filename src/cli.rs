@@ -134,8 +134,8 @@ fn help() {
         ),
         (
             "expect TASK --resume [SECONDS]",
-            "Recheck a pending upload or previous condition without replaying the action",
-            "只读复核待确认的上传或上次的等待条件，不重复操作",
+            "Recheck a pending upload, submission or previous condition without resending",
+            "复核待确认的上传、提交或上次的等待条件，不重发",
         ),
         (
             "expect TASK TEXT [SECONDS]",
@@ -237,8 +237,12 @@ fn message(code: &str, locale: &str) -> &'static str {
             "动作编号已用过，请先核对结果。",
         ),
         "duplicate_file" => (
-            "This file matches the recovered selection. Check the current draft without reselecting it.",
-            "该文件与刚核验的文件一致。请检查当前草稿，勿重新选择。",
+            "The draft already has an image or this file matches a recovered selection. Check the draft before continuing.",
+            "草稿已有图片，或该文件与已核验的文件一致。请先检查草稿，勿重复上传。",
+        ),
+        "submission_failed" => (
+            "The site reports that this submission failed. Check the original draft and reason before continuing.",
+            "网站明确提示这次提交失败。请先核对原稿和失败原因，勿自动重发。",
         ),
         "loading" => (
             "Page still loading. Retry a read only.",
@@ -779,7 +783,7 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
                 // A normal finish deletes the task credential. Only accept
                 // an exact positive receipt from this paired profile. Never
                 // dispatch a second removal or infer success from absence.
-                let prior = exchange(
+                let mut prior = exchange(
                     dir,
                     p,
                     &json!({
@@ -787,6 +791,7 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
                     }),
                     crate::REQUEST_SECONDS,
                 )?;
+                crate::evidence::check("finish", &task, &json!({}), &mut prior, 0)?;
                 return if prior["ok"] == true
                     && prior["alreadyFinished"] == true
                     && prior["task"] == task

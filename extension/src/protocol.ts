@@ -207,17 +207,27 @@ export interface Task {
   actions: string[]
   // Only counts and closed enums. Never persist page values, labels or URLs.
   lastOperation?: Checkpoint
-  pendingSubmission?: true
+  // Other than task-scoped digests, proof stays in the original document.
+  // A legacy flag with no binding still protects the task, even after restart.
+  pendingSubmission?:
+    | true
+    | ({ view: string; documentId: string } & (
+        { studio: string; refreshed?: true } | { receipt: true; draftDigest?: string; editorPath?: true }
+      ))
+  submittedVideos?: string[]
+  submittedDrafts?: string[]
   // Old sessions only set a flag and have no document-bound proof to resume.
-  pendingUpload?: true | { view: string; documentId: string; count: number }
+  pendingUpload?: true | { view: string; documentId: string; count: number; pinDraft?: string }
 }
 export interface Control {
   ref: string
   role: string
   label: string
   checked?: boolean
-  // Script buttons built from anchors still need the button label check.
-  submitter?: true | 'check-label'
+  // An explicit final action cannot be weakened by a different expectation.
+  // A POST form can also be used for a typed save or account switch.
+  submitter?: true | 'post-form' | 'check-label'
+  accountSwitch?: true
   pinField?: 'aiDisclosure' | 'syntheticPerformer'
   inDialog?: true
   options?: string[]
@@ -269,6 +279,9 @@ export type FieldReceipt =
   PinField | { status: 'value'; value: string[] } | { status: 'present'; count: number }
 export interface PinReceipt {
   view: 'detail' | 'edit' | 'create'
+  asset?:
+    | { status: 'unknown' | 'failed' }
+    | { status: 'preview' | 'uploaded'; width: number; height: number; id?: string }
   title: PinField
   description: PinField
   altText: PinField
@@ -307,6 +320,9 @@ export interface Reply extends TagReceipt, MouseInput {
   steps?: OperationStep[]
   lastOperation?: Checkpoint
   submission?: 'unknown' | 'submitted'
+  sameDraft?: true
+  videoId?: string
+  visibility?: 'public'
   selected?: number
   alreadyFinished?: true
   upload?: 'unknown'

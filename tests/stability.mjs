@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { draftChecks } from './drafts.mjs'
 
 // The browser suite blocks external DNS and aborts unhandled requests.
 // Use the production URL shapes only to exercise the real origin checks.
@@ -224,9 +225,14 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
     assert.equal(state, 'approval')
     const cli = (op, ...args) => log(op, () => e.cli([op, task, ...args]))
     const batch = (id, steps) => log('batch', () => e.cli(['batch', task, id], JSON.stringify(steps)))
-    await until(
-      '!!document.querySelector(\'.tile[data-task="' + task + '"] [data-op=approve]:enabled\')',
-    )
+    // A retained headless popup can remove a finished tile between measuring
+    // and pressing the next approval. Wait for its removal, never click twice.
+    await until(`(() => {
+      const button = document.querySelector('.tile[data-task="${task}"] [data-op=approve]:enabled')
+      if (!button || document.querySelector('.tile[data-mode="done"]')) return false
+      const { x, y, width, height } = button.getBoundingClientRect()
+      return document.elementFromPoint(x + width / 2, y + height / 2)?.closest('button') === button
+    })()`)
     await click('approve', task)
     assert.equal((await cli('wait', '10')).state, 'running')
     // The outer fixture always disposes its profile. A refused finish on
@@ -249,6 +255,9 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
     assert.equal(webPages().length, neighbors.length)
     assert.ok(webPages().every((p) => neighbors.includes(p)))
   }
+  await draftChecks({ ctx, scenario, html, image, out })
+  // Keep the one-off draft checks out of the per-round benchmark counters.
+  const draftEvents = events.splice(0)
   for (let i = 0; i < rounds; i++) {
     // Leave a real top-frame request pending. A DOM read or a wait
     // for navigation would hang here. No response headers are delivered.
@@ -485,7 +494,8 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
             await new Promise((resolve) => setTimeout(resolve, 25))
           } while (performance.now() < until)
           assert.equal(state.state, 'verify')
-          assert.equal(state.lastOperation.phase, 'dispatched')
+          assert.equal(state.lastOperation.phase, 'unknown')
+          assert.deepEqual(state.lastOperation.dispatched, [1])
           assert.ok((await cli('read')).ok)
         }
         const result = await attempt
@@ -525,7 +535,7 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
   }
   await writeFile(
     join(out, 'stability.json'),
-    JSON.stringify({ rounds, events, samples, format: 1 }, null, 2),
+    JSON.stringify({ rounds, events, draftEvents, samples, format: 1 }, null, 2),
   )
   console.log('Verified editor, autosave, upload, SPA and submission checks in isolated Chrome', rounds)
 }

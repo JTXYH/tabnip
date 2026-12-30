@@ -11,20 +11,22 @@ tabnip upload TASK REF video1 --expect "Upload complete" "./Demo clip.mp4"
 tabnip snapshot TASK text
 ```
 
-Use the site's exact new completion notice with `--expect`. `uploaded` confirms the observed notice for that picker. Without a known notice, omit the flag. `selected` then confirms only the local file list. Selection can start an upload immediately. On `upload_failed` check the file and the control.
+Use the site's exact new completion notice with `--expect`. `uploaded` requires a fresh completion notice tied to that selection. A consumed picker needs independent file evidence. Without a known notice, omit the flag. `selected` then confirms only the local file list. Selection can start an upload immediately. On `upload_failed` check the file and the control.
 
-If the receipt is late or missing, **never select the file again**. Check `tabnip status TASK`. After a disconnect, wait for control to return and the original task to reach `running`. For `upload: "unknown"`, run `tabnip expect TASK --resume [SECONDS]` even if the upload omitted `--expect`. This read-only check matches the original file and current draft to fresh evidence in the original document.
+If the receipt is late or missing, **never select the file again**. Check `tabnip status TASK`. After a disconnect, wait for control to return and the original task to reach `running`. For `upload: "unknown"`, run `tabnip expect TASK --resume [SECONDS]` even if the upload omitted `--expect`. This read-only check looks for new evidence in the original document. A saved Pinterest draft can also qualify after a reload.
 
 - YouTube Studio can return `uploaded` for a completion notice and exactly one new video link. The video may still be private.
-- X can return `attached` for a new **Remove media** control and a valid video preview. This confirms attachment to the draft. Server-side completion remains unverified.
+- X can return `attached` for a new **Remove media** control and a valid video preview. For a single image on X or another supported editor, look for the new preview, **Edit** and **Remove**. Tabnip checks matching dimensions and pixels against the original selection. Controls alone, an unreadable preview or a resized copy cannot establish identity. `attached` leaves upload completion unverified.
+- If another editor retains the original files, a fresh completion notice in that editor can verify an upload. A replaced file, an account change, conflicting notices or a progress indicator leave the result unresolved.
+- Pinterest single-image drafts require a new asset ID and an upload completion notice. After reload, recovery requires the same URL, draft ID and visible account marker, a previously empty single-image picker and an unambiguous result. An explicit failure returns `upload_failed`.
 
-These results clear only the corresponding upload protection. Neither confirms publication. A file matching the name, size and modification time of the selection just recovered in this draft triggers `duplicate_file`. If the file, document or draft no longer matches, or evidence is insufficient, keep the tab and leave the upload unresolved.
+These results clear only the corresponding upload protection. Verify publication separately. A file matching the name, size and modification time of the selection just recovered in this draft triggers `duplicate_file`. If the file, document or draft no longer matches, or evidence is insufficient, keep the tab and leave the upload unresolved.
 
 ## Check the outcome
 
 On an X profile, the ordinary same-origin **Post** link in the sidebar (`role=link`) opens the editor. If the wait times out or the editor is empty, inspect with `tabnip read TASK`, continue within the same origin or use `tabnip finish TASK` to close the task's own tab when safe. An empty editor after a final submission cannot clear `submission: "unknown"`.
 
-Use exact control labels and actual page notices. For example, after a switch use `["expect",{"account":"@studio"}]` directly after the click. Check that one visible active-account marker matches outside the chooser. If the site has no supported marker, check its account UI separately before writing.
+In the X account menu, run `tabnip refs TASK @` and choose the exact handle. After a standalone account row click, run `tabnip expect TASK --resume`. In a batch, put `["expect",{"account":"@studio"}]` directly after the click. Check that one visible active-account marker matches outside the chooser. If the site has no supported marker, check its account UI separately before writing.
 
 For an autosave, give each field to compare, including the one edited immediately before the check. For an explicit save, put the check directly after clicking Save. A new visible status, alert, live region or output must match exactly. All requested controls must still agree in the same editor.
 
@@ -34,7 +36,7 @@ tabnip batch TASK draft1 <<'JSON'
 JSON
 ```
 
-`committed` confirms that the control retained an edit. `saved` requires the fresh page confirmation and exact readback. Reopen the saved item to check persistence when possible. For an explicitly authorized publication, require a **new** confirmation containing exactly one new supported work link.
+`committed` confirms that the control retained an edit. `saved` requires the fresh page confirmation and exact readback. Reopen the saved item to check persistence when possible. For an explicitly authorized publication outside YouTube Studio, require a **new** confirmation containing exactly one new supported work link.
 
 ```sh
 tabnip batch TASK post1 <<'JSON'
@@ -42,7 +44,13 @@ tabnip batch TASK post1 <<'JSON'
 JSON
 ```
 
-`submitted` confirms the page receipt. Independently verify the work, author and audience. If a site supplies only a button change, generic text or a clipboard notice, the result stays unknown. On `submission: "unknown"`, keep the tab, read the evidence and use `expect TASK --resume` only for an existing submission check. Do not change IDs to retry. Use `stop TASK` if access should end while keeping the page.
+**YouTube Studio** binds the publish control to the current draft video ID. Check all fields, tags, the related video and the intended audience first. A missing, ambiguous or changed ID stops the click. A standalone publish click supports `tabnip expect TASK --resume` even without a preset notice. In a batch use the submission check above. Both checks require two consecutive observations of the same video marked public in the content list. Compare the returned `videoId` and `visibility`. A link, a selected audience, a toast or another public video cannot confirm publication. A dated success dialog may cover a cached draft. When safe, the check can request the original content list once with GET. It never clicks through a dialog or submits the form again. A different URL, another dialog, an active editor or upload progress prevents this refresh. After reconnection, check the same row in the original task. A draft with an explicit publishing failure on that row returns `submission_failed`.
+
+**Other editors** can also resume a recognized submission in the original document. A configured confirmation must match exactly. Without one, only an explicit recognized success message qualifies. X and Pinterest require a new, unique supported permalink in that message. On a numeric or UUID editor path ending in `/edit`, two matching observations of the editor’s new confirmation and a unique new `rel="bookmark"` link to the exact same item can return `sameDraft: true`. The private path is omitted. An explicit new rejection repeated in the original editor without conflicting success evidence returns `submission_failed`. Check the reason before making corrections. Where local hashing is available, the task can also recognize a previously submitted item by a stable edit path or explicit draft ID after reload. The ID alone cannot prove submission.
+
+Use a submission check for a POST form of uncertain purpose. An unrelated account or save check can be blocked before the click. Without a stable draft ID or edit path, the original document can still reject another click on the same confirmed submitter. This protection depends on the editor remaining identifiable. Never rely on a reload to make a second click safe.
+
+`submitted` confirms the page receipt. Independently verify the work, author and audience. If a site supplies only a button change, generic text or a clipboard notice, the result stays unknown. On `submission: "unknown"`, keep the tab, read the evidence and use `expect TASK --resume` on the original task. Do not change IDs to retry. Use `stop TASK` if access should end while keeping the page.
 
 ## Tags and receipts
 
@@ -53,6 +61,8 @@ JSON
 ## Pinterest checks
 
 Before publication, expand **More options** in the authorized editor if needed. Run `tabnip pin TASK`. A creation form has no public URL. Compare `title`, `description` and `altText` exactly, including line breaks. Check `destination` separately. On an existing work also verify `currentUrl`. Check `pin.view` (`create`, `detail` or `edit`). Inspect each field. `empty` identifies a blank control, `unavailable` gives a reason, and `renderedLater` lists delayed fields. Missing required fields return `ok: false` with the partial receipt. Only retry a read on `loading`. On `collapsed` expand the intended section first. Never substitute empty strings for unreadable fields. A draft notice alone proves nothing about publication.
+
+Inspect `pin.asset` on a creation form. The image can appear after the document finishes loading. A decoded preview reports its intrinsic `width` and `height`. A canonical Pinterest image exposes the asset `id`. A saved draft notice alone does not confirm an upload. Only `uploaded` confirms completion. Treat `preview` and `unknown` as unresolved. Check the error for `failed`. Never upload another copy to test a receipt.
 
 For a slow first read, use `tabnip pin TASK --timing`. Compare the extension's `elapsedMs` and `probeMs` with the browser's `navigation` milestones measured from navigation start. These intervals overlap. Missing milestones may still be pending. Retry only the read on `loading`. A complete detail can appear while the browser is still parsing the page.
 

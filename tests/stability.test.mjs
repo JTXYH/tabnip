@@ -2,9 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { editorFixture } from './receipt-fixture.mjs'
 import { Driver } from '../dist/extension/driver.js'
+import { Unsafe } from '../dist/extension/browser.js'
 import { defaults } from '../dist/extension/limits.js'
 import { random } from '../dist/extension/protocol.js'
 import { executeUpload } from '../dist/extension/upload.js'
+import { html as pinDraft, image as pinImage, assetId } from './pin-draft.mjs'
 
 const create = 'https://www.pinterest.com/pin-creation-tool/'
 const edit = 'https://www.pinterest.com/pin/42/'
@@ -189,6 +191,7 @@ async function harness(t, html, url = 'https://example.test/editor') {
     doc,
     w,
     pages,
+    hooks,
     driver: () => d,
     closed: () => closed,
     saved: () => saved,
@@ -233,6 +236,72 @@ test('one create receipt waits for hydration without mixing drafts or interpreti
   assert.equal(incomplete.outcome, 'unknown')
   assert.equal(incomplete.pin.altText.reason, 'not_exposed')
   assert.doesNotMatch(JSON.stringify(f.saved()), /折纸船|Two folds|蓝色的纸船/)
+})
+
+test('Pin reads wait for the same saved draft image after readyState complete', async (t) => {
+  const f = await harness(t, pinDraft, create)
+  const img = f.doc.createElement('img')
+  img.src = pinImage
+  f.doc.querySelector('main').append(img)
+  await new Promise(setImmediate)
+  assert.equal(f.doc.readyState, 'complete')
+  const result = f.cmd('receipt', { detail: 'pin', timing: true })
+  f.w.setTimeout(() => {
+    Object.defineProperties(img, {
+      complete: { value: true },
+      naturalWidth: { value: 920 },
+      naturalHeight: { value: 1080 },
+    })
+  }, 60)
+  const read = await result
+  assert.deepEqual(read.pin.asset, { status: 'preview', id: assetId, width: 920, height: 1080 })
+  assert.ok(read.timing.probes >= 2)
+})
+
+test('a saved Pin can mount its entire picture after the first second with no placeholder', async (t) => {
+  const f = await harness(t, pinDraft.replace(/<main[^>]*>/, '<main>'), create)
+  f.hooks.limits = () => ({ ...defaults, expectSeconds: 3 })
+  f.doc.querySelector('output').textContent = '草稿已保存'
+  await new Promise(setImmediate)
+  assert.equal(f.doc.readyState, 'complete')
+  const pending = f.cmd('receipt', { detail: 'pin', timing: true })
+  f.w.setTimeout(() => {
+    const img = f.doc.createElement('img')
+    img.src = pinImage
+    Object.defineProperties(img, {
+      complete: { value: true },
+      naturalWidth: { value: 736 },
+      naturalHeight: { value: 980 },
+    })
+    f.doc.querySelector('main').append(img)
+  }, 1250)
+  const result = await pending
+  assert.deepEqual(result.pin.asset, { status: 'preview', id: assetId, width: 736, height: 980 })
+  assert.ok(result.timing.probes > 1)
+  assert.doesNotMatch(JSON.stringify(result), /private|pinimg|sig=/)
+})
+
+test('a late Pin image cannot migrate to a replacement anonymous editor or another account', async (t) => {
+  for (const change of ['editor', 'account', 'unmarked']) {
+    const f = await harness(
+      t,
+      change === 'unmarked'
+        ? pinDraft.replace(/<main[^>]*>/, '<main>')
+        : pinDraft.replace('data-draft-id="private-draft"', ''),
+      create,
+    )
+    const root = f.doc.querySelector('main')
+    root.insertAdjacentHTML('beforeend', '<div data-test-id="media-preview" aria-busy="true"></div>')
+    const read = f.cmd('receipt', { detail: 'pin' })
+    await new Promise(setImmediate)
+    if (change !== 'account') root.replaceWith(root.cloneNode(true))
+    else f.doc.body.insertAdjacentHTML('afterbegin', '<div data-current-account="other">Other</div>')
+    f.doc.querySelector('[aria-busy]').remove()
+    f.driver().loaded(2)
+    const result = await read
+    assert.equal(result.code, 'pin_changed', change)
+    assert.equal(result.pin, undefined)
+  }
 })
 
 test('a URL change within the same creation document invalidates all partial observations', async (t) => {
@@ -562,6 +631,11 @@ test('X Post button confirms a single publication with a new status link', async
     [result.ok, result.submission, result.urls],
     [true, 'submitted', [profile + '/status/9']],
   )
+  // Even after the notification is removed and the worker reconnects,
+  // changing the operation ID cannot post again from this same control.
+  f.doc.querySelector('output').textContent = ''
+  await f.reconnect()
+  assert.equal((await f.batch('different', [['click', 'Post']])).code, 'duplicate')
   assert.equal(f.posts(), 1)
   assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
 })
@@ -573,7 +647,7 @@ test('X Post button timeout keeps the submission protected even when the editor 
     ['expect', 'Published', 1],
   ])
   assert.deepEqual([result.outcome, result.submission], ['timeout', 'unknown'])
-  assert.equal(f.saved().pendingSubmission, true)
+  assert.equal(f.saved().pendingSubmission.receipt, true)
   const { page } = await f.cmd('read', { offset: 0 })
   const receipt = await f.cmd('receipt', { detail: 'field', ref: page.controls[0].ref })
   assert.equal(receipt.field.status, 'empty')
@@ -630,6 +704,326 @@ test('submission requires a fresh confirmation with its own public permalink. Un
       assert.equal((await f.cmd('stop')).kept, true)
     }
   }
+})
+
+async function ordinaryPost(
+  t,
+  { before = '', url = 'https://writing.example.test:8443/articles/3571/edit', lost = false } = {},
+) {
+  const f = await harness(
+    t,
+    '<form data-draft-id="3571"><button type="button">Publish</button><output>' +
+      before +
+      '</output><div role="alert"></div></form>',
+    url,
+  )
+  Object.defineProperty(f.w.crypto, 'subtle', { value: crypto.subtle })
+  const button = f.doc.querySelector('button')
+  const output = f.doc.querySelector('output')
+  const error = f.doc.querySelector('[role=alert]')
+  point(f.doc, button)
+  let clicks = 0
+  button.onclick = () => clicks++
+  const run = f.pages.execute
+  if (lost)
+    f.pages.execute = async (...args) => {
+      const result = await run(...args)
+      if (args[1].mode === 'click' && result.ok) throw new Error('lost the click receipt')
+      return result
+    }
+  const send = async (action) => {
+    const { page } = await f.cmd('read', { offset: 0 })
+    return f.cmd('click', { action, ref: page.controls.find((c) => c.label === 'Publish').ref })
+  }
+  const sent = await send('first')
+  assert.equal(sent.submission, 'unknown', JSON.stringify(sent))
+  return {
+    ...f,
+    output,
+    error,
+    clicks: () => clicks,
+    send,
+    resume: () => f.cmd('expect', { resume: true, seconds: 1 }),
+  }
+}
+
+const genericReceipt = 'Published<a rel="bookmark" href="/articles/3571">View article</a>'
+test('generic submission recovers only the matching editor receipt after the dispatch reply is lost', async (t) => {
+  const f = await ordinaryPost(t, { lost: true })
+  await f.reconnect()
+  assert.equal((await f.cmd('finish')).kept, true)
+  assert.equal((await f.send('another')).code, 'unknown')
+  f.output.innerHTML = genericReceipt
+  const result = await f.resume()
+  assert.deepEqual(
+    [result.ok, result.outcome, result.sameDraft, result.urls],
+    [true, 'submitted', true, undefined],
+    JSON.stringify(result),
+  )
+  assert.doesNotMatch(JSON.stringify([f.saved(), result]), /articles|"3571"|Published|View article/)
+  assert.equal((await f.send('duplicate')).code, 'duplicate')
+  assert.match(f.saved().submittedDrafts[0], /^[a-f0-9]{64}$/)
+  delete f.w.__tabnipSubmission
+  f.output.innerHTML = ''
+  f.replaceDocument()
+  await f.reconnect()
+  assert.equal((await f.send('reload')).code, 'duplicate')
+  assert.equal(f.clicks(), 1)
+  assert.equal((await f.cmd('finish')).kept, false)
+})
+
+test('an explicit draft ID blocks replay across navigation and restart without blocking a different draft', async (t) => {
+  const f = await harness(
+    t,
+    '<form data-draft-id="private-one"><button type="button">Post</button><output></output></form>',
+    'https://x.com/compose/post',
+  )
+  Object.defineProperty(f.w.crypto, 'subtle', { value: crypto.subtle })
+  const button = f.doc.querySelector('button')
+  const output = f.doc.querySelector('output')
+  point(f.doc, button)
+  let clicks = 0
+  button.onclick = () => {
+    output.innerHTML = 'Published<a href="/demo/status/' + ++clicks + '">View</a>'
+  }
+  const submit = (action) =>
+    f.batch(action, [
+      ['click', 'Post'],
+      ['expect', { submitted: 'Published' }, 1],
+    ])
+  assert.equal((await submit('first')).outcome, 'submitted')
+  assert.doesNotMatch(JSON.stringify(f.saved()), /private-one|demo\/status/)
+  delete f.w.__tabnipSubmission
+  output.textContent = ''
+  f.replaceDocument()
+  await f.reconnect()
+  assert.equal((await submit('repeat')).code, 'duplicate')
+  assert.equal(clicks, 1)
+  button.form.dataset.draftId = 'private-two'
+  assert.equal((await submit('second')).outcome, 'submitted')
+  assert.equal(clicks, 2)
+  assert.equal((await f.cmd('finish')).kept, false)
+})
+
+test('an account change after lookup invalidates the old upload and publish controls before any event', async (t) => {
+  for (const op of ['upload', 'click']) {
+    const f = await harness(
+      t,
+      '<div data-current-account="alpha">A</div><form><input type="file"><button type="button">Publish</button></form>',
+    )
+    const btn = f.doc.querySelector('button')
+    point(f.doc, btn)
+    const events = []
+    f.doc.querySelector('input').onchange = () => events.push('change')
+    btn.onclick = () => events.push('click')
+    const { page } = await f.cmd('read', { offset: 0 })
+    const ref = page.controls.find((c) => c.role === (op === 'upload' ? 'file' : 'button')).ref
+    f.doc.querySelector('[data-current-account]').dataset.currentAccount = 'beta'
+    const result = await f.cmd(op, {
+      action: 'one',
+      ref,
+      ...(op === 'upload'
+        ? {
+            chunk: {
+              sequence: 0,
+              last: true,
+              data: 'AQI=',
+              file: { size: 2, name: 'a.png', modified: 1 },
+            },
+          }
+        : {}),
+    })
+    assert.equal(result.code, 'stale', op)
+    assert.deepEqual(events, [])
+    assert.equal((await f.cmd('finish')).kept, false)
+  }
+})
+
+test('a final action cannot be disguised with a weaker account or save expectation', async (t) => {
+  for (const label of ['Publish', 'Complete']) {
+    const f = await harness(t, '<button data-action="publish">' + label + '</button>')
+    const button = f.doc.querySelector('button')
+    point(f.doc, button)
+    let clicks = 0
+    button.onclick = () => {
+      clicks++
+      f.doc.body.insertAdjacentHTML('beforeend', '<div data-current-account="@new">@new</div>')
+    }
+    const result = await f.batch('one', [
+      ['click', label],
+      ['expect', { account: '@new' }, 1],
+    ])
+    assert.equal(result.ok, false, label)
+    assert.equal(clicks, 0, label)
+    assert.equal((await f.cmd('finish')).kept, false)
+  }
+})
+
+test('a POST form of unknown purpose cannot be reclassified by the requested receipt', async (t) => {
+  const saved = { saved: 'Saved', fields: [{ control: 'Title', value: 'Paper' }] }
+  for (const expected of [{ account: '@new' }, saved]) {
+    const f = await harness(
+      t,
+      '<form><input aria-label="Title" value="Paper"><button formmethod="POST">Envoyer</button><output></output></form>',
+    )
+    point(f.doc, f.doc.querySelector('button'))
+    let calls = 0
+    f.doc.querySelector('form').onsubmit = (event) => {
+      event.preventDefault()
+      calls++
+      f.doc.querySelector('output').textContent = 'Saved'
+      f.doc.body.insertAdjacentHTML('beforeend', '<header data-active-account>@new</header>')
+    }
+    const reply = await f.batch('misleading', [
+      ['click', 'Envoyer'],
+      ['expect', expected, 1],
+    ])
+    assert.equal(calls, 0)
+    assert.equal(reply.code, 'blocked')
+    assert.equal((await f.cmd('finish')).kept, false)
+  }
+})
+
+test('an explicit Save draft POST can still use exact field and save evidence', async (t) => {
+  const f = await harness(
+    t,
+    '<form method="post"><input aria-label="Title" value="Paper"><button>Save draft</button><output></output></form>',
+  )
+  point(f.doc, f.doc.querySelector('button'))
+  let calls = 0
+  f.doc.querySelector('form').onsubmit = (event) => {
+    event.preventDefault()
+    calls++
+    f.doc.querySelector('output').textContent = 'Saved'
+  }
+  const reply = await f.batch('save', [
+    ['click', 'Save draft'],
+    ['expect', { saved: 'Saved', fields: [{ control: 'Title', value: 'Paper' }] }, 1],
+  ])
+  assert.equal(reply.outcome, 'saved', JSON.stringify(reply))
+  assert.equal(calls, 1)
+  assert.equal((await f.cmd('finish')).kept, false)
+})
+
+test('a generic publish control cannot silently switch drafts or accounts on focus', async (t) => {
+  for (const change of ['draft', 'account']) {
+    const f = await harness(
+      t,
+      '<form data-draft-id="3571"><button type="button">Publish</button></form>',
+    )
+    const button = f.doc.querySelector('button')
+    point(f.doc, button)
+    let clicks = 0
+    button.onclick = () => clicks++
+    button.onfocus = () => {
+      if (change === 'draft') button.parentElement.dataset.draftId = 'other'
+      else f.doc.body.insertAdjacentHTML('beforeend', '<div data-current-account="other">Other</div>')
+    }
+    const result = await f.batch('post', [['click', 'Publish']])
+    assert.equal(result.code, 'stale')
+    assert.equal(clicks, 0)
+    assert.equal((await f.cmd('finish')).kept, false)
+  }
+})
+
+test('generic explicit submission failures recover only in the original form, with no implicit retry', async (t) => {
+  const f = await ordinaryPost(t)
+  f.error.textContent = 'Publishing failed'
+  const result = await f.resume()
+  assert.deepEqual([result.ok, result.outcome, result.code], [false, 'failed', 'submission_failed'])
+  assert.equal((await f.cmd('status')).submission, undefined)
+  assert.equal(f.clicks(), 1)
+  assert.equal((await f.cmd('finish')).kept, false)
+})
+
+test('a batch preserves its exact requested confirmation through reconnect and refuses a weaker notice', async (t) => {
+  const f = await harness(
+    t,
+    '<form><button type="button">Share</button><output></output></form>',
+    'https://writing.example.test:8443/articles/3571/edit',
+  )
+  const button = f.doc.querySelector('button')
+  const output = f.doc.querySelector('output')
+  point(f.doc, button)
+  let clicks = 0
+  button.onclick = () => {
+    clicks++
+    output.innerHTML = genericReceipt
+  }
+  const result = await f.batch('first', [
+    ['click', 'Share'],
+    ['expect', { submitted: 'Accepted by editor' }, 1],
+  ])
+  assert.equal(result.outcome, 'timeout')
+  assert.doesNotMatch(JSON.stringify(f.saved()), /Accepted|"3571"|articles/)
+  await f.reconnect()
+  output.innerHTML = genericReceipt.replace('Published', 'Accepted by editor')
+  const verified = await f.cmd('expect', { resume: true, seconds: 1 })
+  assert.equal(verified.sameDraft, true)
+  assert.equal(clicks, 1)
+  assert.equal((await f.cmd('finish')).kept, false)
+})
+
+test('generic recovery never takes another item, a different page or conflicting messages as evidence', async (t) => {
+  const results = await Promise.allSettled(
+    [
+      ['another item', (f) => (f.output.innerHTML = genericReceipt.replace('3571', '3572'))],
+      ['a query', (f) => (f.output.innerHTML = genericReceipt.replace('3571', '3571?token=private'))],
+      [
+        'a different port',
+        (f) =>
+          (f.output.innerHTML = genericReceipt.replace(
+            '/articles',
+            'https://writing.example.test/articles',
+          )),
+      ],
+      [
+        'a changed editor',
+        (f) => {
+          f.output.innerHTML = genericReceipt
+          f.output.parentElement.dataset.draftId = '3572'
+        },
+      ],
+      [
+        'another form',
+        (f) =>
+          f.doc.body.insertAdjacentHTML(
+            'beforeend',
+            '<form><div role="alert">Publishing failed</div></form>',
+          ),
+      ],
+      [
+        'another document',
+        (f) => {
+          f.output.innerHTML = genericReceipt
+          f.replaceDocument()
+        },
+      ],
+      [
+        'conflict',
+        (f) => {
+          f.output.innerHTML = genericReceipt
+          f.error.textContent = 'Publishing failed'
+        },
+      ],
+      [
+        'an old link',
+        (f) => (f.output.innerHTML = genericReceipt),
+        '<a href="/articles/3571">Preview</a>',
+      ],
+      ['an old failure', (f) => (f.output.textContent = 'Publishing failed'), 'Publishing failed'],
+      ['an unqualified notice', (f) => (f.output.textContent = 'Published')],
+      ['an unrelated link', (f) => (f.output.innerHTML = genericReceipt.replace('articles', 'profile'))],
+    ].map(async ([name, change, before]) => {
+      const f = await ordinaryPost(t, { before })
+      change(f)
+      assert.equal((await f.resume()).outcome, 'timeout', name)
+      assert.equal((await f.send('again')).code, 'unknown', name)
+      assert.equal((await f.cmd('finish')).kept, true, name)
+      assert.equal(f.clicks(), 1, name)
+    }),
+  )
+  for (const result of results) if (result.status === 'rejected') throw result.reason
 })
 
 test('a bridge loss after an attempted write keeps the action spent and reports uncertainty', async (t) => {
@@ -729,7 +1123,568 @@ test('an upload with a requested completion notice waits for that notice, an err
 })
 
 const studio = 'https://studio.youtube.com/channel/demo/videos'
+const studioDraft = '<div role="dialog" data-video-id="AbCdEf12345"><button>Publish</button></div>'
+const studioRow = (id, state, error = '') =>
+  `<ytcp-video-row><a href="/video/${id}/edit">Movie</a>
+    <div class="tablecell-visibility">${state}</div>${error}</ytcp-video-row>`
+
+const targetVideo = 'AbCdEf12345'
+const publishedDialog = `<div role="dialog"><h2>视频已发布</h2><p>发布于 2026年12月30日</p>
+  <a href="https://youtu.be/${targetVideo}">观看</a><button>关闭</button></div>`
+async function staleStudio(t, after, refreshed, url = studio + '/upload') {
+  const row = studioRow(targetVideo, '草稿')
+  const f = await harness(t, studioDraft + row, url)
+  const publish = f.doc.querySelector('button')
+  const events = []
+  point(f.doc, publish)
+  f.doc.addEventListener('click', (e) => events.push(e.target.textContent))
+  publish.onclick = () => {
+    f.doc.body.innerHTML = after(row)
+  }
+  const run = f.pages.execute
+  f.pages.execute = async (...args) => {
+    const [, input, guard, documentId] = args
+    if (input.mode === 'refreshStudio') {
+      guard()
+      assert.equal(documentId, 'document')
+      assert.equal(input.studioVideoId, targetVideo)
+      assert.ok(input.refreshId)
+      assert.equal(f.driver().refreshId, input.refreshId)
+      assert.equal(f.saved().pendingSubmission.refreshed, true)
+      events.push('refresh')
+      f.replaceDocument()
+      f.doc.body.innerHTML = refreshed
+      return { ok: true, documentId }
+    }
+    const result = await run(...args)
+    if (result.studioPublic?.includes(targetVideo)) events.push('public')
+    return result
+  }
+  const resume = () => f.cmd('expect', { resume: true, seconds: 1 })
+  const { ref } = (await f.cmd('read', { offset: 0 })).page.controls[0]
+  assert.equal((await f.cmd('click', { ref, action: 'send' })).submission, 'unknown')
+  return { ...f, events, resume }
+}
+
+test('Studio reads through a success overlay or stale list once, then requires two fresh public rows', async (t) => {
+  for (const overlay of [
+    (row) => '<main inert>' + row + '</main>' + publishedDialog,
+    (row) =>
+      '<main aria-hidden="true">' +
+      row +
+      '</main><div role="dialog">发布于 2026年12月30日<button>关闭</button></div>',
+    (row) => row + publishedDialog.replace(/<a .*?<\/a>/, ''),
+    (row) => row,
+  ]) {
+    const f = await staleStudio(t, overlay, studioRow(targetVideo, '公开'))
+    const result = await f.resume()
+    assert.equal(result.outcome, 'submitted', JSON.stringify(result))
+    assert.equal(result.videoId, targetVideo)
+    assert.deepEqual(f.events, ['Publish', 'refresh', 'public', 'public'])
+    assert.equal(f.driver().refreshId, undefined)
+    assert.doesNotMatch(JSON.stringify(f.saved()), /AbCdEf12345|2026年|观看|channel\//)
+    assert.equal((await f.cmd('finish')).kept, false)
+  }
+})
+
+test('a lost list reload response never repeats and checks the target beyond 40 other rows', async (t) => {
+  const rows = Array.from({ length: 45 }, (_, i) => studioRow(String(i).padStart(11, '0'), 'Public'))
+  const f = await staleStudio(t, (row) => row, rows.join('') + studioRow(targetVideo, '公开'))
+  const run = f.pages.execute
+  f.pages.execute = async (...args) => {
+    const result = await run(...args)
+    if (args[1].mode === 'refreshStudio') throw new Unsafe('unknown')
+    return result
+  }
+  assert.equal((await f.cmd('expect', { resume: true, seconds: 3 })).outcome, 'submitted')
+  assert.deepEqual(f.events, ['Publish', 'refresh', 'public', 'public'])
+  assert.equal((await f.cmd('finish')).kept, false)
+})
+
+test('cancelling a queued Studio refresh revokes its permission and never navigates or republishes', async (t) => {
+  const f = await staleStudio(t, (row) => row, studioRow(targetVideo, 'Public'))
+  const run = f.pages.execute
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  f.pages.execute = async (...args) => {
+    if (args[1].mode === 'refreshStudio') {
+      started.resolve(args[1].refreshId)
+      await release.promise
+      args[2]()
+    }
+    return run(...args)
+  }
+  const waiting = f.cmd('expect', { resume: true, seconds: 3 })
+  const id = await Promise.race([started.promise, waiting.then(() => null)])
+  assert.ok(id)
+  assert.equal(f.driver().refreshId, id)
+  const cancel = f.cmd('cancel')
+  assert.equal(f.driver().refreshId, undefined)
+  release.resolve()
+  assert.equal((await waiting).code, 'cancelled')
+  assert.equal((await cancel).submission, 'unknown')
+  assert.equal((await f.cmd('finish')).kept, true)
+  assert.deepEqual(f.events, ['Publish'])
+  f.doc.body.innerHTML = studioRow(targetVideo, 'Public')
+  assert.equal((await f.resume()).outcome, 'submitted')
+  assert.equal((await f.cmd('finish')).kept, false)
+  assert.deepEqual(f.events, ['Publish', 'public', 'public'])
+})
+
+test('a stale Studio list gets only one refresh even across timeout and recovery', async (t) => {
+  const f = await staleStudio(
+    t,
+    (row) => row + publishedDialog,
+    studioRow('OtherVid999', 'Public') + studioRow(targetVideo, 'Draft'),
+  )
+  assert.equal((await f.resume()).submission, 'unknown')
+  await f.reconnect()
+  assert.equal((await f.resume()).submission, 'unknown')
+  assert.deepEqual(f.events, ['Publish', 'refresh'])
+  assert.equal((await f.cmd('finish')).kept, true)
+  f.doc.body.innerHTML = studioRow(targetVideo, '公开')
+  assert.equal((await f.resume()).outcome, 'submitted')
+  assert.equal((await f.cmd('finish')).kept, false)
+})
+
+test('a date, conflicting ID, unrelated dialog or unsaved editor never grants navigation or success', async (t) => {
+  const cases = await Promise.allSettled(
+    [
+      () => '<output>发布于 2026年12月30日</output>',
+      (row) => row + publishedDialog.replace(targetVideo, 'OtherVid999'),
+      (row) => row + publishedDialog.replace(targetVideo, 'OtherVid999?unknown=1'),
+      (row) => row + publishedDialog.replace(targetVideo, targetVideo + '?v=OtherVid999'),
+      (row) =>
+        row.replace('</ytcp-video-row>', '<span role="alert">发布失败</span></ytcp-video-row>') +
+        publishedDialog,
+      () => studioRow(targetVideo, '公开') + publishedDialog.replace('视频已发布', '发布失败'),
+      (row) => row + '<div role="dialog"><button>Confirm</button></div>',
+      (row) => row + publishedDialog + '<textarea>Unsaved</textarea>',
+      (row) => row + publishedDialog + '<div role="progressbar"></div>',
+      (row) => row + publishedDialog + '<nav><textarea>Editing</textarea></nav>',
+      (row) => row + publishedDialog.replace('关闭', '发布'),
+      (row) => row + publishedDialog.replace('<h2>', '<div role="alert">发布失败</div><h2>'),
+      (row) => '<main inert>' + row + '</main>',
+      (row) => row + studioRow(targetVideo, 'Private') + publishedDialog,
+    ].map(async (overlay) => {
+      const f = await staleStudio(t, overlay, studioRow(targetVideo, 'Public'))
+      assert.equal((await f.resume()).submission, 'unknown')
+      assert.deepEqual(f.events, ['Publish'])
+      assert.equal((await f.cmd('finish')).kept, true)
+    }),
+  )
+  for (const result of cases) if (result.status === 'rejected') throw result.reason
+})
+
+test('navigation before injection spends the ID without leaving a phantom upload or submission', async (t) => {
+  for (const op of ['click', 'upload']) {
+    const f = await harness(t, op === 'click' ? studioDraft : '<input type="file">', studio)
+    const execute = f.pages.execute
+    f.pages.execute = (...args) => {
+      if (args[1].mode === op) throw new Unsafe('loading')
+      return execute(...args)
+    }
+    const { ref } = (await f.cmd('read', { offset: 0 })).page.controls[0]
+    const args = {
+      ref,
+      action: 'once',
+      ...(op === 'upload'
+        ? {
+            chunk: {
+              sequence: 0,
+              last: true,
+              file: { name: 'test.png', size: 2, modified: 1 },
+              data: 'AQI=',
+            },
+          }
+        : {}),
+    }
+    assert.equal((await f.cmd(op, args)).code, 'loading')
+    const status = await f.cmd('status')
+    assert.deepEqual([status.submission, status.upload], [undefined, undefined])
+    assert.equal((await f.cmd(op, args)).code, 'duplicate')
+    assert.equal((await f.cmd('finish')).kept, false)
+  }
+})
+
+test('Studio direct publish stays unknown and resumes only for the same public video across restart and refresh', async (t) => {
+  const f = await harness(t, studioDraft, studio)
+  const button = f.doc.querySelector('button')
+  point(f.doc, button)
+  let clicks = 0
+  button.onclick = () => clicks++
+  const { ref } = (await f.cmd('read', { offset: 0 })).page.controls[0]
+  const click = await f.cmd('click', { ref, action: 'publish' })
+  assert.deepEqual([click.ok, click.outcome, click.submission], [false, 'unknown', 'unknown'])
+  const recorded = (await f.cmd('status')).lastOperation
+  assert.equal(recorded.phase, 'unknown')
+  assert.deepEqual(recorded.dispatched, [1])
+  assert.doesNotMatch(JSON.stringify(f.saved()), /AbCdEf12345|Publish/)
+  await f.reconnect()
+  f.replaceDocument()
+  f.doc.body.innerHTML =
+    studioDraft +
+    studioRow('OtherVid999', 'Public') +
+    studioRow('AbCdEf12345', 'Draft') +
+    '<output>Published<a href="https://youtu.be/AbCdEf12345">Watch</a></output>'
+  const resume = () => f.cmd('expect', { resume: true, seconds: 1 })
+  const check = await resume()
+  assert.deepEqual([check.code, check.submission], ['timeout', 'unknown'])
+  assert.equal((await f.batch('another', [['click', 'Publish']])).code, 'unknown')
+  assert.equal((await f.cmd('finish')).kept, true)
+  const waiting = resume()
+  await new Promise(setImmediate)
+  f.doc.body.innerHTML = studioRow('AbCdEf12345', '公开')
+  f.driver().loaded(2)
+  const result = await waiting
+  assert.deepEqual(
+    [result.ok, result.outcome, result.videoId, result.visibility],
+    [true, 'submitted', 'AbCdEf12345', 'public'],
+  )
+  assert.equal((await f.cmd('status')).submission, undefined)
+  assert.equal((await resume()).code, 'stale')
+  f.doc.body.innerHTML = studioDraft
+  point(f.doc, f.doc.querySelector('button'))
+  f.doc.querySelector('button').onclick = () => clicks++
+  assert.equal((await f.batch('retry', [['click', 'Publish']])).code, 'duplicate')
+  assert.equal(clicks, 1)
+  assert.equal((await f.cmd('finish')).kept, false)
+})
+
+test('Studio loses the mutation reply, recovers a definite rejection and never repeats the click', async (t) => {
+  const f = await harness(t, studioDraft, studio)
+  const button = f.doc.querySelector('button')
+  point(f.doc, button)
+  let clicks = 0
+  button.onclick = () => clicks++
+  const execute = f.pages.execute
+  f.pages.execute = async (...args) => {
+    const result = await execute(...args)
+    if (args[1].mode === 'click') throw Error('renderer lost after click')
+    return result
+  }
+  const attempt = await f.batch('lost', [
+    ['click', 'Publish'],
+    ['expect', { submitted: 'Published' }, 1],
+  ])
+  assert.equal(attempt.submission, 'unknown')
+  await f.reconnect()
+  assert.equal((await f.batch('other', [['click', 'Publish']])).code, 'unknown')
+  f.doc.body.innerHTML = studioRow('AbCdEf12345', 'Draft', '<div role="alert">Publish failed</div>')
+  const failed = await f.cmd('expect', { resume: true, seconds: 1 })
+  assert.deepEqual([failed.ok, failed.code, failed.outcome], [false, 'submission_failed', 'failed'])
+  assert.equal((await f.cmd('status')).submission, undefined)
+  assert.equal((await f.cmd('finish')).kept, false)
+  assert.equal(clicks, 1)
+})
+
+test('Studio does not confirm a public row that rolls back to draft on the next read', async (t) => {
+  const f = await harness(t, studioDraft, studio)
+  const button = f.doc.querySelector('button')
+  point(f.doc, button)
+  let clicks = 0
+  button.onclick = () => {
+    clicks++
+    f.doc.body.innerHTML = studioRow('AbCdEf12345', 'Public')
+  }
+  const execute = f.pages.execute
+  f.pages.execute = async (...args) => {
+    const result = await execute(...args)
+    if (result.studioPublic?.length) f.doc.body.innerHTML = studioRow('AbCdEf12345', 'Draft')
+    return result
+  }
+  const result = await f.batch('publish', [
+    ['click', 'Publish'],
+    ['expect', { submitted: 'Published' }, 1],
+  ])
+  assert.deepEqual([result.ok, result.submission, result.code], [false, 'unknown', 'timeout'])
+  assert.equal((await f.cmd('finish')).kept, true)
+  assert.equal(clicks, 1)
+})
+
 const composer = 'https://x.com/compose/post'
+const imageActions = `<div data-testid="attachments">
+  <div aria-label="Preview"><img alt="Preview" src="blob:https://x.com/sample"></div>
+  <button aria-label="Edit"></button><button aria-label="Remove"></button></div>`
+
+async function pendingImage(t, { before = '', retain = false, expected, url = composer } = {}) {
+  const f = await harness(
+    t,
+    `<div role="dialog" data-draft-id="original-draft">
+       <input type="file" hidden multiple aria-label="Image">
+       <textarea aria-label="Description"></textarea><button>Post</button><output></output>
+       ${before}</div>`,
+    url,
+  )
+  const { doc, w } = f
+  // jsdom does not decode Web images. Chrome coverage below uses real PNGs.
+  Object.defineProperty(w.crypto, 'subtle', { value: crypto.subtle })
+  w.createImageBitmap = async (source) => ({
+    width: 2,
+    height: 1,
+    sample: source.sample,
+    close() {},
+  })
+  w.OffscreenCanvas = class {
+    getContext() {
+      return {
+        drawImage(image) {
+          this.sample = image.sample
+        },
+        getImageData() {
+          return { data: new Uint8ClampedArray(8).fill(this.sample ?? 42) }
+        },
+      }
+    }
+  }
+  const root = doc.querySelector('[role=dialog]')
+  const file = root.querySelector('input')
+  const notice = root.querySelector('output')
+  const events = []
+  file.onchange = () => {
+    events.push('change')
+    if (!retain) file.files = []
+  }
+  const send = async (action) => {
+    const { page } = await f.cmd('read', { offset: 0 })
+    return f.cmd('upload', {
+      ref: page.controls.find((c) => c.role === 'file').ref,
+      action,
+      ...(expected ? { expected: { uploaded: expected } } : {}),
+      chunk: {
+        sequence: 0,
+        last: true,
+        file: { name: 'private-image.png', size: 2, modified: 143 },
+        data: 'AQI=',
+      },
+    })
+  }
+  const attach = (sample = 42) => {
+    root.insertAdjacentHTML(
+      'beforeend',
+      url === composer
+        ? imageActions
+        : '<figure><img alt="Image preview" src="blob:https://writing.example.test/sample"><button>Edit image</button><button>Remove image</button></figure>',
+    )
+    const img = root.lastChild.querySelector('img')
+    Object.defineProperties(img, {
+      complete: { value: true },
+      naturalWidth: { value: 2 },
+      naturalHeight: { value: 1 },
+      sample: { value: sample },
+    })
+    return img
+  }
+  const resume = () => f.cmd('expect', { resume: true, seconds: 1 })
+  if (!retain) assert.equal((await send('image')).upload, 'unknown')
+  return { ...f, root, file, events, notice, attach, send, resume }
+}
+
+test('standard file controls can recover matching images on other sites without website-specific selectors', async (t) => {
+  for (const completed of [false, true]) {
+    const f = await pendingImage(t, { url: 'https://writing.example.test/editor' })
+    f.attach()
+    if (completed) {
+      f.file.remove()
+      f.notice.textContent = 'Image upload complete'
+    }
+    await f.reconnect()
+    assert.equal((await f.resume()).outcome, completed ? 'uploaded' : 'attached')
+    assert.equal((await f.cmd('finish')).kept, false)
+    assert.deepEqual(f.events, ['change'])
+  }
+})
+
+test('X checks a consumed PNG against its own preview and separates attachment from upload', async (t) => {
+  for (const completed of [false, true]) {
+    const f = await pendingImage(t)
+    await f.reconnect()
+    f.attach()
+    if (completed) f.notice.textContent = 'Image upload complete'
+    const result = await f.resume()
+    assert.equal(result.outcome, completed ? 'uploaded' : 'attached', JSON.stringify(result))
+    assert.equal(result.selected, 1)
+    assert.equal(result.submission, undefined)
+    assert.equal((await f.cmd('status')).upload, undefined)
+    assert.doesNotMatch(JSON.stringify([result, f.saved()]), /private-image|AQI=|original-draft|blob:/)
+    assert.equal((await f.send('other')).code, 'duplicate_file')
+    point(f.doc, f.root.querySelector('textarea'))
+    assert.equal((await f.batch('edit', [['fill', 'Description', 'Paper']])).outcome, 'committed')
+    assert.equal((await f.cmd('finish')).kept, false)
+    assert.deepEqual(f.events, ['change'])
+  }
+})
+
+test('a failed storage write cannot drop a reservation or make finish race a verification', async (t) => {
+  for (const mode of ['submission', 'attached', 'rejected']) {
+    const sending = mode === 'submission'
+    const f = sending ? await ordinaryPost(t) : await pendingImage(t)
+    if (sending) f.output.innerHTML = genericReceipt
+    else if (mode === 'attached') f.attach()
+    else f.notice.textContent = 'Upload failed'
+    const key = sending ? 'pendingSubmission' : 'pendingUpload'
+    const locked = f.saved()[key]
+    const seen = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const save = f.hooks.save
+    f.hooks.save = async (task) => {
+      if (task && !task[key]) {
+        f.hooks.save = save
+        seen.resolve(true)
+        await release.promise
+        throw new Error('Storage unavailable')
+      }
+      return save(task)
+    }
+    const waiting = f.resume()
+    assert.ok(await Promise.race([seen.promise, waiting.then(() => false)]))
+    const during = f.driver().task[key]
+    const finish = f.cmd('finish')
+    release.resolve()
+    const result = await waiting
+    assert.equal(result.ok, false)
+    assert.equal((await finish).ok, false)
+    assert.equal(f.closed(), 0)
+    assert.deepEqual(during, locked, mode)
+    assert.deepEqual(f.driver().task[key], locked, mode)
+    assert.deepEqual(f.saved()[key], locked, mode)
+    await f.reconnect()
+    const recovered = await f.resume()
+    assert.equal(recovered.outcome, sending ? 'submitted' : mode === 'attached' ? 'attached' : 'failed')
+    assert.equal((await f.cmd('finish')).kept, false)
+    if (sending) assert.equal(f.clicks(), 1)
+    else assert.deepEqual(f.events, ['change'])
+  }
+})
+
+test('X with a retained PNG verifies both a fresh requested notice and identical pixels', async (t) => {
+  const expected = 'Image upload complete'
+  const f = await pendingImage(t, { retain: true, expected })
+  f.file.addEventListener('change', () => {
+    f.attach()
+    f.notice.textContent = expected
+  })
+  assert.equal((await f.send('image')).outcome, 'uploaded')
+  assert.equal((await f.cmd('finish')).kept, false)
+  assert.deepEqual(f.events, ['change'])
+})
+
+test('a picker that was already invalid does not authorize resending the same selection', async (t) => {
+  const f = await pendingImage(t, { retain: true })
+  f.file.setAttribute('aria-invalid', 'true')
+  assert.equal((await f.send('one')).upload, 'unknown')
+  assert.equal((await f.resume()).upload, 'unknown')
+  assert.equal((await f.send('again')).code, 'unknown')
+  assert.equal((await f.cmd('finish')).kept, true)
+  f.file.removeAttribute('aria-invalid')
+  f.attach()
+  assert.equal((await f.resume()).outcome, 'attached')
+  assert.deepEqual(f.events, ['change'])
+  assert.equal((await f.cmd('finish')).kept, false)
+})
+
+test('X synchronous failure permits an explicit corrected selection and never auto-retries', async (t) => {
+  const f = await pendingImage(t, { retain: true })
+  f.file.addEventListener('change', () => f.file.setAttribute('aria-invalid', 'true'), { once: true })
+  assert.equal((await f.send('image')).code, 'upload_failed')
+  assert.deepEqual(f.events, ['change'])
+  f.file.removeAttribute('aria-invalid')
+  assert.equal((await f.send('corrected')).outcome, 'selected')
+  assert.equal((await f.send('repeated')).code, 'duplicate_file')
+  assert.deepEqual(f.events, ['change', 'change'])
+})
+
+test('X upload failure permits correction without retrying a selection', async (t) => {
+  const f = await pendingImage(t)
+  f.notice.textContent = 'Image upload failed'
+  const result = await f.resume()
+  assert.deepEqual([result.outcome, result.code], ['failed', 'upload_failed'])
+  assert.equal((await f.cmd('status')).upload, undefined)
+  assert.equal((await f.cmd('finish')).kept, false)
+  assert.deepEqual(f.events, ['change'])
+})
+
+test('neither a notice nor matching dimensions can override stale or mismatched X image identity', async (t) => {
+  const cases = await Promise.allSettled(
+    [
+      ['another image of the same size', (f) => f.attach(55)],
+      ['no decoded preview', (f) => f.root.insertAdjacentHTML('beforeend', imageActions)],
+      [
+        'ambiguous',
+        (f) => {
+          f.attach()
+          f.attach()
+        },
+      ],
+      [
+        'missing edit',
+        (f) => {
+          f.attach()
+          f.root.querySelector('[aria-label=Edit]').remove()
+        },
+      ],
+      [
+        'busy',
+        (f) => {
+          f.attach()
+          f.root.setAttribute('aria-busy', 'true')
+        },
+      ],
+      [
+        'another draft',
+        (f) => {
+          f.attach()
+          f.root.dataset.draftId = 'other'
+        },
+      ],
+      [
+        'another account',
+        (f) => {
+          f.attach()
+          f.doc.body.insertAdjacentHTML('beforeend', '<div data-active-account="@other">@other</div>')
+        },
+      ],
+      [
+        'changed input',
+        (f) => {
+          f.attach()
+          f.file.dispatchEvent(new f.w.Event('input'))
+        },
+      ],
+      [
+        'replaced file',
+        (f) => {
+          f.attach()
+          f.file.files = [new f.w.File(['xx'], 'private-image.png', { lastModified: 143 })]
+        },
+      ],
+      [
+        'changed and cleared',
+        (f) => {
+          f.attach()
+          f.file.dispatchEvent(new f.w.Event('change'))
+        },
+      ],
+      [
+        'old controls',
+        (f) => {
+          f.root.querySelector('[data-testid=attachments]').remove()
+          f.attach()
+        },
+        imageActions,
+      ],
+    ].map(async ([name, change, before]) => {
+      const f = await pendingImage(t, { before, expected: 'Image upload complete' })
+      change(f)
+      f.notice.textContent = 'Image upload complete'
+      assert.equal((await f.resume()).upload, 'unknown', name)
+      assert.equal((await f.cmd('finish')).kept, true, name)
+      assert.equal((await f.send('again')).code, 'unknown', name)
+      assert.equal(f.events.length, name === 'changed and cleared' ? 2 : 1)
+    }),
+  )
+  for (const result of cases) if (result.status === 'rejected') throw result.reason
+})
 const privateLink = '<a href="https://youtu.be/abc01234567">视频链接</a>'
 const completion = '<output>上传完毕</output><span>私享</span>' + privateLink
 
@@ -838,6 +1793,36 @@ test('a lost upload reply retains the original requested notice for a read-only 
   assert.equal((await f.resume()).code, 'stale')
   assert.deepEqual(f.events, ['input', 'change'])
   assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
+})
+
+test('generic upload uses the retained File and a new scoped completion if the reply was lost', async (t) => {
+  const f = await pendingClip(t, 'https://writing.example.test/editor')
+  await f.reconnect()
+  f.draft.insertAdjacentHTML('beforeend', '<output>Upload complete</output>')
+  assert.equal((await f.resume()).outcome, 'uploaded')
+  assert.equal((await f.send('again')).code, 'duplicate_file')
+  assert.deepEqual(f.events, ['input', 'change'])
+  assert.equal((await f.cmd('finish')).kept, false)
+})
+
+test('generic upload cannot trust an orphaned completion after consumption, conflicting notices or account change', async (t) => {
+  const cases = await Promise.allSettled(
+    ['consumed', 'failed', 'switched', 'busy'].map(async (mode) => {
+      const f = await pendingClip(t, 'https://writing.example.test/editor', {
+        consumed: mode === 'consumed',
+        expected: 'Upload complete',
+      })
+      f.draft.insertAdjacentHTML('beforeend', '<output>Upload complete</output>')
+      if (mode === 'failed') f.draft.insertAdjacentHTML('beforeend', '<output>Upload failed</output>')
+      if (mode === 'switched')
+        f.doc.body.insertAdjacentHTML('beforeend', '<div data-current-account="other">Other</div>')
+      if (mode === 'busy') f.draft.insertAdjacentHTML('beforeend', '<div role="progressbar"></div>')
+      assert.equal((await f.resume()).upload, 'unknown', mode)
+      assert.equal((await f.cmd('finish')).kept, true, mode)
+      assert.deepEqual(f.events, ['input', 'change'])
+    }),
+  )
+  for (const result of cases) if (result.status === 'rejected') throw result.reason
 })
 
 test('a failed picker takes precedence over an apparent upload completion during recovery', async (t) => {

@@ -64,7 +64,7 @@ node perf/bench/stability.mjs dist/test-results/stability.json
 
 The JSON holds per-operation timing, state and error codes, without URLs, account names, field values or task grants. The next run overwrites it. The [summary](stability.mjs) checks round counts, negative cases and expected transitions before reporting nearest-rank p50, p95 and maximum milliseconds. Use the same test account fixture, build and machine for comparisons. The [measurement notes](../../docs/stability.md) separate the simulated save from the time it takes the CLI to observe it.
 
-Each run waits 10 seconds once for a missing editor after a **Post** link click. Each round also opens an empty editor and checks separate outcomes for a recovered Studio upload, an X draft attachment and a delayed publication receipt. The summary counts each recovery separately. The fixture checks that no recovery sends another file or click.
+Each run waits 10 seconds once for a missing editor after a **Post** link click. Each round also opens an empty editor and checks separate outcomes for a recovered Studio upload, an X draft attachment and a delayed publication receipt. The summary counts each recovery separately. The fixture checks that no recovery sends another file or click. The separate `draftEvents` array records one-off draft, image and duplicate checks. These do not enter the per-round timing or recovery counts.
 
 ## Extension workflow
 

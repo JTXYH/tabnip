@@ -59,14 +59,38 @@ const PIN: [&str; 7] = [
     "syntheticPerformer",
 ];
 
+fn valid_asset(asset: &Value) -> bool {
+    let Some(obj) = asset.as_object() else {
+        return false;
+    };
+    match asset["status"].as_str() {
+        Some("unknown" | "failed") => obj.len() == 1,
+        Some("preview" | "uploaded") => {
+            let id = obj.get("id");
+            obj.len() == 3 + usize::from(id.is_some())
+                && (asset["status"] == "preview" || id.is_some())
+                && id.is_none_or(|value| value.as_str().is_some_and(|s| crate::wire::is_hex(s, 32)))
+                && ["width", "height"].iter().all(|k| {
+                    asset[*k]
+                        .as_u64()
+                        .is_some_and(|n| n > 0 && n <= u32::MAX as u64)
+                })
+        }
+        _ => false,
+    }
+}
+
 fn valid_pin(pin: &Value) -> bool {
     let Some(object) = pin.as_object() else {
         return false;
     };
     if !matches!(pin["view"].as_str(), Some("detail" | "edit" | "create"))
-        || object
-            .keys()
-            .any(|k| k != "view" && k != "renderedLater" && !PIN.contains(&k.as_str()))
+        || object.keys().any(|k| {
+            !matches!(k.as_str(), "view" | "renderedLater" | "asset") && !PIN.contains(&k.as_str())
+        })
+        || pin
+            .get("asset")
+            .is_some_and(|v| pin["view"] != "create" || !valid_asset(v))
     {
         return false;
     }
@@ -122,25 +146,103 @@ fn mark_unknown(reply: &mut Value, loading: bool) {
     }
 }
 
-fn confirmed_post(reply: &Value) -> bool {
-    // URL shape, canonicalization and site permissions are checked in the
-    // extension. Require a single public, parameter-safe result here too.
-    reply["urls"].as_array().is_some_and(|u| {
-        u.len() == 1
-            && u[0].as_str().is_some_and(|s| {
-                (s.starts_with("https://")
-                    || s.starts_with("http://127.0.0.1:")
-                    || s.starts_with("http://localhost:")
-                    || s.starts_with("http://[::1]:"))
-                    && s.len() <= 512
-                    && !s.contains(['#', '@', '\\', '%'])
-                    && !s.chars().any(char::is_whitespace)
-                    && s.split_once("://").is_some_and(|(_, rest)| {
-                        rest.split_once('/')
-                            .is_some_and(|(host, path)| !host.is_empty() && !path.is_empty())
-                    })
+// A contradictory write receipt cannot authorize a retry, disclose a link
+// or retire the grant. Keep the original task and any unresolved markers.
+fn uncertain_write(reply: &mut Value) {
+    let post = reply["submission"] == "submitted" || reply["outcome"] == "submitted";
+    if let Some(obj) = reply.as_object_mut() {
+        for key in [
+            "urls",
+            "videoId",
+            "visibility",
+            "sameDraft",
+            "currentUrl",
+            "selected",
+            "alreadyFinished",
+        ] {
+            obj.remove(key);
+        }
+        if obj.get("kept").is_some_and(|kept| kept == false) {
+            obj.remove("kept");
+        }
+        if post {
+            obj.insert("submission".into(), json!("unknown"));
+        }
+    }
+    mark_unknown(reply, false);
+}
+
+// Only the extension's canonical, public post shapes can cross this boundary.
+// Unknown sites verify the private editor path locally and return no URL.
+fn post_link(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let Some((host, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let number = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 20
+            && !id.starts_with('0')
+            && id.bytes().all(|b| b.is_ascii_digit())
+    };
+    match (scheme, host) {
+        ("https", "pinterest.com" | "www.pinterest.com") => path
+            .strip_prefix("pin/")
+            .and_then(|p| p.strip_suffix('/'))
+            .is_some_and(number),
+        ("https", "x.com" | "www.x.com" | "twitter.com" | "www.twitter.com") => {
+            path.split_once("/status/").is_some_and(|(author, id)| {
+                number(id)
+                    && (author == "i/web"
+                        || ((1..=15).contains(&author.len())
+                            && author
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')))
             })
-    }) && reply["submission"] == "submitted"
+        }
+        ("http" | "https", _) => {
+            let local = |name: &str| matches!(name, "localhost" | "127.0.0.1" | "[::1]");
+            (local(host)
+                || host.rsplit_once(':').is_some_and(|(h, port)| {
+                    local(h)
+                        && port
+                            .parse::<u16>()
+                            .is_ok_and(|n| n > 0 && n.to_string() == port)
+                }))
+                && path.strip_prefix("posts/").is_some_and(number)
+        }
+        _ => false,
+    }
+}
+
+fn confirmed_post(reply: &Value) -> bool {
+    if reply["submission"] != "submitted"
+        || !reply["upload"].is_null()
+        || !reply["selected"].is_null()
+    {
+        return false;
+    }
+    if let Some(same) = reply.get("sameDraft") {
+        return same == true
+            && ["urls", "videoId", "visibility", "currentUrl"]
+                .iter()
+                .all(|key| reply.get(key).is_none());
+    }
+    if reply.get("videoId").is_some() || reply.get("visibility").is_some() {
+        return reply.get("urls").is_none()
+            && reply["visibility"] == "public"
+            && reply["videoId"].as_str().is_some_and(|id| {
+                id.len() == 11
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            });
+    }
+    reply["urls"]
+        .as_array()
+        .is_some_and(|u| u.len() == 1 && u[0].as_str().is_some_and(post_link))
 }
 
 fn confirmed_batch(args: &Value, reply: &Value) -> bool {
@@ -265,6 +367,45 @@ pub fn check(
             _ => {}
         }
     }
+    let mutation = matches!(
+        op,
+        "click" | "cdpClick" | "open" | "fill" | "select" | "upload" | "expect" | "finish"
+    ) || (op == "batch" && args["steps"][0][0] != "read");
+    let pending = reply["upload"] == "unknown" || reply["submission"] == "unknown";
+    let ok = reply["ok"] == true;
+    let positive = matches!(
+        reply["outcome"].as_str(),
+        Some("selected" | "uploaded" | "attached" | "submitted" | "saved" | "ready" | "committed")
+    );
+    let publication = reply["submission"] == "submitted"
+        || ["sameDraft", "urls", "videoId", "visibility"]
+            .iter()
+            .any(|k| reply.get(k).is_some());
+    let rejected = matches!(
+        reply["code"].as_str(),
+        Some("upload_failed" | "submission_failed")
+    );
+    // No success field is authoritative on its own. In particular, an
+    // inconsistent end marker must never be used to delete the task grant.
+    let success_code = reply.get("code").is_none_or(|code| {
+        code == "ready"
+            || (op == "finish" && code == "ended" && reply["alreadyFinished"] == true)
+            || (op == "stop" && code == "stopped")
+    });
+    if (reply["code"] == "ended" && (pending || reply.get("state").is_some_and(|s| s != "ended")))
+        || (pending && reply["kept"] == false)
+        || (ok && (mutation || op == "stop") && !success_code)
+        || (mutation
+            && ((pending && (ok || rejected))
+                || reply.get("currentUrl").is_some()
+                || (rejected && reply.get("outcome").is_some_and(|p| p != "failed"))
+                || (!ok && positive)
+                || (publication && (!ok || reply["outcome"] != "submitted"))
+                || (reply["outcome"] == "submitted" && !matches!(op, "expect" | "batch"))))
+    {
+        uncertain_write(reply);
+        return Ok(());
+    }
     if reply["ok"] != true {
         if reply.get("outcome").is_none() {
             let outcome = match reply["code"].as_str() {
@@ -282,7 +423,13 @@ pub fn check(
         // owned tab. Keep the grant until this exact task has a close receipt.
         "finish" | "stop" => {
             reply["kept"].is_boolean()
-                && (op == "stop" || reply["kept"] == false)
+                && phase.is_none_or(|p| p == "ready")
+                && reply.get("selected").is_none()
+                && (op == "stop"
+                    || (reply["kept"] == false
+                        && reply.get("upload").is_none()
+                        && reply.get("submission").is_none()
+                        && reply.get("alreadyFinished").is_none_or(Value::is_boolean)))
                 && reply.get("state").is_none_or(|state| state == "ended")
         }
         "click" | "cdpClick" | "hover" | "open" => false,
@@ -293,7 +440,13 @@ pub fn check(
                 && matches!(reply["scroll"].as_str(), Some("page" | "region" | "frame"))
         }
         "upload" => {
-            reply["selected"].as_u64() == Some(file_count as u64)
+            reply["upload"].is_null()
+                && reply["submission"].is_null()
+                && reply["sameDraft"].is_null()
+                && reply["videoId"].is_null()
+                && reply["visibility"].is_null()
+                && reply["urls"].is_null()
+                && reply["selected"].as_u64() == Some(file_count as u64)
                 && file_count > 0
                 && phase
                     == Some(if args["expected"].is_object() {
@@ -308,13 +461,19 @@ pub fn check(
                     Some("ready") => true,
                     None => args["resume"] != true,
                     Some("submitted") => args["resume"] == true && confirmed_post(reply),
-                    Some("attached") => {
+                    Some("attached" | "uploaded") => {
                         args["resume"] == true
-                            && reply["selected"] == 1
+                            && reply["selected"]
+                                .as_u64()
+                                .is_some_and(|n| n > 0 && (phase == Some("uploaded") || n == 1))
                             && reply["upload"].is_null()
                             && reply["submission"].is_null()
+                            && reply["sameDraft"].is_null()
+                            && reply["videoId"].is_null()
+                            && reply["visibility"].is_null()
+                            && reply["urls"].is_null()
                     }
-                    Some("uploaded" | "saved") => args["resume"] == true,
+                    Some("saved") => args["resume"] == true,
                     _ => false,
                 }
         }
@@ -334,14 +493,11 @@ pub fn check(
             Some("dispatched" | "unknown" | "failed" | "timeout" | "cancelled" | "loading")
         )
     {
-        if phase == Some("submitted")
-            && !confirmed
-            && let Some(obj) = reply.as_object_mut()
-        {
-            obj.remove("urls");
-            obj.insert("submission".into(), json!("unknown"));
+        if mutation {
+            uncertain_write(reply);
+        } else {
+            mark_unknown(reply, false);
         }
-        mark_unknown(reply, false);
     }
     Ok(())
 }
@@ -349,6 +505,60 @@ pub fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_draft_and_public_link_are_distinct_receipts() {
+        let mut receipt = json!({"submission":"submitted","sameDraft":true});
+        assert!(confirmed_post(&receipt));
+        receipt["urls"] = json!(["https://x.com/name/status/7"]);
+        assert!(!confirmed_post(&receipt));
+        for valid in [
+            "https://x.com/name/status/7",
+            "https://www.twitter.com/i/web/status/7",
+            "https://www.pinterest.com/pin/12/",
+            "http://127.0.0.1:8123/posts/9",
+        ] {
+            assert!(post_link(valid));
+            for suffix in ["?key=private", "#fragment", "/edit", "/../other", " "] {
+                assert!(!post_link(&format!("{valid}{suffix}")));
+            }
+        }
+        for invalid in [
+            "https://x.com.invalid/name/status/7",
+            "https://example.org/private",
+            "https://x.com/i/web/status/0",
+            "http://localhost:0/posts/1",
+            "https://youtu.be/AbCdEf12345",
+            "http://x.com/name/status/7",
+        ] {
+            assert!(!post_link(invalid));
+        }
+    }
+
+    #[test]
+    fn studio_requires_public_visibility_and_a_single_valid_video_id() {
+        let mut reply = json!({"submission":"submitted","urls":["https://youtu.be/AbCdEf12345"]});
+        assert!(!confirmed_post(&reply));
+        reply = json!({"submission":"submitted","videoId":"AbCdEf12345","visibility":"public"});
+        assert!(confirmed_post(&reply));
+        reply["visibility"] = json!("draft");
+        assert!(!confirmed_post(&reply));
+        reply["visibility"] = json!("public");
+        reply["videoId"] = json!("AbCdEf12345?secret");
+        assert!(!confirmed_post(&reply));
+    }
+
+    #[test]
+    fn pin_asset_never_carries_a_source_url_or_unidentified_upload() {
+        let mut asset = json!({"status":"preview","width":800,"height":500});
+        assert!(valid_asset(&asset));
+        asset["status"] = json!("uploaded");
+        assert!(!valid_asset(&asset));
+        asset["id"] = json!("abcdef0123456789abcdef0123456789");
+        assert!(valid_asset(&asset));
+        asset["url"] = json!("https://example.test/private");
+        assert!(!valid_asset(&asset));
+    }
 
     #[test]
     fn attachment_only_confirms_one_file_on_a_read_only_resume() {

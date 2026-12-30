@@ -242,7 +242,12 @@ Open settings in the upper-right corner of the Tabnip popup to see active tasks,
 
 **Check the page before continuing.** A standalone hover or click exits with a nonzero status. `code: "dispatched"` and `outcome: "unknown"` mean only that the action was sent. Use [`expect`](skills/tabnip/SKILL.md#actions) to check for new text or a control. After a timeout, `expect TASK --resume` rechecks a valid condition without repeating the action.
 
-If the **Post** link on an X profile times out while opening the editor, read the page, navigate within the same origin or finish your own task. If an [upload receipt](skills/tabnip/publishing.md#uploading-files) is missing, use `expect TASK --resume` on the original task. A draft attachment or a completed upload still needs separate publication evidence. Never repeat an uncertain submission.
+**Never repeat an uncertain submission or upload.** Use `expect TASK --resume` on the original task to [check a late receipt](skills/tabnip/publishing.md). A pending result keeps the tab open. A verified failure lets you correct the draft.
+
+- **YouTube Studio** can refresh the original content list once if a success dialog covers a stale row. It requires two consecutive public readings for the same video ID. A watch link alone cannot confirm publication.
+- **X** lists each recognized account by handle in `refs TASK @`. Verify the active account outside the menu. If the sidebar **Post** link times out while opening the editor, inspect the page, navigate within the same origin or finish the task. A matching image preview with **Edit** and **Remove** can confirm attachment. Check upload completion separately.
+- **Pinterest** reports a saved preview’s intrinsic dimensions and, when identifiable, its asset ID in `pin TASK`. A preview alone leaves upload completion unconfirmed.
+- **Other editors** can verify matching attachments or the original draft’s new submission receipt. `sameDraft: true` confirms submission without disclosing a private URL. Check the audience separately.
 
 <details>
 <summary>Choose a click method, open a hover menu or check a form</summary>
