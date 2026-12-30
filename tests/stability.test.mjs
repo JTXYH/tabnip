@@ -4,6 +4,7 @@ import { editorFixture } from './receipt-fixture.mjs'
 import { Driver } from '../dist/extension/driver.js'
 import { defaults } from '../dist/extension/limits.js'
 import { random } from '../dist/extension/protocol.js'
+import { executeUpload } from '../dist/extension/upload.js'
 
 const create = 'https://www.pinterest.com/pin-creation-tool/'
 const edit = 'https://www.pinterest.com/pin/42/'
@@ -122,6 +123,18 @@ test('Pin labels, aliases and nested drafts are scoped, loading, hidden, ambiguo
   assert.equal(p.run('pin').code, 'pin_ambiguous')
 })
 
+function uploadScript(w) {
+  // jsdom lacks DataTransfer and only accepts native FileLists. Run the
+  // built transfer in the same isolated realm as the page reader.
+  w.DataTransfer = class {
+    files = []
+    items = { add: (file) => this.files.push(file) }
+  }
+  for (const target of w.document.querySelectorAll('input[type=file]'))
+    Object.defineProperty(target, 'files', { writable: true, value: target.files })
+  return w.eval('(' + executeUpload.toString() + ')')
+}
+
 async function harness(t, html, url = 'https://example.test/editor') {
   const p = editorFixture(t, html, url)
   const { document: doc, window: w } = p
@@ -129,6 +142,7 @@ async function harness(t, html, url = 'https://example.test/editor') {
   const task = random(6),
     grant = random(32)
   let saved,
+    upload,
     closed = 0,
     documentId = 'document'
   const pages = {
@@ -138,7 +152,11 @@ async function harness(t, html, url = 'https://example.test/editor') {
     async execute(target, input, guard, id) {
       guard()
       if (id) assert.equal(id, documentId)
-      const result = await p.run(input.detail, { ...input, checkOwnership: true })
+      const args = { ...input, checkOwnership: true }
+      const result =
+        input.mode === 'upload'
+          ? await (upload ??= uploadScript(w))(args)
+          : await p.run(input.detail, args)
       return { documentId, ...structuredClone(result) }
     },
     async close(_page, _origin, guard) {
@@ -433,6 +451,140 @@ test('autosave waits for a fresh live status and exact field value. A stale rece
   assert.equal(writes, 2)
 })
 
+const profile = 'https://x.com/studio'
+const postLink = '<aside><a href="/compose/post" role="link" aria-label="Post">Post</a></aside>'
+const editor = { control: 'Post text', role: 'textbox' }
+
+test('X Post link times out after 10 seconds without reserving a submission or preventing finish', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+  const f = await harness(t, postLink, profile)
+  const link = f.doc.querySelector('a')
+  point(f.doc, link)
+  let opens = 0
+  link.onclick = (event) => {
+    event.preventDefault()
+    opens++
+  }
+  const plan = [
+    ['click', 'Post'],
+    ['expect', editor, 10],
+  ]
+  const attempt = f.batch('compose', plan)
+  await new Promise(setImmediate)
+  const during = await f.cmd('status')
+  assert.equal(during.state, 'verify')
+  assert.equal(during.expectUntil, Date.now() + 10000)
+  t.mock.timers.tick(10000)
+  const result = await attempt
+  assert.deepEqual([result.ok, result.outcome, result.state], [false, 'timeout', 'running'])
+  assert.deepEqual([result.at, result.done, result.dispatched, result.unmatched], [2, 1, [1], editor])
+  assert.equal(result.submission, undefined)
+  assert.equal(during.submission, undefined)
+  assert.equal(f.saved().pendingSubmission, undefined)
+  assert.equal((await f.cmd('status')).submission, undefined)
+  const { page } = await f.cmd('read', { offset: 0 })
+  assert.deepEqual(
+    page.controls.map((c) => [c.role, c.label]),
+    [['link', 'Post']],
+  )
+  assert.equal((await f.batch('compose', plan)).code, 'duplicate')
+  assert.equal(opens, 1)
+  assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
+  assert.equal(f.closed(), 1)
+})
+
+test('X Post link opens an empty editor without clicking the final Post button', async (t) => {
+  const f = await harness(t, postLink, profile)
+  const link = f.doc.querySelector('a')
+  point(f.doc, link)
+  link.onclick = (event) => {
+    event.preventDefault()
+    f.w.history.pushState({}, '', link.href)
+    f.doc.body.innerHTML =
+      '<div role="dialog"><textarea aria-label="Post text"></textarea><button disabled>Post</button></div>'
+    point(f.doc, f.doc.querySelector('textarea'))
+  }
+  const { page } = await f.cmd('read', { offset: 0 })
+  const click = await f.cmd('click', { ref: page.controls[0].ref, action: 'open' })
+  assert.deepEqual([click.code, click.submission], ['dispatched', undefined])
+  const { controls } = (await f.cmd('read', { offset: 0 })).page
+  assert.deepEqual(
+    controls.map((c) => c.role),
+    ['textbox'],
+  )
+  const receipt = await f.cmd('receipt', { detail: 'field', ref: controls[0].ref })
+  assert.equal(receipt.field.status, 'empty')
+  assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
+})
+
+test('a link with an explicit submit action or button semantics still protects a possible publication', async (t) => {
+  for (const attrs of ['href="/send" data-action="post"', 'href="/send" role="button"', 'href="#"']) {
+    const f = await harness(t, '<a ' + attrs + '>Post</a>', profile)
+    const link = f.doc.querySelector('a')
+    point(f.doc, link)
+    let posts = 0
+    link.onclick = (event) => {
+      event.preventDefault()
+      posts++
+    }
+    assert.equal((await f.batch('send', [['click', 'Post']])).submission, 'unknown', attrs)
+    assert.equal((await f.batch('retry', [['click', 'Post']])).code, 'unknown')
+    assert.equal((await f.cmd('finish')).kept, true)
+    assert.equal(posts, 1)
+  }
+})
+
+async function postDraft(t, confirmed) {
+  const f = await harness(
+    t,
+    '<textarea aria-label="Post text">Draft</textarea><button>Post</button><output></output>',
+    'https://x.com/compose/post',
+  )
+  const button = f.doc.querySelector('button')
+  point(f.doc, button)
+  let posts = 0
+  button.onclick = () => {
+    posts++
+    f.doc.querySelector('textarea').value = ''
+    if (confirmed)
+      f.doc.querySelector('output').innerHTML = 'Published<a href="/studio/status/9">View</a>'
+  }
+  return { ...f, posts: () => posts }
+}
+
+test('X Post button confirms a single publication with a new status link', async (t) => {
+  const f = await postDraft(t, true)
+  const result = await f.batch('send', [
+    ['click', 'Post'],
+    ['expect', { submitted: 'Published' }, 1],
+  ])
+  assert.deepEqual(
+    [result.ok, result.submission, result.urls],
+    [true, 'submitted', [profile + '/status/9']],
+  )
+  assert.equal(f.posts(), 1)
+  assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
+})
+
+test('X Post button timeout keeps the submission protected even when the editor has cleared', async (t) => {
+  const f = await postDraft(t, false)
+  const result = await f.batch('send', [
+    ['click', 'Post'],
+    ['expect', 'Published', 1],
+  ])
+  assert.deepEqual([result.outcome, result.submission], ['timeout', 'unknown'])
+  assert.equal(f.saved().pendingSubmission, true)
+  const { page } = await f.cmd('read', { offset: 0 })
+  const receipt = await f.cmd('receipt', { detail: 'field', ref: page.controls[0].ref })
+  assert.equal(receipt.field.status, 'empty')
+  assert.equal((await f.batch('retry', [['click', 'Post']])).code, 'unknown')
+  assert.equal((await f.batch('leave', [['open', profile]])).code, 'unknown')
+  const finish = await f.cmd('finish')
+  assert.deepEqual([finish.ok, finish.kept, finish.submission], [false, true, 'unknown'])
+  assert.equal(f.closed(), 0)
+  assert.equal(f.posts(), 1)
+})
+
 test('submission requires a fresh confirmation with its own public permalink. Unknown cannot be repeated under another action ID', async (t) => {
   for (const success of [false, true]) {
     const f = await harness(
@@ -534,17 +686,13 @@ test('an upload with a requested completion notice waits for that notice, an err
     const target = f.doc.querySelector('input')
     const status = f.doc.querySelector('[role=status]')
     if (mode === 'stale') status.textContent = 'Upload complete'
-    const run = f.pages.execute
     let selected = 0
-    f.pages.execute = async (...args) => {
-      const input = args[1]
-      if (input.mode !== 'upload') return run(...args)
+    target.onchange = () => {
       selected++
       f.w.setTimeout(() => {
         if (mode === 'ok') status.textContent = 'Upload complete'
         if (mode === 'failed') target.setAttribute('aria-invalid', 'true')
       }, 30)
-      return { ok: true, documentId: 'document' }
     }
     const args = {
       action: 'clip',
@@ -578,6 +726,224 @@ test('an upload with a requested completion notice waits for that notice, an err
       assert.equal(selected, 1)
     }
   }
+})
+
+const studio = 'https://studio.youtube.com/channel/demo/videos'
+const composer = 'https://x.com/compose/post'
+const privateLink = '<a href="https://youtu.be/abc01234567">视频链接</a>'
+const completion = '<output>上传完毕</output><span>私享</span>' + privateLink
+
+async function pendingClip(t, url, { consumed = false, before = '', expected, modified = 1234 } = {}) {
+  const f = await harness(
+    t,
+    '<div role="dialog" data-draft-id="draft-one"><input type="file" hidden aria-label="Clip">' +
+      '<textarea aria-label="Description"></textarea><button>Post</button>' +
+      before +
+      '</div>',
+    url,
+  )
+  const draft = f.doc.querySelector('[role=dialog]')
+  const picker = draft.querySelector('input')
+  const events = []
+  picker.oninput = () => events.push('input')
+  picker.onchange = () => {
+    events.push('change')
+    if (consumed) picker.files = []
+  }
+  // Either the site consumes the file immediately or the transfer succeeds
+  // but its reply never reaches the driver.
+  if (!consumed) {
+    const run = f.pages.execute
+    f.pages.execute = async (...args) => {
+      const result = await run(...args)
+      if (args[1].mode === 'upload' && result.ok) throw Error('Lost selection reply')
+      return result
+    }
+  }
+  const send = async (action) => {
+    const { page } = await f.cmd('read', { offset: 0 })
+    return f.cmd('upload', {
+      action,
+      ref: page.controls.find((c) => c.role === 'file').ref,
+      ...(expected ? { expected: { uploaded: expected } } : {}),
+      chunk: {
+        sequence: 0,
+        last: true,
+        file: { name: 'private-clip.mp4', size: 2, modified },
+        data: 'AQI=',
+      },
+    })
+  }
+  assert.equal((await send('clip')).outcome, 'unknown')
+  assert.equal((await f.cmd('status')).upload, 'unknown')
+  assert.equal((await send('clip')).code, 'duplicate')
+  assert.equal((await send('newID')).code, 'unknown')
+  assert.equal((await f.cmd('finish')).kept, true)
+  assert.deepEqual(events, ['input', 'change'])
+  assert.doesNotMatch(JSON.stringify(f.saved()), /private-clip|draft-one|abc01234567|AQI=/)
+  const resume = () => f.cmd('expect', { resume: true, seconds: 1 })
+  return { ...f, draft, picker, events, resume, send }
+}
+
+function attachPreview(f, removable = true) {
+  const video = f.doc.createElement('video')
+  Object.defineProperties(video, {
+    readyState: { value: 4 },
+    videoWidth: { value: 1080 },
+    videoHeight: { value: 1920 },
+    duration: { value: 16.5 },
+  })
+  f.draft.append(video)
+  if (removable) f.draft.insertAdjacentHTML('beforeend', '<button aria-label="移除媒体"></button>')
+}
+
+test('a late YouTube Studio receipt recovers a consumed file without counting the private link as publication', async (t) => {
+  const f = await pendingClip(t, studio, { consumed: true })
+  const waiting = f.resume()
+  await new Promise(setImmediate)
+  assert.equal((await f.cmd('status')).state, 'verify')
+  f.draft.insertAdjacentHTML('beforeend', completion)
+  const result = await waiting
+  assert.deepEqual([result.ok, result.outcome, result.submission], [true, 'uploaded', undefined])
+  assert.doesNotMatch(JSON.stringify([result, f.saved()]), /private-clip|abc01234567|draft-one|AQI=/)
+  assert.equal((await f.cmd('status')).upload, undefined)
+  assert.equal((await f.send('anotherID')).code, 'duplicate_file')
+  point(f.doc, f.draft.querySelector('textarea'))
+  assert.equal((await f.batch('edit', [['fill', 'Description', 'Paper boat']])).outcome, 'committed')
+  assert.deepEqual(f.events, ['input', 'change'])
+  assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
+})
+
+test('the requested Studio notice alone cannot recover a video without a unique new link', async (t) => {
+  const f = await pendingClip(t, studio, { consumed: true, expected: '上传完毕', modified: null })
+  f.draft.insertAdjacentHTML('beforeend', '<output>上传完毕</output>')
+  const pending = await f.resume()
+  assert.deepEqual([pending.ok, pending.upload], [false, 'unknown'])
+  assert.equal((await f.cmd('finish')).kept, true)
+  f.draft.insertAdjacentHTML('beforeend', privateLink)
+  assert.equal((await f.resume()).outcome, 'uploaded')
+  f.draft.querySelector('output').remove()
+  assert.equal((await f.send('anotherID')).code, 'duplicate_file')
+  assert.deepEqual(f.events, ['input', 'change'])
+  assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
+})
+
+test('a lost upload reply retains the original requested notice for a read-only resume', async (t) => {
+  const f = await pendingClip(t, 'https://example.test/new', { expected: 'Transfer complete' })
+  assert.doesNotMatch(JSON.stringify(f.saved()), /Transfer complete/)
+  await f.reconnect()
+  f.draft.insertAdjacentHTML('beforeend', '<output>Transfer complete</output>')
+  const result = await f.resume()
+  assert.deepEqual([result.ok, result.outcome, result.selected], [true, 'uploaded', 1])
+  assert.equal((await f.resume()).code, 'stale')
+  assert.deepEqual(f.events, ['input', 'change'])
+  assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
+})
+
+test('a failed picker takes precedence over an apparent upload completion during recovery', async (t) => {
+  const f = await pendingClip(t, studio)
+  f.draft.insertAdjacentHTML('beforeend', completion)
+  f.picker.setAttribute('aria-invalid', 'true')
+  const result = await f.resume()
+  assert.deepEqual([result.ok, result.code, result.outcome], [false, 'upload_failed', 'failed'])
+  assert.equal((await f.cmd('status')).upload, undefined)
+  assert.deepEqual(f.events, ['input', 'change'])
+  assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
+})
+
+test('a reconnected X task verifies the original attachment and requires an independent Post receipt', async (t) => {
+  const f = await pendingClip(t, composer)
+  await f.reconnect()
+  attachPreview(f)
+  const button = f.draft.querySelector('button')
+  let posts = 0
+  button.onclick = () => {
+    posts++
+    f.draft.insertAdjacentHTML(
+      'beforeend',
+      '<output>Published<a href="/studio/status/9">View</a></output>',
+    )
+  }
+  point(f.doc, button)
+  assert.equal((await f.batch('blocked', [['click', 'Post']])).code, 'unknown')
+  const result = await f.resume()
+  assert.deepEqual([result.ok, result.outcome, result.submission], [true, 'attached', undefined])
+  assert.equal((await f.cmd('status')).upload, undefined)
+  assert.equal(posts, 0)
+  const posted = await f.batch('send', [
+    ['click', 'Post'],
+    ['expect', { submitted: 'Published' }, 1],
+  ])
+  assert.deepEqual([posted.ok, posted.submission, posts], [true, 'submitted', 1])
+  assert.deepEqual(f.events, ['input', 'change'])
+  assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
+})
+
+test('insufficient upload evidence never unblocks another write or closes the task', async (t) => {
+  const cases = [
+    [
+      'old video ID under a different URL',
+      studio,
+      (f) => f.draft.querySelector('a').remove(),
+      '<a href="https://www.youtube.com/watch?v=abc01234567">Previous</a>',
+    ],
+    ['new document', studio, (f) => f.replaceDocument()],
+    ['old completion', studio, () => {}, '<output>上传完毕</output>'],
+    [
+      'unrelated link',
+      studio,
+      (f) => {
+        const aside = f.doc.createElement('aside')
+        aside.append(f.draft.querySelector('a'))
+        f.draft.append(aside)
+      },
+    ],
+    [
+      'title instead of status',
+      studio,
+      (f) => {
+        f.draft.querySelector('output').outerHTML = '<div>上传完毕</div>'
+      },
+    ],
+    ['other draft', studio, (f) => f.draft.setAttribute('data-draft-id', 'draft-two')],
+    [
+      'replaced file',
+      studio,
+      (f) => {
+        const [first] = f.picker.files
+        f.picker.files = [
+          new f.w.File([first], first.name, { type: first.type, lastModified: first.lastModified }),
+        ]
+      },
+    ],
+    [
+      'multiple links',
+      studio,
+      (f) => f.draft.insertAdjacentHTML('beforeend', '<a href="https://youtu.be/def01234567">Other</a>'),
+    ],
+    ['preview alone', composer, (f) => attachPreview(f, false)],
+    [
+      'two previews',
+      composer,
+      (f) => {
+        attachPreview(f)
+        attachPreview(f, false)
+      },
+    ],
+  ]
+  await Promise.all(
+    cases.map(async ([mode, url, change, before]) => {
+      const f = await pendingClip(t, url, { before })
+      if (url === studio) f.draft.insertAdjacentHTML('beforeend', completion)
+      change(f)
+      assert.equal((await f.resume()).ok, false, mode)
+      assert.equal((await f.cmd('status')).upload, 'unknown', mode)
+      assert.equal((await f.batch('post', [['click', 'Post']])).code, 'unknown', mode)
+      const finish = await f.cmd('finish')
+      assert.deepEqual([finish.ok, finish.kept, f.closed()], [false, true, 0], mode)
+      assert.deepEqual(f.events, ['input', 'change'], mode)
+    }),
+  )
 })
 
 test('a late publication receipt can be checked after a timeout without replaying the action', async (t) => {
@@ -950,12 +1316,12 @@ test('a failed status from an asynchronous upload is attributed only to the requ
     '<form><input type="file" aria-label="First"><output></output></form><form><input type="file" aria-label="Second"><output></output></form>',
   )
   const { page } = await f.cmd('read', { offset: 0 })
-  const run = f.pages.execute
-  f.pages.execute = async (...args) => {
-    if (args[1].mode !== 'upload') return run(...args)
-    f.doc.querySelector('input').setAttribute('aria-invalid', 'true')
-    f.doc.querySelectorAll('output')[1].textContent = 'Uploaded'
-    return { ok: true, documentId: 'document' }
+  const target = f.doc.querySelector('input')
+  target.onchange = () => {
+    f.w.setTimeout(() => {
+      target.setAttribute('aria-invalid', 'true')
+      f.doc.querySelectorAll('output')[1].textContent = 'Uploaded'
+    }, 30)
   }
   const r = await f.cmd('upload', {
     ref: page.controls[0].ref,

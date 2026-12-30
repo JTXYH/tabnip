@@ -251,7 +251,7 @@ test('changing the target, view, document, deadline or owner invalidates the in-
 })
 
 test('selection is verified after change, never inferred from event dispatch or an ignored file', async (t) => {
-  for (const failure of ['clear', 'replace', 'invalid', 'takeover', 'none']) {
+  for (const failure of ['clear', 'replace', 'invalid', 'other draft', 'takeover', 'none']) {
     const f = fixture(t)
     f.target.onchange = () => {
       if (failure === 'clear')
@@ -260,6 +260,10 @@ test('selection is verified after change, never inferred from event dispatch or 
         }, 0)
       if (failure === 'replace') f.target.replaceWith(f.target.cloneNode())
       if (failure === 'invalid') f.target.setAttribute('aria-invalid', 'true')
+      if (failure === 'other draft') {
+        f.target.setAttribute('data-draft-id', 'other')
+        f.target.setAttribute('aria-invalid', 'true')
+      }
       if (failure === 'takeover') f.takeOver()
     }
     const result = await f.send({ sequence: 0, data: 'AQ==', last: true, file: file('demo.png', 1) })

@@ -39,6 +39,8 @@ import {
   type Action,
   type BatchProgress,
   type Box,
+  type Control,
+  type Evidence,
   type Intent,
   type MouseInput,
   type PinReceipt,
@@ -112,6 +114,17 @@ function controlKind(role: string): Box['kind'] {
   if (role === 'radio' || role === 'checkbox') return 'check'
   if (role === 'button' || role === 'link' || role === 'select') return role
   return undefined
+}
+
+function isSubmission(control: Control, expected?: Evidence) {
+  if (expected && 'submitted' in expected) return true
+  if (control.submitter === true && (!expected || control.role === 'link')) return true
+  // A same-origin link can open the composer and share its label with
+  // the final button. Only button-like controls need the name fallback.
+  if (control.role === 'link' && !control.submitter) return false
+  return /^(?:(?:publish|post)(?: now| all| pin| video)?|submit|send|tweet|(?:立即)?(?:发布|發佈|發布)(?:\s*pin\s*[图圖]?)?|提交|发送|發送|發文|发帖|發帖)$/iu.test(
+    control.label,
+  )
 }
 
 // The driver is the sole writer of ownership state. A human request invalidates
@@ -657,6 +670,7 @@ export class Driver {
       const op: Operation =
         raw.op === 'batch' ? (lastActionStep(reply.steps)?.op ?? 'read') : (raw.op as Operation)
       const result = conclude(op, reply, reply.steps)
+      if (task.pendingUpload) result.upload = 'unknown'
       if (task.pendingSubmission) result.submission = 'unknown'
       else if (result.outcome === 'submitted') result.submission = 'submitted'
       if (
@@ -1506,12 +1520,7 @@ export class Driver {
     if (chunk.sequence === 0) {
       if (t.actions.length >= (t.maxActions ?? defaults.maxActions)) return fail('limit')
       t.actions.push(action)
-      if (chunk.last) t.pendingUpload = true
-      t.lastOperation = { op: 'upload', phase: chunk.last ? 'unknown' : 'transferring', done: 0 }
       this.baseline = undefined
-      await this.save(false)
-      guard()
-      this.show(t, 'select')
     } else if (
       seen.upload?.action !== action ||
       seen.upload.ref !== ref ||
@@ -1519,10 +1528,14 @@ export class Driver {
     ) {
       return fail('stale')
     }
-    if (chunk.sequence && chunk.last) {
-      t.pendingUpload = true
+    // Reserve the check before the only frame that can select files. A lost
+    // reply may leave no live observation, even in the same document.
+    if (chunk.last) t.pendingUpload = { view: seen.page.view, documentId: seen.documentId, count }
+    if (!chunk.sequence || chunk.last) {
+      t.lastOperation = { op: 'upload', phase: chunk.last ? 'unknown' : 'transferring', done: 0 }
       await this.save(false)
       guard()
+      if (!chunk.sequence) this.show(t, 'select')
     }
     this.observation = undefined
     try {
@@ -1534,26 +1547,25 @@ export class Driver {
           ref,
           view: seen.page.view,
           upload: chunk,
+          expected,
         },
         guard,
         seen.documentId,
       )
       guard()
       if (!result.ok) {
-        if (result.code === 'upload_failed' || result.code === 'blocked' || result.code === 'stale')
+        if (
+          result.code === 'upload_failed' ||
+          result.code === 'blocked' ||
+          result.code === 'stale' ||
+          result.code === 'duplicate_file'
+        )
           delete t.pendingUpload
         return fail(result.code ?? 'unknown')
       }
       if (chunk.last) {
         if (!expected) delete t.pendingUpload
         t.lastOperation = { op: 'upload', phase: 'selected', done: 1 }
-        if (expected)
-          this.baseline = {
-            condition: expected,
-            view: seen.page.view,
-            documentId: seen.documentId,
-            viewport: false,
-          }
         this.record(t, 'upload')
         this.hooks.changed('activity')
       } else {
@@ -1581,32 +1593,21 @@ export class Driver {
     if (t.actions.length >= (t.maxActions ?? defaults.maxActions)) return fail('limit')
     const seen = this.observation
     if (!seen) return fail('stale')
-    let label: string | undefined
-    let submitter = false
+    let control: Control | undefined
     if (op === 'open' || op === 'scroll') {
       if (view !== seen.page.view) return fail('stale')
       if (op === 'open' && !safeNavigation(url, t.origin)) return fail('scope')
       if (op === 'scroll' && direction !== 'up' && direction !== 'down') return fail('request')
     } else {
-      const control = seen.page.controls.find((c) => c.ref === ref)
+      control = seen.page.controls.find((c) => c.ref === ref)
       if (!control) return fail('stale')
-      label = control.label
-      submitter = control.submitter === true
       if ((op === 'fill' || op === 'select') && !safeValue(value)) return fail('scope')
       if (!allowsRole(op, control.role)) return fail('scope')
       if (op === 'select' && control.role !== 'select' && !control.options?.includes(String(value)))
         return fail('scope')
     }
     const expected = m.id === this.batching && evidence(m.args.expected) ? m.args.expected : undefined
-    const submission =
-      op === 'click' &&
-      ((expected && 'submitted' in expected) ||
-        (submitter && !expected) ||
-        // Exact action names are a conservative fallback for script-only
-        // buttons. A label can raise the guard, never prove success.
-        /^(?:(?:publish|post)(?: now| all| pin| video)?|submit|send|tweet|(?:立即)?(?:发布|發佈|發布)(?:\s*pin\s*[图圖]?)?|提交|发送|發送|發文|发帖|發帖)$/iu.test(
-          label ?? '',
-        ))
+    const submission = op === 'click' && control && isSubmission(control, expected)
     if (t.pendingSubmission || t.pendingUpload) return fail('unknown')
     const direct = op === 'click' && m.args.inputMode === 'cdp'
     if (direct && (submission || expected)) return fail('blocked')
@@ -1662,7 +1663,7 @@ export class Driver {
     const mouse: MouseInput = result.inputMode
       ? { inputMode: result.inputMode, ...(result.fallback ? { fallback: true } : {}) }
       : {}
-    const receipt = op === 'fill' ? tagReceipt(value, result, commit, label) : undefined
+    const receipt = op === 'fill' ? tagReceipt(value, result, commit, control?.label) : undefined
     const tags = receipt?.tags
     // For clicks these rejections happen before el.click(). Never clear a
     // reservation on a transport failure or on an ambiguous later response.
@@ -1719,22 +1720,32 @@ export class Driver {
     const t = this.task
     if (!t || t.id !== m.task || t.grant !== m.grant || !t.page) return fail('task')
     if (this.checking || this.queued) return fail('busy')
-    const baseline = this.baseline
-    if (t.phase !== 'running' || !baseline) return fail('stale')
+    if (t.phase !== 'running') return fail('stale')
     // Only a batch can check a control. Its pre-action read knew the target
     // before filtering the snapshot down to the clicked control.
     const batch = m.id === this.batching
     const resume = !batch && m.args.resume === true
-    if (resume && !baseline.condition) return fail('stale')
-    const expected = batch ? m.args.expected : resume ? baseline.condition : m.args.text
+    // Only the authenticated task can supply the binding. No condition,
+    // filename or URL from the caller can replace the original evidence.
+    const upload = t.pendingUpload
+    if (upload && !batch && !resume) return fail('stale')
+    if (upload === true) return { ...this.status(), ...fail('unknown') }
+    const baseline: typeof this.baseline = upload ? { ...upload, viewport: false } : this.baseline
+    if (!baseline || (resume && !upload && !baseline.condition)) return fail('stale')
+    const target = batch ? m.args.expected : resume ? baseline.condition : m.args.text
+    const expected = isExpectation(target) ? target : undefined
     const seconds = m.args.useDefault === true ? this.limits.expectSeconds : m.args.seconds
-    if (!isExpectation(expected) || !validLimit('expectSeconds', seconds)) return fail('request')
-    const label = typeof expected === 'string' ? expected : 'control' in expected ? expected.control : ''
-    const unmatched = evidence(expected)
-      ? evidenceKind(expected)
-      : displayValue(label) && !/(?:https?:\/\/|www\.|@|[?#]\S*=)/iu.test(label)
-        ? expected
-        : '[redacted]'
+    if (!expected && !(upload && resume)) return fail('request')
+    if (!validLimit('expectSeconds', seconds)) return fail('request')
+    const label =
+      typeof expected === 'string' ? expected : expected && 'control' in expected ? expected.control : ''
+    const unmatched = upload
+      ? 'uploaded'
+      : evidence(expected)
+        ? evidenceKind(expected)
+        : displayValue(label) && !/(?:https?:\/\/|www\.|@|[?#]\S*=)/iu.test(label)
+          ? expected
+          : '[redacted]'
     // A standalone check did not know what to look for before dispatch.
     // A truncated baseline cannot establish that the text is new.
     if (!batch && !resume) {
@@ -1765,6 +1776,7 @@ export class Driver {
       while (Date.now() <= end) {
         const loads = this.loads
         let found = false
+        let attached = false
         let urls: string[] | undefined
         let failure: Reply | undefined
         await this.serial(async () => {
@@ -1779,6 +1791,7 @@ export class Driver {
                 view: baseline.view ?? '',
                 viewport: baseline.viewport,
                 expected,
+                ...(upload ? { uploadCount: upload.count, resumeUpload: resume } : {}),
               },
               guard,
               abort.signal,
@@ -1786,7 +1799,9 @@ export class Driver {
             )
             guard()
             if (!result) return
-            if (result.code === 'upload_failed') {
+            const newDocument = result.documentId !== baseline.documentId
+            if (upload && newDocument) return
+            if (upload && result.code === 'upload_failed') {
               delete t.pendingUpload
               t.phase = 'running'
               this.baseline = undefined
@@ -1797,16 +1812,18 @@ export class Driver {
             if (motionFor(t) === 'loading') this.show(t, 'verify')
             // After a full navigation the destination heading may be outside
             // the restored viewport. Offscreen text on the old page is not evidence.
-            const newDocument = result.documentId !== baseline.documentId
             const page = result.page
-            const matches =
-              typeof expected === 'string'
+            attached = !!upload && resume && result.verified === 'attached'
+            const matches = upload
+              ? attached || result.verified === 'uploaded'
+              : typeof expected === 'string'
                 ? page?.text.includes(expected) || (newDocument && result.outsideViewport)
                 : evidence(expected)
                   ? (!newDocument || 'account' in expected) &&
                     result.verified === evidenceKind(expected) &&
                     (!('submitted' in expected) || result.urls?.length === 1)
-                  : page &&
+                  : expected &&
+                    page &&
                     !page.next &&
                     !page.incompleteControls &&
                     matchingControls(page, expected).length === 1
@@ -1817,7 +1834,7 @@ export class Driver {
                 failure = { ...this.status(), ...fail('unknown') }
                 return
               }
-              if (evidence(expected) && 'uploaded' in expected) delete t.pendingUpload
+              if (upload) delete t.pendingUpload
               if (evidence(expected) && 'submitted' in expected) {
                 urls = result.urls
                 delete t.pendingSubmission
@@ -1838,9 +1855,16 @@ export class Driver {
         guard()
         if (failure) return failure
         if (found) {
-          const kind = evidence(expected) ? evidenceKind(expected) : 'ready'
+          const kind = upload
+            ? attached
+              ? 'attached'
+              : 'uploaded'
+            : evidence(expected)
+              ? evidenceKind(expected)
+              : 'ready'
           return {
             ...this.status(),
+            ...(upload ? { selected: upload.count } : {}),
             ...baseline.mouse,
             code: 'ready',
             outcome: kind === 'account' ? 'ready' : kind,

@@ -11,9 +11,18 @@ tabnip upload TASK REF video1 --expect "Upload complete" "./Demo clip.mp4"
 tabnip snapshot TASK text
 ```
 
-Use the site's exact new completion notice with `--expect`. `uploaded` confirms the observed notice for that picker. Without a known notice, omit the flag. `selected` then confirms only the local file list. Selection can start an upload immediately. On `upload_failed` check the file and the control. After lost confirmation inspect the original task and never resend automatically.
+Use the site's exact new completion notice with `--expect`. `uploaded` confirms the observed notice for that picker. Without a known notice, omit the flag. `selected` then confirms only the local file list. Selection can start an upload immediately. On `upload_failed` check the file and the control.
+
+If the receipt is late or missing, **never select the file again**. Check `tabnip status TASK`. After a disconnect, wait for control to return and the original task to reach `running`. For `upload: "unknown"`, run `tabnip expect TASK --resume [SECONDS]` even if the upload omitted `--expect`. This read-only check matches the original file and current draft to fresh evidence in the original document.
+
+- YouTube Studio can return `uploaded` for a completion notice and exactly one new video link. The video may still be private.
+- X can return `attached` for a new **Remove media** control and a valid video preview. This confirms attachment to the draft. Server-side completion remains unverified.
+
+These results clear only the corresponding upload protection. Neither confirms publication. A file matching the name, size and modification time of the selection just recovered in this draft triggers `duplicate_file`. If the file, document or draft no longer matches, or evidence is insufficient, keep the tab and leave the upload unresolved.
 
 ## Check the outcome
+
+On an X profile, the ordinary same-origin **Post** link in the sidebar (`role=link`) opens the editor. If the wait times out or the editor is empty, inspect with `tabnip read TASK`, continue within the same origin or use `tabnip finish TASK` to close the task's own tab when safe. An empty editor after a final submission cannot clear `submission: "unknown"`.
 
 Use exact control labels and actual page notices. For example, after a switch use `["expect",{"account":"@studio"}]` directly after the click. Check that one visible active-account marker matches outside the chooser. If the site has no supported marker, check its account UI separately before writing.
 
@@ -33,7 +42,7 @@ tabnip batch TASK post1 <<'JSON'
 JSON
 ```
 
-`submitted` confirms the page receipt. Independently verify the work, author and audience. If a site supplies only a button change, generic text or a clipboard notice, the result stays unknown. On `submission: "unknown"` or `upload: "unknown"`, keep the tab, read the evidence and use `expect TASK --resume` only for an existing check. Do not change IDs to retry. Use `stop TASK` if access should end while keeping the page.
+`submitted` confirms the page receipt. Independently verify the work, author and audience. If a site supplies only a button change, generic text or a clipboard notice, the result stays unknown. On `submission: "unknown"`, keep the tab, read the evidence and use `expect TASK --resume` only for an existing submission check. Do not change IDs to retry. Use `stop TASK` if access should end while keeping the page.
 
 ## Tags and receipts
 

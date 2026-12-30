@@ -308,6 +308,12 @@ pub fn check(
                     Some("ready") => true,
                     None => args["resume"] != true,
                     Some("submitted") => args["resume"] == true && confirmed_post(reply),
+                    Some("attached") => {
+                        args["resume"] == true
+                            && reply["selected"] == 1
+                            && reply["upload"].is_null()
+                            && reply["submission"].is_null()
+                    }
                     Some("uploaded" | "saved") => args["resume"] == true,
                     _ => false,
                 }
@@ -343,6 +349,24 @@ pub fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_only_confirms_one_file_on_a_read_only_resume() {
+        for (resume, selected, pending, ok) in [
+            (true, 1, false, true),
+            (false, 1, false, false),
+            (true, 2, false, false),
+            (true, 1, true, false),
+        ] {
+            let mut reply =
+                json!({"ok":true,"code":"ready","outcome":"attached","selected":selected});
+            if pending {
+                reply["upload"] = json!("unknown");
+            }
+            check("expect", "task", &json!({"resume":resume}), &mut reply, 0).unwrap();
+            assert_eq!(reply["ok"], ok);
+        }
+    }
 
     #[test]
     fn explicit_cdp_requires_step_evidence_and_never_confirms_a_standalone_click() {

@@ -2,6 +2,7 @@ import type { PageInput, PageOutput } from './page.js'
 
 type FileInfo = { name: string; size: number; modified: number | null }
 export type UploadChunk = { sequence: number; data: string; last: boolean; file?: FileInfo }
+export type PrepareUpload = (files: File[], notice?: string) => (() => void) | 'duplicate' | undefined
 
 export function isUploadChunk(value: unknown): value is UploadChunk {
   if (!value || typeof value !== 'object') return false
@@ -37,7 +38,10 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
   type View = {
     view: string
     href: string
-    entries: Map<string, { element: HTMLElement; isCurrent?: () => boolean }>
+    entries: Map<
+      string,
+      { element: HTMLElement; isCurrent?: () => boolean; prepareUpload?: PrepareUpload }
+    >
     transfer?: Transfer
   }
   const world = globalThis as typeof globalThis & { __tabnipView?: View }
@@ -114,7 +118,8 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
     state.files.push(
       new File(current.parts, info.name, {
         type: Object.hasOwn(types, ext) ? types[ext] : '',
-        lastModified: info.modified ?? Date.now(),
+        // Missing timestamps must stay stable across duplicate checks.
+        lastModified: info.modified ?? 0,
       }),
     )
     delete state.current
@@ -129,16 +134,28 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
   const list = new DataTransfer()
   for (const file of state.files) list.items.add(file)
   if (list.files.length !== state.files.length) return { ok: false, code: 'blocked' }
+  const notice =
+    input.expected && typeof input.expected === 'object' && 'uploaded' in input.expected
+      ? input.expected.uploaded
+      : undefined
+  const record = entry.prepareUpload?.(state.files, notice)
+  if (record === 'duplicate') return { ok: false, code: 'duplicate_file' }
+  if (!record) return stale
   if (input.deadline !== undefined && Date.now() > input.deadline) return stale
   target.files = list.files
+  if (
+    target.files?.length !== state.files.length ||
+    state.files.some((file, i) => target.files?.[i] !== file)
+  )
+    return { ok: false, code: 'unknown' }
   target.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
   target.dispatchEvent(new Event('change', { bubbles: true }))
+  record()
   // Selection is the only effect under our control. A site may consume,
   // reject or replace the picker synchronously or on its next render.
   await new Promise<void>((resolve) => setTimeout(resolve, 0))
   if (input.checkOwnership && (await chrome.runtime.sendMessage({ op: 'task-access' })) !== true)
     return { ok: false, code: 'scope' }
-  if (target.matches('[aria-invalid="true"],:invalid')) return { ok: false, code: 'upload_failed' }
   if (
     cache.href !== location.href ||
     !entry.isCurrent() ||
@@ -147,5 +164,6 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
     state.files.some((file, i) => target.files?.[i] !== file)
   )
     return { ok: false, code: 'unknown' }
+  if (target.matches('[aria-invalid="true"],:invalid')) return { ok: false, code: 'upload_failed' }
   return { ok: true }
 }

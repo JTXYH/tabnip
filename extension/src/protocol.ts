@@ -76,6 +76,7 @@ export type OperationPhase =
   | 'committed'
   | 'transferring'
   | 'selected'
+  | 'attached'
   | 'uploaded'
   | 'submitted'
   | 'saved'
@@ -207,14 +208,16 @@ export interface Task {
   // Only counts and closed enums. Never persist page values, labels or URLs.
   lastOperation?: Checkpoint
   pendingSubmission?: true
-  pendingUpload?: true
+  // Old sessions only set a flag and have no document-bound proof to resume.
+  pendingUpload?: true | { view: string; documentId: string; count: number }
 }
 export interface Control {
   ref: string
   role: string
   label: string
   checked?: boolean
-  submitter?: true
+  // Script buttons built from anchors still need the button label check.
+  submitter?: true | 'check-label'
   pinField?: 'aiDisclosure' | 'syntheticPerformer'
   inDialog?: true
   options?: string[]

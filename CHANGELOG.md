@@ -2,6 +2,8 @@
 
 ## 0.0.1 · Unreleased developer preview
 
+- Distinguish a **Post** navigation link from the final submit button. A missing editor no longer prevents inspection, same-origin navigation or safe task cleanup.
+- Recheck a pending upload with `expect TASK --resume` without selecting files again. A video preview can confirm an X draft attachment. YouTube Studio can confirm an upload with a new completion notice and video link. Publication requires separate evidence.
 - Show the Dock and menu bar icons independently. Click the menu bar cat once to open or restore the Mac manager. **Quit Tabnip** is at the bottom right of **Connection** and **Settings**.
 - Verify individual controls with `field` and read Pinterest creation and edit fields before publication. Unavailable required fields leave the read unconfirmed.
 - Use `hover TASK REF ID` or a batch `hover` followed by `expect` to open a menu without clicking. For hover and some clicks, interactive tasks use the required Chrome `debugger` permission only for the duration of the mouse input. No remote debugging port is needed.

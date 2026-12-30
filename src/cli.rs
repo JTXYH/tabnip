@@ -134,8 +134,8 @@ fn help() {
         ),
         (
             "expect TASK --resume [SECONDS]",
-            "Resume only the previous structured verification",
-            "只继续上次的结构化核对，不重复操作",
+            "Recheck a pending upload or previous condition without replaying the action",
+            "只读复核待确认的上传或上次的等待条件，不重复操作",
         ),
         (
             "expect TASK TEXT [SECONDS]",
@@ -235,6 +235,10 @@ fn message(code: &str, locale: &str) -> &'static str {
         "duplicate" => (
             "Action ID already used. Verify the result before continuing.",
             "动作编号已用过，请先核对结果。",
+        ),
+        "duplicate_file" => (
+            "This file matches the recovered selection. Check the current draft without reselecting it.",
+            "该文件与刚核验的文件一致。请检查当前草稿，勿重新选择。",
         ),
         "loading" => (
             "Page still loading. Retry a read only.",

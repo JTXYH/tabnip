@@ -134,6 +134,8 @@ node perf/bench/stability.mjs
 
 Each round holds one navigation open, closes it twice, verifies every other tab, fills and reopens an autosaved draft, rejects an upload and a rolled-back change, switches accounts in a single-page app and observes two synthetic submissions. One receipt arrives after timeout. Never retry the click. Check the exact number of accepted and rejected operations, the action counters and the active task count. Do not use live accounts, real uploads or test posts in these scenarios.
 
+Once per run, the X profile fixture withholds the editor for 10 seconds. Verify that the **Post** link times out with no pending submission, then read, navigate and close the owned tab. Each round also checks an empty editor and two consumed file selections. Studio must provide a fresh completion notice and a unique new video link. X must show a removal control and a decoded [portrait test clip](../tests/fixtures/portrait.webm). The clip contains 16.5 seconds of black frames at 1080 × 1920, generated with `ffmpeg -f lavfi -i color=c=black:s=1080x1920:r=2:d=16.5 -c:v libvpx-vp9 -threads 2 -speed 5 -an portrait.webm`. Verify that `--resume` sends no more input events and that only a separate publication check reports `submitted`.
+
 ## Performance
 
 After `npm run build` and `cargo build --locked`, run `node perf/bench/focused.mjs` for [CLI response sizes](../perf/bench/README.md#focused-reads).

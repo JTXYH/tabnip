@@ -242,6 +242,8 @@ Open settings in the upper-right corner of the Tabnip popup to see active tasks,
 
 **Check the page before continuing.** A standalone hover or click exits with a nonzero status. `code: "dispatched"` and `outcome: "unknown"` mean only that the action was sent. Use [`expect`](skills/tabnip/SKILL.md#actions) to check for new text or a control. After a timeout, `expect TASK --resume` rechecks a valid condition without repeating the action.
 
+If the **Post** link on an X profile times out while opening the editor, read the page, navigate within the same origin or finish your own task. If an [upload receipt](skills/tabnip/publishing.md#uploading-files) is missing, use `expect TASK --resume` on the original task. A draft attachment or a completed upload still needs separate publication evidence. Never repeat an uncertain submission.
+
 <details>
 <summary>Choose a click method, open a hover menu or check a form</summary>
 

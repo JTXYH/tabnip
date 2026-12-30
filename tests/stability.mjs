@@ -98,13 +98,64 @@ function mount(){
 }
 setTimeout(mount,rejecting?350:120)
 </script>`
+const studio = String.raw`<!doctype html><meta charset="utf-8">
+<div role="dialog" data-draft-id="studio-draft">
+  <input type="file" aria-label="Video"><input aria-label="Title">
+  <div role="status"></div>
+</div>
+<script>
+const picker=document.querySelector('[type=file]')
+const selections=window.selections=[]
+picker.onchange=()=>{
+ const [file]=picker.files
+ selections.push([file.name,file.size,file.type])
+ picker.value=''
+ window.completeUpload=()=>{
+   document.querySelector('[role=status]').textContent='上传完毕'
+   document.querySelector('[role=dialog]').insertAdjacentHTML('beforeend',
+     '<span>私享</span><a href="https://www.youtube.com/watch?v=AbCdEf12345">视频链接</a>')
+ }
+}
+</script>`
+const profile = String.raw`<!doctype html><meta charset="utf-8">
+<aside><a href="/compose/post" role="link" aria-label="Post">Post</a></aside>
+<div role="dialog" hidden>
+  <textarea aria-label="Post text"></textarea><input type="file" aria-label="Media">
+  <button disabled>Post</button>
+</div>
+<script>
+const s=window.stats={opens:0,edits:0,uploads:0,posts:0}
+document.querySelector('a').onclick=e=>{
+ e.preventDefault()
+ s.opens++
+ if(location.pathname==='/waiting')return
+ history.pushState({},'','/compose/post')
+ document.querySelector('[role=dialog]').hidden=false
+}
+document.querySelector('textarea').oninput=()=>s.edits++
+document.querySelector('input').onchange=()=>s.uploads++
+document.querySelector('button').onclick=()=>s.posts++
+</script>`
 const actions = String.raw`<!doctype html><meta charset="utf-8">
 <header data-active-account>@first</header><button id="switch">Switch</button>
 <ul role="listbox"><li aria-current="true">@second</li></ul>
-<button id="share">Share</button><div role="status"></div>
-<a href="/posts/88">Suggested</a>
+<section data-draft-id="post">
+<textarea aria-label="Post text">Test draft</textarea><input type="file" hidden aria-label="Media">
+<button id="post">Post</button><div role="status"></div>
+</section>
+<a href="/first/status/88">Suggested</a>
 <script>
-const s=window.stats={clicks:0,switches:0}
+const s=window.stats={clicks:0,switches:0,selections:0}
+document.querySelector('input').onchange=({target})=>{
+ s.selections++
+ const video=document.createElement('video')
+ video.height=180
+ video.src=URL.createObjectURL(target.files[0])
+ target.value=''
+ const remove=document.createElement('button')
+ remove.textContent='Remove media'
+ document.querySelector('section').append(video,remove)
+}
 document.querySelector('#switch').onclick=()=>{
  s.switches++
  history.pushState({},'','/second')
@@ -115,52 +166,51 @@ document.querySelector('#switch').onclick=()=>{
   document.querySelector('header').replaceWith(header)
  },90)
 }
-document.querySelector('#share').onclick=()=>{
+document.querySelector('#post').onclick=()=>{
  s.clicks++
  const output=document.querySelector('[role=status]')
  output.textContent='Published'
- if(location.pathname==='/second')setTimeout(()=>{output.innerHTML='<span>Published</span><a href="/posts/9">View</a>'},60)
+ if(location.pathname==='/second')setTimeout(()=>{output.innerHTML='<span>Published</span><a href="/second/status/9">View</a>'},60)
 }
 </script>`
 
 export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) {
   const rounds = Number(process.env.TABNIP_STABILITY_LOOPS || 1)
   assert.ok(Number.isInteger(rounds) && rounds >= 1 && rounds <= 100)
-  const origin = 'http://127.0.0.1:8080'
+  const origin = 'https://x.com'
   const events = [],
     samples = []
   const rejected = join(out, 'rejected-upload.txt')
   await writeFile(rejected, 'This synthetic file is not an image.')
+  const video = join(out, 'studio-fixture.mp4')
+  await writeFile(video, Buffer.alloc(525000, 203))
+  const studioUrl = 'https://studio.youtube.com/channel/fixture/videos/upload'
   const image = resolve('extension/static/icons/16.png')
   const initial = (await e.cli(['doctor'])).taskCount
   const html = (body) => (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body })
   await ctx.route(create, html(editor))
   await ctx.route(reject, html(editor))
+  await ctx.route(studioUrl, html(studio))
+  for (const path of ['/waiting', '/profile']) await ctx.route(origin + path, html(profile))
+  await ctx.route(origin + '/home', html('<h1>Home timeline</h1>'))
   for (const path of ['/action', '/uncertain']) await ctx.route(origin + path, html(actions))
-  const slow = origin + '/pending'
-  async function scenario(url, run) {
-    const scenario =
-      url === slow
-        ? 'loading'
-        : url === create
-          ? 'editor'
-          : url === reject
-            ? 'rejection'
-            : url.endsWith('/action')
-              ? 'confirmed'
-              : 'uncertain'
+  const slow = 'http://127.0.0.1:8080/pending'
+  const webPages = () => ctx.pages().filter((p) => /^https?:/.test(p.url()))
+  async function scenario(name, url, run) {
+    const neighbors = webPages()
     const log = async (op, fn) => {
       const start = performance.now()
       const r = await fn()
       const elapsed = performance.now() - start
       events.push({
-        scenario,
+        scenario: name,
         op,
         ms: elapsed,
         ok: r.ok,
         state: r.state,
         code: r.code,
         outcome: r.outcome,
+        upload: r.upload,
         submission: r.submission,
         alreadyFinished: r.alreadyFinished,
         steps: r.steps?.map((s) => s.phase),
@@ -179,23 +229,25 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
     )
     await click('approve', task)
     assert.equal((await cli('wait', '10')).state, 'running')
-    try {
-      if (url === slow) return await run({ cli })
+    // The outer fixture always disposes its profile. A refused finish on
+    // a failed assertion must not hide the original regression.
+    if (url === slow) await run({ cli })
+    else {
       const observation = await cli('read')
       assert.ok(observation.ok, JSON.stringify(observation))
       const page = ctx.pages().find((p) => p.url() === url)
       assert.ok(page)
-      await run({ page, cli, batch })
-    } finally {
-      const finished = await cli('finish')
-      assert.equal(finished.kept, false, JSON.stringify(finished))
-      if (url === slow) {
-        const again = await cli('finish')
-        assert.deepEqual(again, { ok: true, kept: false, alreadyFinished: true })
-      }
-      assert.equal((await e.cli(['doctor'])).taskCount, initial)
-      assert.ok(!ctx.pages().some((p) => [url, edit, origin + '/second'].includes(p.url())))
+      await run({ page, cli, batch, observation })
     }
+    const finished = await cli('finish')
+    assert.deepEqual([finished.ok, finished.kept], [true, false], JSON.stringify(finished))
+    if (url === slow) {
+      const again = await cli('finish')
+      assert.deepEqual(again, { ok: true, kept: false, alreadyFinished: true })
+    }
+    assert.equal((await e.cli(['doctor'])).taskCount, initial)
+    assert.equal(webPages().length, neighbors.length)
+    assert.ok(webPages().every((p) => neighbors.includes(p)))
   }
   for (let i = 0; i < rounds; i++) {
     // Leave a real top-frame request pending. A DOM read or a wait
@@ -210,7 +262,7 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
     const before = new Set(ctx.pages())
     await ctx.route(slow, hold)
     try {
-      await scenario(slow, async ({ cli }) => {
+      await scenario('loading', slow, async ({ cli }) => {
         const timeout = setTimeout(() => waiting.reject(new Error('missing navigation')), 5000)
         try {
           await waiting.promise
@@ -225,7 +277,7 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
       release.resolve()
       await ctx.unroute(slow, hold)
     }
-    await scenario(create, async ({ cli, batch, page }) => {
+    await scenario('editor', create, async ({ cli, batch, page }) => {
       const data = ['纸船 · ' + i, 'Paper lake\nTwo folds', 'Blue boat on a lake']
       const controls = ['标题', '为你的 Pin 图编写描述', '替代文本']
       const fields = controls.map((control, j) => ({ control, value: data[j] }))
@@ -303,7 +355,7 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
     })
     // A shell may be readable long before the form is usable. The app
     // itself rejects this selection and rolls an edit back on the next tick.
-    await scenario(reject, async ({ cli, batch, page }) => {
+    await scenario('rejection', reject, async ({ cli, batch, page }) => {
       const mounted = await cli('pin', '--timing')
       assert.equal(mounted.ok, true, JSON.stringify(mounted))
       assert.equal(mounted.pin.title.value, 'Original')
@@ -323,17 +375,104 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
       const stats = await page.evaluate(() => window.stats)
       assert.deepEqual([stats.uploads, stats.edits, stats.opens, stats.saves], [1, 1, 0, 0])
     })
+    // The app consumed the selected file before Chrome could acknowledge it.
+    // A fresh read and a delayed private draft receipt must not reselect it.
+    await scenario('upload-recovery', studioUrl, async ({ cli, batch, page, observation }) => {
+      const picker = observation.page.controls.find((c) => c.role === 'file')
+      const lost = await cli('upload', picker.ref, 'video', video)
+      assert.deepEqual([lost.ok, lost.outcome], [false, 'unknown'], JSON.stringify(lost))
+      assert.equal((await cli('status')).upload, 'unknown')
+      const keep = await cli('finish')
+      assert.deepEqual([keep.ok, keep.kept, keep.upload], [false, true, 'unknown'])
+      assert.equal(page.isClosed(), false)
+      const [fresh] = (await cli('refs', 'file')).controls
+      assert.equal((await cli('upload', fresh.ref, 'another', video)).code, 'unknown')
+      await page.evaluate(() => window.completeUpload())
+      assert.match((await cli('read')).page.text, /上传完毕/)
+      const resumed = await cli('expect', '--resume', '2')
+      assert.equal(resumed.outcome, 'uploaded', JSON.stringify(resumed))
+      assert.equal(resumed.submission, undefined)
+      const after = await cli('status')
+      assert.deepEqual([after.upload, after.submission], [undefined, undefined])
+      const edited = await batch('editTitle', [['fill', 'Title', 'Draft title']])
+      assert.equal(edited.outcome, 'committed', JSON.stringify(edited))
+      assert.equal(await page.locator('[aria-label=Title]').inputValue(), 'Draft title')
+      assert.deepEqual(await page.evaluate(() => window.selections), [
+        ['studio-fixture.mp4', 525000, 'video/mp4'],
+      ])
+    })
+    // Exercise the full reported 10-second wait once, even in long benchmark runs.
+    for (const timeout of i === 0 ? [true, false] : [false]) {
+      const name = timeout ? 'post-link-timeout' : 'post-empty'
+      const url = origin + (timeout ? '/waiting' : '/profile')
+      await scenario(name, url, async ({ page, cli, batch, observation }) => {
+        const post = observation.page.controls.filter((c) => c.label === 'Post')
+        assert.deepEqual(
+          post.map((c) => c.role),
+          ['link'],
+        )
+        const result = await batch('compose', [
+          ['click', 'Post'],
+          ['expect', { control: 'Post text', role: 'textbox' }, timeout ? 10 : 3],
+        ])
+        assert.equal(result.submission, undefined, JSON.stringify(result))
+        assert.equal(result.ok, !timeout)
+        assert.equal(result.outcome, timeout ? 'timeout' : 'ready')
+        const status = await cli('status')
+        assert.deepEqual([status.state, status.submission], ['running', undefined])
+        const read = await cli('read')
+        assert.ok(read.ok, JSON.stringify(read))
+        assert.deepEqual(await page.evaluate(() => window.stats), {
+          opens: 1,
+          edits: 0,
+          uploads: 0,
+          posts: 0,
+        })
+        if (timeout) {
+          assert.deepEqual([result.code, result.seconds, result.at], ['timeout', 10, 2])
+          assert.deepEqual(result.dispatched, [1])
+          const recovered = await batch('recover', [
+            ['open', origin + '/home'],
+            ['expect', 'Home timeline', 3],
+          ])
+          assert.equal(recovered.outcome, 'ready', JSON.stringify(recovered))
+          assert.equal(page.url(), origin + '/home')
+        } else {
+          assert.equal(page.url(), origin + '/compose/post')
+          for (const role of ['textbox', 'file']) {
+            const [field] = (await cli('refs', role)).controls
+            assert.ok(field?.inDialog && field.role === role)
+            assert.deepEqual((await cli('field', field.ref)).field, { status: 'empty' })
+          }
+        }
+      })
+    }
     for (const success of [true, false]) {
-      await scenario(origin + (success ? '/action' : '/uncertain'), async ({ cli, batch, page }) => {
+      const url = origin + (success ? '/action' : '/uncertain')
+      await scenario(success ? 'confirmed' : 'uncertain', url, async ({ cli, batch, page }) => {
         if (success) {
           const switched = await batch('switch', [
             ['click', 'Switch'],
             ['expect', { account: '@second' }, 3],
           ])
           assert.equal(switched.outcome, 'ready', JSON.stringify(switched))
+          // A synthetic portrait clip lets Chrome decode real metadata.
+          // No player property or upload receipt is stubbed here.
+          const [picker] = (await cli('refs', 'file')).controls
+          const lost = await cli('upload', picker.ref, 'clip', resolve('tests/fixtures/portrait.webm'))
+          assert.equal(lost.upload, 'unknown', JSON.stringify(lost))
+          const attached = await cli('expect', '--resume', '3')
+          assert.deepEqual(
+            [attached.ok, attached.outcome, attached.upload, attached.submission],
+            [true, 'attached', undefined, undefined],
+            JSON.stringify(attached),
+          )
+          const [media] = (await cli('media')).media
+          assert.deepEqual([media.width, media.height, media.duration], [1080, 1920, 16.5])
+          assert.equal(await page.evaluate(() => window.stats.clicks), 0)
         }
         const plan = [
-          ['click', 'Share'],
+          ['click', 'Post'],
           ['expect', { submitted: 'Published' }, success ? 3 : 1],
         ]
         const attempt = batch('once', plan)
@@ -352,22 +491,24 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
         const result = await attempt
         assert.equal(result.ok, success, JSON.stringify(result))
         assert.equal(result.submission, success ? 'submitted' : 'unknown')
-        if (success) assert.deepEqual(result.urls, [origin + '/posts/9'])
+        if (success) assert.deepEqual(result.urls, [origin + '/second/status/9'])
         else {
           assert.equal(result.outcome, 'timeout')
           assert.equal((await cli('status')).lastOperation.phase, 'timeout')
           const keep = await cli('finish')
           assert.deepEqual([keep.ok, keep.kept, keep.submission], [false, true, 'unknown'])
-          assert.equal((await batch('another', [['click', 'Share']])).ok, false)
+          assert.equal(page.isClosed(), false)
+          assert.equal((await batch('another', [['click', 'Post']])).code, 'unknown')
           assert.ok((await cli('read')).ok)
           // Deliver proof only after observing timeout. Reading it must
           // never send another publish action, even under a different ID.
           await page.evaluate(() => {
-            document.querySelector('[role=status]').innerHTML = 'Published<a href="/posts/99">View</a>'
+            document.querySelector('[role=status]').innerHTML =
+              'Published<a href="/first/status/99">View</a>'
           })
           const resumed = await cli('expect', '--resume', '2')
           assert.equal(resumed.outcome, 'submitted', JSON.stringify(resumed))
-          assert.deepEqual(resumed.urls, [origin + '/posts/99'])
+          assert.deepEqual(resumed.urls, [origin + '/first/status/99'])
           const after = await cli('status')
           assert.equal(after.submission, undefined)
           assert.equal(after.lastOperation.done, 2)
@@ -377,6 +518,7 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
         assert.deepEqual(await page.evaluate(() => window.stats), {
           clicks: 1,
           switches: Number(success),
+          selections: Number(success),
         })
       })
     }

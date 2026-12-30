@@ -27,7 +27,9 @@ export function summarize({ format, rounds, events, samples }) {
   let starts = 0,
     finished = 0,
     verifying = 0,
-    late = 0
+    late = 0,
+    recoveredUploads = 0,
+    recoveredAttachments = 0
   for (const e of events) {
     assert.equal(typeof e.ok, 'boolean')
     assert.ok(Number.isFinite(e.ms) && e.ms >= 0)
@@ -38,33 +40,41 @@ export function summarize({ format, rounds, events, samples }) {
     }
     if (e.op === 'read' && e.ok && e.state === 'verify') verifying++
     if (e.op === 'expect' && e.ok && e.outcome === 'submitted') late++
+    if (e.op === 'expect' && e.ok && e.outcome === 'uploaded') recoveredUploads++
+    if (e.op === 'expect' && e.ok && e.outcome === 'attached') recoveredAttachments++
+    if (e.scenario === 'post-link-timeout' || e.scenario === 'post-empty')
+      assert.equal(e.submission, undefined)
     if (!e.ok) count(errors, e.code)
     if (e.steps?.length) count(transitions, e.steps.join(' → '))
     if (['unknown', 'failed', 'timeout', 'cancelled', 'dispatched', 'loading'].includes(e.outcome))
       assert.equal(e.ok, false, 'An uncertain or failed operation was counted as a success')
   }
-  assert.equal(starts, 5 * rounds)
+  // The 10-second missing composer is exercised once per run.
+  assert.equal(starts, 7 * rounds + 1)
   assert.equal(closed.length, rounds)
   assert.equal(replay.length, rounds)
   assert.equal(finished, starts)
   assert.equal(verifying, rounds)
   assert.equal(late, rounds)
+  assert.equal(recoveredUploads, rounds)
+  assert.equal(recoveredAttachments, rounds)
   assert.deepEqual(errors, {
-    unknown: 3 * rounds,
+    unknown: 7 * rounds,
     upload_failed: rounds,
     unconfirmed: rounds,
     duplicate: 2 * rounds,
-    timeout: rounds,
+    timeout: rounds + 1,
   })
   assert.deepEqual(transitions, {
     'selected → uploaded': rounds,
-    'dispatched → ready': 3 * rounds,
+    'dispatched → ready': 4 * rounds + 1,
+    committed: rounds,
     'committed → committed → committed → saved': rounds,
     // One rolled-back input and one blocked repeat with a new ID.
     'selected → failed': rounds,
     unknown: 2 * rounds,
     'dispatched → submitted': rounds,
-    'dispatched → timeout': rounds,
+    'dispatched → timeout': rounds + 1,
   })
   return {
     rounds,
@@ -77,6 +87,8 @@ export function summarize({ format, rounds, events, samples }) {
     transitions,
     inspectedWhileWaiting: verifying,
     resumedWithoutReplay: late,
+    recoveredUploads,
+    recoveredAttachments,
   }
 }
 

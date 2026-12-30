@@ -67,6 +67,8 @@ During `verify`, inspect without acting or use `tabnip cancel TASK` to cancel th
 
 Use `tabnip refs TASK file` to identify the intended file input, then `tabnip upload TASK REF ID "FILE"`. This verifies selection only. The site may start uploading immediately. With a known completion notice, use `tabnip upload TASK REF ID --expect "Upload complete" "FILE"` instead. For uploads, tags, publishing, `links`, `pin`, disclosure switches or `media`, read [publishing and receipts](publishing.md). Verify the actual saved item before reporting success.
 
+For `upload: "unknown"`, run `tabnip expect TASK --resume` on the original running task, even if the upload omitted `--expect`. Never choose the file again. An `attached` video is present in the draft. Verify upload completion and publication separately.
+
 ## Human handoff
 
 For personal input or requested control, explain the step and give the task number from `progressCard.index` if available. Run `tabnip handoff TASK login` (or `confirm`, `blocked`, `other`). If already paused, use `tabnip wait TASK`. Keep one waiter per task. Only the user clicks **Take over** for that task on the card or in Chrome. For multiple tasks, expand the card to find the matching number. The card brings the matching Chrome tab forward. All personal input and **Return** happen in Chrome. Do not read or operate that page while the user has control. Other independent tasks may continue. In Chinese use 「接管」 and 「交还」.

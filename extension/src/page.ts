@@ -1,4 +1,4 @@
-import type { UploadChunk } from './upload.js'
+import type { PrepareUpload, UploadChunk } from './upload.js'
 import type {
   Action,
   Box,
@@ -38,6 +38,8 @@ export interface PageInput {
   timing?: boolean
   inspect?: boolean
   upload?: UploadChunk
+  uploadCount?: number
+  resumeUpload?: boolean
   origin: string
   view: string
   ref?: string
@@ -66,12 +68,13 @@ export interface PageOutput extends TagReceipt, MouseInput {
     | 'pin_unavailable'
     | 'pin_ambiguous'
     | 'pin_changed'
+    | 'duplicate_file'
     | 'upload_failed'
     | 'no_media'
     | 'media_unavailable'
   urls?: string[]
   field?: FieldReceipt
-  verified?: 'account' | 'submitted' | 'saved' | 'uploaded'
+  verified?: 'account' | 'submitted' | 'saved' | 'uploaded' | 'attached'
   currentUrl?: string
   pin?: PinReceipt
   expanded?: boolean
@@ -124,6 +127,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     proxy?: HTMLLabelElement
     dialog?: Element | null
     isCurrent?: () => boolean
+    prepareUpload?: PrepareUpload
   }
   type Proof = {
     view: string
@@ -132,8 +136,16 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     dialog: Element | null
     draft: Element | null
     draftId: string | null
-    file?: HTMLInputElement
     priorLinks?: Set<string>
+  }
+  type UploadProof = Proof & {
+    picker: HTMLInputElement
+    files: WeakRef<File>[]
+    keys: Set<string>
+    recovered?: true
+    video: boolean
+    notice?: string
+    before: ReturnType<typeof uploadSignals>
   }
   type Cache = { view: string; href: string; entries: Map<string, Entry> }
   const isolated = globalThis as typeof globalThis & {
@@ -153,6 +165,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       anchor: HTMLElement
     }
     __tabnipProof?: Proof
+    __tabnipUpload?: UploadProof
     __tabnipDraft?: { probe: string; href: string; draft?: string }
   }
   const omittedTags = 'script,style,noscript,template,svg,canvas,iframe,object,embed,video,audio,option'
@@ -1363,7 +1376,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
 
   // Only known permalink shapes. Never transform an editor/preview path
   // into a public link. Discard share parameters, reject other query keys.
-  function collect(raw: string) {
+  function collect(raw: string, output = urls) {
     if (raw.length > 512 || /[\s\\%@#\p{Cc}\p{Cf}]/u.test(raw)) return
     let url: URL
     try {
@@ -1375,16 +1388,16 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (!raw.startsWith(origin + '/') || url.href !== raw) return
     const keys = [...searchParams.keys()]
     if (origin === input.origin && local && !url.search && /^\/posts\/[1-9]\d{0,19}$/.test(pathname))
-      urls.add(origin + pathname)
+      output.add(origin + pathname)
     if (origin === input.origin && pinterest && pinPath.test(pathname) && keys.every(pinQuery))
-      urls.add(origin + pathname.replace(/\/?$/, '/'))
+      output.add(origin + pathname.replace(/\/?$/, '/'))
     if (
       origin === input.origin &&
       x &&
       /^\/(?:[a-zA-Z0-9_]{1,15}|i\/web)\/status\/[1-9]\d{0,19}$/.test(pathname) &&
       keys.every((k) => k === 's' || k === 't')
     )
-      urls.add(origin + pathname)
+      output.add(origin + pathname)
     if (!youtube || !/^https:\/\/(?:(?:www\.|m\.)?youtube\.com|youtu\.be)$/.test(origin)) return
     // A bare YouTube permalink redirects to www. Canonicalize only
     // after validating the source, destination, public shape and ID.
@@ -1394,14 +1407,170 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (!keys.every((k) => (watch && k === 'v') || k === 'si' || k === 't' || k === 'feature')) return
     if (watch) {
       const ids = searchParams.getAll('v')
-      if (ids.length === 1 && /^[\w-]{11}$/.test(ids[0]!)) urls.add(canonical + '/watch?v=' + ids[0])
+      if (ids.length === 1 && /^[\w-]{11}$/.test(ids[0]!)) output.add(canonical + '/watch?v=' + ids[0])
     } else if (short ? /^\/[\w-]{11}$/.test(pathname) : /^\/(?:shorts|live)\/[\w-]{11}$/.test(pathname))
-      urls.add(canonical + pathname)
+      output.add(canonical + pathname)
   }
 
   // Structured expectations use the same evidence probe both before and
   // after dispatch. A pre-existing signal cannot confirm a later operation.
   const draftOf = (el: HTMLElement) => closest(el, '[data-draft-id]')
+  const notices = '[role="status"],[role="alert"],[aria-live="polite"],[aria-live="assertive"],output'
+  const omitEvidence =
+    '[role="menu"],[role="listbox"],[role="option"],[role="menuitem"],[role="menuitemradio"],nav,aside,input,textarea,select,' +
+    editor
+  function noticeText(el: HTMLElement) {
+    // An adjacent link is independent of the message. Ignore hidden text,
+    // user input and suggestions when checking an exact notice.
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    let text = ''
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const parent = n.parentElement
+      if (!parent || parent.closest('a[href],' + omitEvidence) || !shown(parent)) continue
+      text += n.nodeValue
+    }
+    return mask(text)
+  }
+  function contextOf(target: HTMLElement): Proof {
+    const draft = draftOf(target)
+    return {
+      view: input.view,
+      href: location.href,
+      form: formOf(target),
+      dialog: dialogOf(target),
+      draft,
+      draftId: draft?.getAttribute('data-draft-id') ?? null,
+    }
+  }
+  const sameEditor = (el: HTMLElement, proof: Proof) =>
+    formOf(el) === proof.form && dialogOf(el) === proof.dialog && draftOf(el) === proof.draft
+
+  // Only the original document compares file objects and editor identities.
+  // Neither file metadata nor private draft URLs travel back to the worker.
+  function uploadSignals(proof: Proof, notice?: string, before = false) {
+    const scoped = (selector: string) =>
+      findControls(document.body, selector).filter((el) => sameEditor(el, proof))
+    const visibleHere = (el: HTMLElement) => shown(el) && !closest(el, '[aria-busy="true"]')
+    const studio = input.origin === 'https://studio.youtube.com'
+    const messages = scoped(studio ? notices + ',ytcp-video-upload-progress' : notices)
+      .filter((el) => visibleHere(el) && !closest(el, omitEvidence))
+      .map(noticeText)
+    const links = new Set<string>()
+    if (studio) {
+      // An existing recommendation moved into the dialog is still old.
+      for (const el of findControls(document.body, 'a[href],input[readonly],#video-url')) {
+        if (
+          !before &&
+          (!sameEditor(el, proof) ||
+            !visibleHere(el) ||
+            !box(el) ||
+            closest(el, 'nav,aside,article,[role="listbox"],[role="menu"],' + editor))
+        )
+          continue
+        if (el instanceof HTMLAnchorElement) collect(el.href, links)
+        else if (el instanceof HTMLInputElement) {
+          if (
+            el.readOnly &&
+            el.matches('#share-url,#video-url,[aria-label="Video link" i],[aria-label="视频链接"]')
+          )
+            collect(el.value, links)
+        } else if (!el.childElementCount) collect(el.textContent.trim(), links)
+      }
+    }
+    const ids = new Set([...links].map((link) => link.slice(-11)))
+    const videos = x
+      ? scoped('video').filter(
+          (el) =>
+            before ||
+            (visible(
+              el,
+              hidden + ',iframe,object,embed,article,aside,nav,[aria-busy="true"],' + editor,
+            ) &&
+              box(el)),
+        )
+      : []
+    const video = videos[0]
+    const remove = x
+      ? scoped('button,[role="button"]').filter(
+          (el) =>
+            /^(?:remove (?:media|video)|移除媒体|移除媒體|移除视频|移除影片)$/iu.test(
+              controlLabel(el),
+            ) &&
+            (before ||
+              (visibleHere(el) &&
+                box(el) &&
+                !disabledSwitch(el) &&
+                !closest(el, 'article,' + omitEvidence))),
+        ).length
+      : 0
+    return {
+      pickers: scoped('input[type="file"]').length,
+      notice: messages.filter((s) => s === notice).length,
+      failed: messages.some((s) => /^(?:upload failed|上传失败|上傳失敗)$/iu.test(s)),
+      complete: messages.filter((s) =>
+        /^(?:upload complete|upload finished|上传完毕|上傳完畢|上传完成|上傳完成)$/iu.test(s),
+      ).length,
+      ids,
+      remove,
+      videos: videos.length,
+      preview:
+        video instanceof HTMLVideoElement &&
+        !video.error &&
+        video.readyState >= HTMLMediaElement.HAVE_METADATA &&
+        [video.duration, video.videoWidth, video.videoHeight].every((n) => Number.isFinite(n) && n > 0),
+    }
+  }
+
+  function inspectUpload(): PageOutput {
+    const proof = isolated.__tabnipUpload
+    const pending = { ok: true }
+    if (
+      !proof ||
+      proof.view !== input.view ||
+      proof.files.length !== input.uploadCount ||
+      proof.href !== location.href ||
+      !proof.picker.isConnected ||
+      proof.picker.ownerDocument !== document ||
+      proof.picker.type !== 'file' ||
+      !sameEditor(proof.picker, proof) ||
+      (proof.draft && proof.draft.getAttribute('data-draft-id') !== proof.draftId)
+    )
+      return pending
+    const { picker, files, before } = proof
+    const live = picker.files
+    if (
+      !live ||
+      (live.length &&
+        (live.length !== files.length || files.some((file, i) => file.deref() !== live[i])))
+    )
+      return pending
+    if (picker.matches('[aria-invalid="true"]') || (live.length && picker.matches(':invalid')))
+      return { ok: false, code: 'upload_failed' }
+    const now = uploadSignals(proof, proof.notice)
+    if (now.pickers !== 1 || before.pickers !== 1 || closest(picker, '[aria-busy="true"]'))
+      return pending
+    const scoped = proof.dialog || proof.draft || proof.form
+    if (!live.length && !scoped) return pending
+    if (now.failed) return before.failed ? pending : { ok: false, code: 'upload_failed' }
+    if (input.resumeUpload && proof.video && (x || input.origin === 'https://studio.youtube.com')) {
+      // Even a requested notice cannot identify the current video by itself.
+      if (!scoped) return pending
+      if (x) {
+        if (!before.remove && !before.videos && now.remove === 1 && now.videos === 1 && now.preview)
+          return { ok: true, verified: 'attached' }
+      } else if (
+        !before.complete &&
+        now.complete === 1 &&
+        now.ids.size === 1 &&
+        !before.ids.has([...now.ids][0]!)
+      )
+        return { ok: true, verified: 'uploaded' }
+      return pending
+    }
+    if (proof.notice && !before.notice && now.notice === 1) return { ok: true, verified: 'uploaded' }
+    return pending
+  }
+
   function inspectEvidence(before: boolean, target?: HTMLElement): PageOutput | undefined {
     const condition = input.expected
     if (!condition || typeof condition !== 'object' || 'control' in condition) return
@@ -1415,26 +1584,14 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           : condition.uploaded
     const selector = active
       ? '[data-active-account],[data-current-account],[data-account][aria-current="true"]'
-      : '[role="status"],[role="alert"],[aria-live="polite"],[aria-live="assertive"],output'
-    const omitEvidence =
-      '[role="menu"],[role="listbox"],[role="option"],[role="menuitem"],[role="menuitemradio"],nav,aside,input,textarea,select,' +
-      editor
+      : notices
     const markers = findControls(document.body, selector).filter(
       (el) => shown(el) && !closest(el, omitEvidence) && !(active && dialogOf(el)),
     )
     const exact = (el: HTMLElement) => {
       if (el.closest('[aria-busy="true"]') && !before) return false
       if (active) return mask(el.innerText ?? el.textContent ?? '') === needle
-      // A confirmation may contain an adjacent permalink. Do not count a
-      // substring of an error, or text from hidden descendants or editors.
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-      let text = ''
-      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-        const parent = n.parentElement
-        if (!parent || parent.closest('a[href],' + omitEvidence) || !shown(parent)) continue
-        text += n.nodeValue
-      }
-      return mask(text) === needle
+      return noticeText(el) === needle
     }
     const matches = markers.filter(exact)
     if (before) {
@@ -1448,20 +1605,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         !condition.fields.some((f) => f.control === controlLabel(target))
       )
         return { ok: false, code: 'stale' }
-      const draft = draftOf(target)
-      const proof: Proof = {
-        view: input.view,
-        href: location.href,
-        form: formOf(target),
-        dialog: dialogOf(target),
-        draft,
-        draftId: draft?.getAttribute('data-draft-id') ?? null,
-      }
-      if ('uploaded' in condition) {
-        if (!(target instanceof HTMLInputElement) || target.type !== 'file')
-          return { ok: false, code: 'stale' }
-        proof.file = target
-      }
+      if ('uploaded' in condition)
+        return target instanceof HTMLInputElement && target.type === 'file'
+          ? { ok: true }
+          : { ok: false, code: 'stale' }
+      const proof = contextOf(target)
       if ('submitted' in condition) {
         // An existing recommendation can later move inside a toast. Never
         // accept that link as evidence that a new post was created.
@@ -1480,7 +1628,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const proof = isolated.__tabnipProof
     if (!active) {
       if (!proof || proof.view !== input.view) return pending
-      if ('saved' in condition || 'uploaded' in condition) {
+      if ('saved' in condition) {
         if (
           proof.href !== location.href ||
           (proof.form && !proof.form.isConnected) ||
@@ -1489,12 +1637,6 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
             (!proof.draft.isConnected || proof.draft.getAttribute('data-draft-id') !== proof.draftId))
         )
           return pending
-        if ('uploaded' in condition) {
-          const file = proof.file
-          if (!file?.isConnected || formOf(file) !== proof.form || draftOf(file) !== proof.draft)
-            return pending
-          if (file.matches('[aria-invalid="true"],:invalid')) return { ok: false, code: 'upload_failed' }
-        }
       }
     }
     const only = matches[0]
@@ -1532,7 +1674,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       }
       return { ok: true, verified: 'saved' }
     }
-    if ('uploaded' in condition) return { ok: true, verified: 'uploaded' }
+    if ('uploaded' in condition) return pending
     // A page-level toast may outlive the submitting modal. A receipt
     // explicitly owned by another form, draft or dialog is never ours.
     const receiptDraft = draftOf(only)
@@ -1555,6 +1697,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   }
 
   if (input.mode === 'read' || input.mode === 'check') {
+    if (input.mode === 'check' && input.uploadCount !== undefined) {
+      const result = inspectUpload()
+      if (input.resumeUpload && result.verified && isolated.__tabnipUpload)
+        isolated.__tabnipUpload.recovered = true
+      return result
+    }
     const preflight = input.mode === 'check' && input.inspect && input.ref
     if (preflight) {
       const cache = isolated.__tabnipView
@@ -1945,12 +2093,51 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         dialog: dialogOf(node),
       }
       if (info.role === 'file' && node instanceof HTMLInputElement) {
-        const form = node.form
+        const context = contextOf(node)
         entry.isCurrent = () =>
           node.ownerDocument === document &&
-          node.form === form &&
-          sameDialog(entry) &&
+          sameEditor(node, context) &&
+          (!context.draft || context.draft.getAttribute('data-draft-id') === context.draftId) &&
           description(node)?.signature === signature
+        entry.prepareUpload = (files, notice) => {
+          // A new action ID must not select the recovered file again. These
+          // comparison keys live only in this document, never in task storage.
+          const keys = new Set(
+            files.map((file) => JSON.stringify([file.name, file.size, file.lastModified])),
+          )
+          const prior = isolated.__tabnipUpload
+          if (
+            prior?.recovered &&
+            sameEditor(node, prior) &&
+            prior.draftId === context.draftId &&
+            [...keys].some((key) => prior.keys.has(key))
+          )
+            return 'duplicate'
+          components.clear()
+          const before = uploadSignals(context, notice, true)
+          if (before.notice) return
+          const proof: UploadProof = {
+            ...context,
+            picker: node,
+            files: files.map((file) => new WeakRef(file)),
+            keys,
+            video: files.length === 1 && files[0]!.type.startsWith('video/') && files[0]!.size > 0,
+            notice,
+            before,
+          }
+          return () => {
+            isolated.__tabnipUpload = proof
+            // A later choice (including a manual one during a handoff)
+            // invalidates the association even if the site clears it again.
+            node.addEventListener(
+              'change',
+              () => {
+                if (isolated.__tabnipUpload === proof) delete isolated.__tabnipUpload
+              },
+              { once: true },
+            )
+          }
+        }
       }
       entries.set(ref, entry)
       if (info.role === 'select' && input.refs) info.options = undefined
@@ -1966,12 +2153,21 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           info.options.length = n
         }
       }
+      // Keep the link's destination checks even when an app uses an anchor
+      // as a button or supplies only a placeholder destination.
+      const actionLink =
+        info.role === 'link' &&
+        (node.matches('[role~="button" i]') || /^\s*#?\s*$/.test(node.getAttribute('href') ?? ''))
       controls.push({
         ref,
         role: info.role,
         label: info.label,
         checked: info.checked,
-        ...(info.submitter ? { submitter: true as const } : {}),
+        ...(info.submitter
+          ? { submitter: true as const }
+          : actionLink
+            ? { submitter: 'check-label' as const }
+            : {}),
         ...(info.pinField ? { pinField: info.pinField } : {}),
         ...(input.refs && entry.dialog ? { inDialog: true as const } : {}),
         options: info.options,

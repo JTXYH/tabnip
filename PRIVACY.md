@@ -16,6 +16,7 @@ Tabnip 的 CLI 和扩展在本机工作，没有自有云服务、广告、分�
 - `expect` 超时会附带一次当前页面摘要。标签提交只回传本次请求中已核实的标签。`links` 单独提取当前页上符合规则的公开作品地址，包括可见的只读分享框，移除分享参数，不跟随链接。`media` 返回播放读数和视频尺寸，不返回媒体源地址。以上结果不写入历史。
 - 显式执行 `pin` 可集中回读 Pinterest 当前 Pin 创建或编辑表单中可识别的标题、描述、替代文本、图板和两个 AI 开关，也可读取正式页展示的标题、描述和图板或收藏位置。普通控件列表可返回可操作开关的名称、字段标识和勾选状态。目标链接只报告是否有值。敏感字段会被隐藏，普通文字仍可能包含个人信息。回执不写入历史。富文本输入只使用本次提供的内容，不访问系统剪贴板。
 - `upload` 由本机命令行读取指定文件，按块发送给扩展。任务网页的文件框收到文件名、类型、修改时间和内容。扩展不接收本机目录路径。网站可能在选中文件后立即上传。文件路径仍可能出现在终端历史或助手的命令记录里。
+- 上传待核验时，Chrome 会话存储还保留原文档编号、随机视图编号和文件数。文件对象的弱引用、文件名、大小、修改时间、原提示和草稿证据只在该文档的扩展隔离环境中比对，不进入任务存储或历史。恢复核验不会重传文件。
 - 弹窗只使用已打开、通过同源校验的任务标签页标题。标题经过过滤和限长，仅保留在内存中，仍可能包含个人信息。等待你登录或由你接管时，插件会隐藏网页标题。弹窗不加载网站图标。管理页使用 `favicon` 权限，只把站点来源（协议、主机和端口）传给 Chrome 内置的 `_favicon`，不向外部网站请求图标。
 - 弹窗中的小猫图标和空闲时的插画都来自扩展本地资源。网页底部的小猫根据动作类别和任务状态播放本地动画。两处都不截图、不记录网页正文。蓝色边光只在任务运行时显示。底部控制条只在已授权来源的当前可见任务页显示。它在封闭的 Shadow DOM 中展示助手名、动作类别和批次进度，不含网页正文和输入值。未指定助手名时，控制条可显示标签组短名。控制条无需新增权限或轮询。人工接管后跳到其他网站时，插件不会在该站注入控制条。
 - 底部控制条默认旁观，切换标签不会暂停助手的读写。点「接管」后，插件清空当前任务的预览，暂停助手对该页的读写，其他组仍可在后台运行。点「交还」后，由等待中的命令确认交还。没有等待命令时，已配对的本机程序会核对该任务的本地凭据并确认。普通接管不会采集画面或人工输入。通知默认开启，可随时关闭。提醒不含任务名、网址或输入值。
@@ -63,6 +64,8 @@ A timed-out check can return a fresh page summary. Tag receipts include only req
 The explicit `pin` command can read the displayed Pinterest title, description, board or save location, or recognized fields in the current creation or edit form, including alt text, board and two AI disclosure states. It reports only whether a destination is present. Ordinary control listings can identify enabled disclosure switches and their checked state. Sensitive fields are withheld. Ordinary text can still contain personal information. Receipts stay out of history. Rich-text input uses the supplied text without accessing the system clipboard.
 
 For `upload`, the local CLI reads the specified files and sends their data in chunks to the extension. The page’s file input receives the filenames, types, modification times and contents. The extension does not receive the local directory paths. A site can transfer the files as soon as they are selected. Local paths may still appear in shell history or agent transcripts.
+
+For a pending upload, session storage also holds the document ID, a random view ID and the file count. The extension compares weak references to selected files, names, sizes, modification times, the original notice and draft evidence in the isolated document. These comparison values stay out of task storage and history. Resuming the check never resends a file.
 
 The popup uses titles only from open task tabs that match the approved origin. It filters and limits titles and keeps them in memory only. They may still contain personal information. The popup hides page titles while waiting for you to sign in and during manual control. The popup does not load site icons. The dashboard uses the `favicon` permission to pass only the origin (scheme, host and port) to Chrome’s built-in `_favicon` endpoint. It makes no external icon requests.
 
