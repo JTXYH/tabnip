@@ -145,6 +145,8 @@ Headless verification has limits. Before a public release, manually check instal
 
 Run `TABNIP_ISOLATED_TEST=1 TABNIP_PACKAGE=1 npm run test:recovery` with the same disposable HOME. The [recovery fixture](../tests/recovery.e2e.mjs) pairs an isolated profile and uses the installed CLI link. It exercises a delayed label, a covered control, a delayed field update, navigation, automatic window preparation and a one-pixel image mismatch. Counters must show zero page interactions for a local image comparison, and one write for each authorized publish scenario.
 
+The [attachment fixtures](../tests/media-surfaces.mjs) use intercepted routes and a synthetic 1000 × 1500 PNG. Compare an image, a CSS object URL and a decoded image in the same preview. Check that an opaque URL stays unavailable and no comparison makes a new request. Reopen a draft, inspect its design dialog and reject two independent primary images. A text quota must allow verification, a real transfer must stay protected and a late completion must resolve on the original task. Count one selection and zero submissions per upload fixture.
+
 Check both direct and batch clicks. A new action ID must not repeat a confirmed write. For a modal, keep the original dialog open throughout two observations of the independent list. Change the account, port and row count to confirm that the reservation survives mismatches. Ordinary finish must preserve unknown work. An explicit close must retain the unresolved category on a repeated query, spare an unrelated tab and close the task window only when empty and enabled. These fixtures are synthetic. They never post to an external service.
 
 ### Repeated stability checks

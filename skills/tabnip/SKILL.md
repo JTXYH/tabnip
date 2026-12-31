@@ -90,7 +90,7 @@ Use `tabnip refs TASK file` to identify the intended input, then `tabnip upload 
 
 For `upload: "unknown"`, run `tabnip expect TASK --resume` on the original running task, even if the upload omitted `--expect`. Never choose the file again. An `attached` image or video is present in the draft. Image verification compares the decoded preview with the original file even when the controls include its name. A Pinterest `pin.asset` preview or saved draft can still have an unresolved upload. Check `issues` on `pin TASK --timing` or a timed-out `expect TASK --resume` before proceeding. Keep the original document open. Verify upload completion and publication separately.
 
-For an existing draft, `tabnip attachments TASK --match IMAGE` checks decoded pixels without selecting a file. For a submission confirmation covering the content list, `tabnip expect TASK --resume --from READ_TASK [SECONDS]` checks an independent authorized read-only list. See [requirements](publishing.md#check-the-outcome). A missing identity or a closed original task cannot be repaired by another upload or submission.
+For an existing draft, `tabnip attachments TASK --match IMAGE` checks the same preview twice without selecting a file. A pixel match identifies the image only. A busy, ambiguous or unreadable preview leaves the upload unresolved. For a submission confirmation covering the content list, `tabnip expect TASK --resume --from READ_TASK [SECONDS]` checks an independent authorized read-only list. See [requirements](publishing.md#check-the-outcome). A missing identity or a closed original task cannot be repaired by another upload or submission.
 
 ## Human handoff
 

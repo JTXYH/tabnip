@@ -229,7 +229,11 @@ tabnip attachments TASK
 tabnip attachments TASK --match ./original.png
 ```
 
-`attachment.status` 区分 `preview`（唯一可读预览）、`busy`、`empty`、`ambiguous` 和 `unavailable`。预览可带类型、固有尺寸或时长。有上传按钮、背景图或编辑入口却读不到原像素时，不能据此确认同一文件。`--match` 支持 PNG、JPEG、WebP 和 AVIF，通过扩展后台比对解码尺寸和全部像素，网页收不到本地文件。只有 `pixels: "match"` 证明当前预览与原图逐像素相同，`different` 或 `unavailable` 都不能作为重传理由。视频、音频只提供可见信息。此命令不会解除待核验标记，也无法恢复已经结束的任务。
+`attachment.status` 区分 `preview`（唯一可读预览）、`busy`（处理中）、`empty`（未发现附件）、`ambiguous`（无法确定唯一编辑器或附件）和 `unavailable`（无法读取）。预览可带类型、固有尺寸或时长。视频和音频只提供可见信息。
+
+`--match` 支持 PNG、JPEG、WebP 和 AVIF。扩展在同一编辑器连续两次读取同一张预览，在本机逐块比对解码尺寸和全部像素。网页收不到本地原图。只有 `pixels: "match"` 证明图片一致。`different` 或 `unavailable` 都不能作为重传理由。此命令不会解除待核验标记，也无法恢复已经结束的任务。
+
+背景图预览可使用内嵌的位图、页面同源的临时图片（`blob:`），或同一预览区域已经解码的同一张图片。只有外链、跨域读取受限或背景包含多张图时，无法核实像素。检查不会额外下载图片。图层列表的缩略图不算独立主图，两个独立预览即使像素相同也不能任选其一。
 
 **确认弹窗挡住列表时。** 先让原任务保持原样。在相同 Chrome 配置下另开一个同源只读任务，访问网站自己的内容列表。按上文的规则展示或复用进度卡。确认同一个账号或工作区后，把下面的 `TASK` 换成原任务，`READ_TASK` 换成列表任务。
 
@@ -439,6 +443,8 @@ tabnip read TASK
 
 **上传回执丢失或迟到时，别重新选文件。** 先用 `tabnip status TASK` 查看原任务。若断线，重连并等控制权交还、状态恢复为 `running`。看到 `upload: "unknown"` 时，即使首次没传 `--expect`，也可用 `tabnip expect TASK --resume [SECONDS]` 只读复查。扩展在原文档中核对本次文件、当前草稿和新出现的证据。
 
+核验会区分编辑器的字数统计和附件的上传进度。上传中、用途不明的进度条、互相冲突的提示都会保留待核验状态。单图核验期间，账号、草稿、附件组、素材编号或已匹配的图片发生变化，另一组的完成提示也无法确认原操作。`attached` 只表示附件已经出现在草稿中。`uploaded` 还需要独立的完成证据。发布结果另行核对。
+
 - YouTube Studio 出现「上传完毕」和唯一的新视频链接，可返回 `uploaded`。若提示已经消失，`--resume` 也可以在同一编辑器中连续两次核对原文件名、同一个新视频编号、新出现的「已保存为私享视频」和「检查完毕。未发现任何问题。」。仅有 100% 或私享链接时不能确认。处理或检查仍在进行时继续保留任务。
 - X 的有效视频预览和新「移除媒体」按钮可确认视频已附加。出现带文件名的状态后，必须逐字匹配原文件名并显示已就绪，例如 `sample.mp4: 已備妥`。状态消失、仍在上传或文件名不符，均保留任务。X 及其他有相同控件的编辑器，单图需有唯一的新预览、可用的编辑和移除控件，且原图和预览解码后的尺寸及像素逐块一致。支持同一附件区内带文件名的预览和操作，如 `Preview of sample.png`、`Edit sample.png` 和 `Remove sample.png`。文件名须与原文件完全一致。`attached` 只确认已附到稿件。若另有本次上传的明确完成提示，单图可返回 `uploaded`。仅有 `Preview`、`Edit`、`Remove`，或预览被缩放、替换、无法读取像素时，不能核实原图。
 - 普通文件框仍保留原文件对象时，可用原先指定的完成提示核验。未指定提示的恢复核验要求同一编辑区出现明确的新上传完成提示。网站已清空文件框时，必须另有能关联原文件的证据。
@@ -451,6 +457,7 @@ tabnip read TASK
 | `upload_picker_cleared`、`upload_picker_removed` | 网站在收到选择事件后清空或移除了文件框。上传可能已经开始，不能据此判定成功或失败。 |
 | `upload_record_missing`、`upload_context_changed`、`upload_file_changed` | 原选择记录缺失、编辑环境变化或文件对象被替换。 |
 | `upload_busy`、`video_processing` | 编辑器仍忙，或上传、处理、检查尚在进行。 |
+| `attachment_mismatch` | 附件身份发生变化，或原选择与当前回执相互冲突。 |
 | `video_mismatch` | 视频文件名、编号或数量无法与原选择对应。 |
 | `pin_media_ambiguous`、`pin_preview_missing`、`pin_preview_unreadable` | 素材有歧义、未找到预览或只有控件而没有可解码的图片。 |
 | `pin_pixels_differ`、`pin_pixels_unavailable` | 原图和预览不同，或浏览器无法读取完整像素。 |

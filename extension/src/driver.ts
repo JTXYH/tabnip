@@ -1337,22 +1337,26 @@ export class Driver {
         const window = this.observations(Math.min(until, Date.now() + this.pageBudget), guard)
         input.view = random(8)
         if (local) input.sample = true
-        let previous: { documentId: string; sample: string } | undefined
+        let previous: { digest: string; kind: string; width: number; height: number } | undefined
+        let busy: Reply['attachment']
         let bound: string | undefined
         while (window.remaining) {
           const epoch = this.loads
           const observation = await this.probe(t, input, guard, signal, window.end)
-          if (!observation) return fail('timeout')
+          if (!observation) break
           const { attachment, sample, documentId } = observation
           if (!observation.ok || !attachment || !documentId) return fail(observation.code ?? 'unknown')
           if (bound && bound !== documentId) return fail('stale')
           bound = documentId
           if (!local) return { ...this.status(), attachment }
           if (attachment.status === 'busy') {
+            busy = attachment
             previous = undefined
           } else {
+            busy = undefined
             if (
               !sample ||
+              !attachment.kind ||
               attachment.status !== 'preview' ||
               sample.w !== attachment.width ||
               sample.h !== attachment.height
@@ -1362,7 +1366,12 @@ export class Driver {
                 attachment: { ...attachment, pixels: 'unavailable' },
                 ...fail('media_unavailable'),
               }
-            if (previous?.documentId === documentId && previous.sample === sample.digest) {
+            if (
+              previous?.kind === attachment.kind &&
+              previous.width === sample.w &&
+              previous.height === sample.h &&
+              previous.digest === sample.digest
+            ) {
               const matches =
                 sample.w === local.w && sample.h === local.h && sample.digest === local.digest
               return {
@@ -1371,11 +1380,24 @@ export class Driver {
                 ...(matches ? {} : fail('unconfirmed')),
               }
             }
-            previous = { documentId, sample: sample.digest }
+            previous = {
+              kind: attachment.kind,
+              width: sample.w,
+              height: sample.h,
+              digest: sample.digest,
+            }
             window.progress()
           }
           if (!(await window.next(epoch))) break
         }
+        // Keep the last trustworthy observation when the editor never
+        // stopped processing. This read cannot settle any pending write.
+        if (busy)
+          return {
+            ...this.status(),
+            attachment: { ...busy, pixels: 'unavailable' },
+            ...fail('media_unavailable'),
+          }
         return fail('timeout')
       }
       const result = await this.probe(t, input, this.guard(t), signal, until)

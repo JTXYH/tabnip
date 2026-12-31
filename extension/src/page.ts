@@ -287,6 +287,7 @@ export function execute(
     imageName?: string
     pinObject?: string
     originalImage?: ReturnType<typeof imageIdentity>
+    identifiedImage?: ImageBinding
     mismatchedCompletion?: true
     rejected?: true
     wasInvalid?: boolean
@@ -303,14 +304,7 @@ export function execute(
       modal: HTMLElement | null
       drafts: string
     }
-    __tabnipAttachment?: {
-      view: string
-      node: WeakRef<Element>
-      src: string
-      anchor: ReturnType<typeof controlAnchor>
-      href: string
-      account?: string
-    }
+    __tabnipAttachment?: ImageBinding & { view: string; href: string; account?: string }
     __tabnipEffect?: {
       view: string
       href: string
@@ -2281,7 +2275,9 @@ export function execute(
 
   // Explicit Pin receipts only. Do not expose field values through ordinary
   // reads, mix editor and detail evidence, or inspect recommendation cards.
+  let draftLayer: PreviewLayer | undefined
   function readPin(currentUrl?: string, parsing = false): PageOutput {
+    draftLayer = undefined
     if (!pinterest || (!currentUrl && !creating)) return { ok: false, code: 'not_pin' }
     const { dialogs, edits, view, roots, design } = pinRegions(true)
     // Do not read an editor or choose between still-mounting regions early.
@@ -2521,6 +2517,7 @@ export function execute(
     }
     const readInput = pinInputs(root)
     const media = creating ? pinAsset(root, design) : undefined
+    draftLayer = media?.layer
     if (media && input.inspect && input.view) {
       const draft = media.draftKey
       const prior = isolated.__tabnipDraft
@@ -2691,6 +2688,141 @@ export function execute(
     return el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0
   }
 
+  type EditorQuery = (selector: string) => HTMLElement[]
+  // Keep existing markup hints as fallbacks. An inner file row takes
+  // precedence over a shared toolbar wrapping several attachments.
+  const mediaRegions =
+    '[data-testid="attachments"],[data-testid="mediaPreview"],[data-testid="tweetPhoto"]'
+  const attachmentGroups = 'figure,[data-asset-id],[data-file-name],' + mediaRegions
+  function attachmentGroup(el: HTMLElement) {
+    return (
+      closest(
+        el,
+        'figure,[data-asset-id],[data-file-name],[data-testid="attachments"],[role="group"]',
+      ) ?? closest(el, mediaRegions)
+    )
+  }
+  function ownsCompletion(node: HTMLElement, alerts: HTMLElement[]) {
+    return alerts.every((el) => {
+      if (!uploadComplete.test(noticeText(el))) return true
+      const owner = attachmentGroup(el)
+      return !owner || inside(owner, node)
+    })
+  }
+  const mediaMeters = 'progress,[role="progressbar"],[aria-busy="true"]'
+  const textMeter =
+    /^(?:(?:character|word)s? (?:count|remaining|limit)|remaining (?:characters|words)|(?:剩余|剩餘)?(?:字符|字元|字|单词|單詞)(?:数|數|上限))$/iu
+  // A named text quota outside the attachment is not a transfer. Never
+  // dismiss a native progress element, an unknown meter, a busy owner or
+  // a control explicitly bound to something else in the editor.
+  function transferMeter(el: HTMLElement) {
+    if (!shown(el) || closest(el, 'article,' + omitEvidence)) return false
+    const search = closest(el, '[role="search"],search')
+    if (
+      search === el &&
+      search.querySelector('input[type="search"],[role="searchbox"]') &&
+      !search.querySelector(
+        'input[type="file"],img,canvas,video,audio,[role="img"],' + attachmentGroups,
+      ) &&
+      !closest(el, attachmentGroups) &&
+      !el.matches('progress,[role="progressbar"],[aria-controls],[aria-owns]') &&
+      !/upload|process|transfer|上传|上傳|处理|處理/iu.test(controlLabel(el))
+    )
+      return false
+    if (
+      el.matches('progress,[aria-busy="true"],[aria-controls],[aria-owns]') ||
+      closest(el, attachmentGroups)
+    )
+      return true
+    const group = closest(el, '[role="group"]')
+    if (
+      group?.querySelector('img,video,audio,canvas,[role="img"],[data-asset-id]') ||
+      /upload|process|transfer|上传|上傳|处理|處理/iu.test(
+        [el.textContent, el.getAttribute('aria-valuetext'), el.getAttribute('title')].join(' '),
+      )
+    )
+      return true
+    const label = controlLabel(el)
+    if (textMeter.test(label)) return false
+    // An unnamed quota must be referenced by an actual text input and
+    // report both its configured length limit and current character count.
+    if (label || !el.id || !el.hasAttribute('aria-valuenow')) return true
+    const tree = el.getRootNode() as Document | ShadowRoot
+    const bindings = Array.from(tree.querySelectorAll<HTMLElement>('[aria-describedby]')).filter(
+      (field) => field.getAttribute('aria-describedby')?.split(/\s+/).includes(el.id),
+    )
+    const field = bindings[0]
+    if (
+      tree.getElementById(el.id) !== el ||
+      bindings.length !== 1 ||
+      !(
+        field instanceof HTMLTextAreaElement ||
+        (field instanceof HTMLInputElement && field.type === 'text')
+      ) ||
+      !shown(field) ||
+      !sameEditor(el, contextOf(field))
+    )
+      return true
+    return (
+      field.maxLength <= 0 ||
+      String(field.maxLength) !== el.getAttribute('aria-valuemax') ||
+      String(field.value.length) !== el.getAttribute('aria-valuenow')
+    )
+  }
+
+  // A status line can outlive its progress bar. Unrelated names and
+  // contradictory signals cannot be positive evidence for this selection.
+  function transferState(scoped: EditorQuery, messages: string[], name?: string) {
+    let busy = scoped(mediaMeters).some(transferMeter),
+      failed = false,
+      conflict = false
+    const examine = (message: string, notice: boolean) => {
+      const named = /^(.+\.[^\s:：]+)\s*[:：]\s*(.+)$/u.exec(message)
+      const state = named?.[2]?.trim() ?? message
+      const moving =
+        /^(?:(?:(?:image|photo|media|file|video|audio) )?(?:uploading|processing|transferring)\b|(?:文件|檔案|图片|圖片|媒体|媒體|视频|影片)?(?:正在(?:上传|上傳|处理|處理)|(?:上传|上傳|处理|處理)中))/iu.test(
+          state,
+        )
+      const error =
+        /^(?:(?:(?:image|photo|media|file|video|audio) )?(?:upload|processing) failed|(?:文件|檔案|图片|圖片|媒体|媒體|视频|影片)?(?:上传|上傳|处理|處理)(?:失败|失敗))[.!。！]?$/iu.test(
+          state,
+        )
+      if (named && name && named[1] !== name && (moving || error || uploadComplete.test(state)))
+        conflict = true
+      busy ||= moving
+      if (notice && !named) failed ||= error
+      else conflict ||= error
+    }
+    for (const message of messages) examine(message, true)
+    // A plain file row may still show an in-progress percentage while
+    // another part of the editor reports success. It may veto a receipt,
+    // but only a dedicated notice can establish completion or rejection.
+    for (const el of scoped('span,div,p,li,small,[aria-label]')) {
+      const text = el.childElementCount
+        ? Array.from(el.childNodes, (n) => (n.nodeType === Node.TEXT_NODE ? n.nodeValue : '')).join(' ')
+        : el.textContent
+      const label = el.getAttribute('aria-label') ?? ''
+      if (
+        !/upload|processing|transferring|上传|上傳|处理|處理/iu.test(text + ' ' + label) ||
+        !shown(el) ||
+        closest(el, notices + ',button,[role="button"],a,article,[role="textbox"],' + omitEvidence)
+      )
+        continue
+      examine(text.trim(), false)
+      if (label) examine(label.trim(), false)
+    }
+    return { busy, failed, conflict }
+  }
+
+  function paintsImage(layer: HTMLElement, img: HTMLImageElement, style: string) {
+    return (
+      style === 'url("' + (img.currentSrc || img.src) + '")' &&
+      sameEditor(img, contextOf(layer)) &&
+      attachmentGroup(img) === attachmentGroup(layer) &&
+      mediaIdentity(img) === mediaIdentity(layer)
+    )
+  }
+
   // Some editors paint the image as a background and keep a transparent
   // <img> as the decoder. Count it only if a visible layer of the same
   // preview actually paints that exact resource.
@@ -2705,8 +2837,93 @@ export function execute(
         layer !== el &&
         layer instanceof HTMLElement &&
         shown(layer) &&
-        getComputedStyle(layer).backgroundImage === 'url("' + src + '")',
+        paintsImage(layer, el, getComputedStyle(layer).backgroundImage),
     )
+  }
+
+  type PreviewLayer = {
+    node: HTMLElement
+    frame: HTMLElement
+    decoder?: HTMLImageElement
+  }
+  type Photo = { node: HTMLElement; group?: Element | null; layer?: PreviewLayer }
+  const previewMarker =
+    '[role="img"],[data-asset-id],[data-file-name],figure,button,[role="button"],[aria-label],[aria-labelledby]'
+  const previewName =
+    /(?:\b(?:preview|attachment|uploaded (?:image|photo|file)|(?:image|photo) uploaded|media preview)\b|预览|預覽|附件|(?:上传|上傳)的(?:图|圖|文件|檔案))/iu
+
+  function secondaryMedia(el: HTMLElement) {
+    if (
+      closest(
+        el,
+        '[aria-hidden="true"],[role="presentation"],[class~="avatar"],[class~="logo"],[data-thumbnail="true"]',
+      )
+    )
+      return true
+    // Only ignore an actual numbered layer control, never another full
+    // preview with the same pixels, filename or accessible description.
+    const control = closest(el, 'button,[role="button"],[role="option"]')
+    return (
+      control instanceof HTMLElement &&
+      /^(?:layer\s*\d+|[图圖][层層]\s*\d+|第\s*\d+\s*[层層])$/iu.test(controlLabel(control))
+    )
+  }
+
+  function previewFrames(scoped: EditorQuery) {
+    return scoped(previewMarker).filter(
+      (el) =>
+        shown(el) &&
+        !secondaryMedia(el) &&
+        (el.matches('figure,[data-asset-id],[data-file-name]') || previewName.test(controlLabel(el))),
+    )
+  }
+
+  // Search only inside identified previews. Prefer the nearest labelled
+  // container and count a layer once even when its wrappers are nested.
+  // Reuse only a decoder for this exact painted resource in the same frame.
+  function backgroundLayers(
+    frames: HTMLElement[],
+    images: HTMLElement[],
+    allowed: (el: HTMLElement) => boolean,
+  ) {
+    const layers = new Map<HTMLElement, PreviewLayer>()
+    for (const frame of frames) {
+      const elements = [frame, ...findControls(frame, '*')]
+      const decoders = elements.filter(
+        (el): el is HTMLImageElement =>
+          decodedImage(el) && allowed(el) && !secondaryMedia(el) && !closest(el, '[inert],[hidden]'),
+      )
+      const owner = contextOf(frame)
+      for (const node of elements) {
+        if (!(node instanceof HTMLElement) || !allowed(node) || !shown(node) || !sameEditor(node, owner))
+          continue
+        const style = getComputedStyle(node).backgroundImage
+        if (!style.includes('url(') || secondaryMedia(node)) continue
+        const mirrors = decoders.filter((img) => paintsImage(node, img, style))
+        // A decoded image already counted as the displayed layer cannot
+        // also be counted as a second, independent CSS attachment.
+        if (
+          mirrors.some(
+            (img) =>
+              images.includes(img) &&
+              (img === node ||
+                (!shown(img) &&
+                  (img.parentElement === node || img.parentElement === node.parentElement))),
+          )
+        )
+          continue
+        const old = layers.get(node)
+        if (old && inside(frame, old.frame)) continue
+        const decoder = mirrors.length === 1 && !shown(mirrors[0]!) ? mirrors[0] : undefined
+        layers.set(node, { node, frame, decoder })
+      }
+    }
+    return [...layers.values()]
+  }
+
+  function pictureSource(node: HTMLElement) {
+    if (node instanceof HTMLImageElement) return node.currentSrc || node.src
+    return node instanceof HTMLCanvasElement ? '' : getComputedStyle(node).backgroundImage
   }
 
   // Use the actual resource selected by <picture>/srcset. Only Pinterest's
@@ -2731,7 +2948,8 @@ export function execute(
     pinObject?: PageOutput['pinObject']
     failedId?: string
     picker?: HTMLElement
-    photo?: HTMLImageElement
+    photo?: Photo
+    layer?: PreviewLayer
     issue?: PageIssue
     loading: boolean
     settling: boolean
@@ -2777,18 +2995,16 @@ export function execute(
         }
       }
     }
-    const here = (selector: string) =>
-      findControls(root, selector).filter(
-        (el) =>
-          dialogOf(el) === dialogOf(root) &&
-          (!siblingPreview || (!formOf(el) && !draftOf(el))) &&
-          inPinEditor(el, root, false) &&
-          !closest(
-            el,
-            'article,[role="menu"],[role="listbox"],[data-grid-item],[data-test-id*="related" i],[data-test-id*="recommend" i],' +
-              editor,
-          ),
+    const localMedia = (el: HTMLElement) =>
+      dialogOf(el) === dialogOf(root) &&
+      (!siblingPreview || (!formOf(el) && !draftOf(el))) &&
+      inPinEditor(el, root, false) &&
+      !closest(
+        el,
+        'article,[role="menu"],[role="listbox"],[data-grid-item],[data-test-id*="related" i],[data-test-id*="recommend" i],' +
+          editor,
       )
+    const here: EditorQuery = (selector) => findControls(root, selector).filter(localMedia)
     const pickers = siblingPreview ? [] : here('input[type="file"]')
     const picker = pickers.length === 1 ? pickers[0] : undefined
     const imageLabel =
@@ -2817,9 +3033,7 @@ export function execute(
         return false
       const button = closest(el, 'button,[role="button"]')
       const label = button instanceof HTMLElement ? controlLabel(button) : ''
-      // The layer list can repeat the original alt text on every thumbnail.
-      // Ignore actual layer controls, not independent images on the canvas.
-      if (/^(?:layer\s*\d+|[图圖][层層]\s*\d+|第\s*\d+\s*[层層])$/iu.test(label)) return false
+      if (secondaryMedia(el)) return false
       const frame =
         el.parentElement && closest(el.parentElement, '[role="img"],[aria-label],[aria-labelledby]')
       const forPin =
@@ -2861,17 +3075,28 @@ export function execute(
       )
     const visible = images.filter(displayedImage)
     const img = visible.length === 1 ? visible[0] : undefined
+    const frames = previewFrames(here).filter(
+      (el) =>
+        creationImage(el) ||
+        (!design && (imageLabel.test(controlLabel(el)) || !!closest(el, previewRegion))),
+    )
+    const layers = backgroundLayers(frames, visible, localMedia)
+    const count = images.length + layers.length
     const busy =
       closest(root, '[aria-busy="true"]') ||
       (img && closest(img, '[aria-busy="true"]')) ||
       (picker && closest(picker, '[aria-busy="true"]')) ||
-      here('progress,[role="progressbar"]').some(shown)
-    const mixedForms = new Set([...pickers, ...visible, ...alerts].map(formOf)).size > 1
+      transferState(here, messages).busy
+    const mixedForms =
+      new Set([...pickers, ...visible, ...layers.map((layer) => layer.node), ...alerts].map(formOf))
+        .size > 1
     const ambiguous =
       multipleEditors ||
       mixedForms ||
       pickers.length > 1 ||
-      visible.length > 1 ||
+      visible.length + layers.length > 1 ||
+      (!!img && !ownsCompletion(img, alerts)) ||
+      (!!layers[0] && !ownsCompletion(layers[0].node, alerts)) ||
       (failed && !!completed)
     let asset: NonNullable<PinReceipt['asset']> = { status: 'unknown' }
     let pinObject: PageOutput['pinObject']
@@ -2912,23 +3137,17 @@ export function execute(
     const mounting =
       !visible.length &&
       here(previewRegion).some((el) => shown(el) && (closest(el, '[aria-busy="true"]') || saved))
+    const unique = !ambiguous && !busy && !failed && count === 1 && root !== document.body
+    const layer = unique ? layers[0] : undefined
+    const node = layer?.node ?? (decodedImage(img) && owned.has(img) ? img : undefined)
     return {
       root,
       draftKey: draftKeyOf(root),
       asset,
       pinObject,
       failedId: failed && decodedImage(img) ? pinImageId(img) : undefined,
-      photo:
-        !design &&
-        root !== document.body &&
-        decodedImage(img) &&
-        owned.has(img) &&
-        !ambiguous &&
-        !busy &&
-        !failed &&
-        images.length === 1
-          ? img
-          : undefined,
+      layer,
+      photo: !design && unique && node ? { node, layer, group: root } : undefined,
       issue:
         asset.status !== 'unknown'
           ? undefined
@@ -2936,7 +3155,7 @@ export function execute(
             ? 'pin_media_ambiguous'
             : busy
               ? 'upload_busy'
-              : images.length || buttons.some(({ label }) => creationImageLabel.test(label))
+              : count || frames.length || buttons.some(({ label }) => creationImageLabel.test(label))
                 ? 'pin_preview_unreadable'
                 : 'pin_preview_missing',
       picker,
@@ -2957,9 +3176,9 @@ export function execute(
           .every((type) =>
             /^(?:image\/\*|(?:image\/|\.)(?:jpe?g|png|webp|gif|avif|heic))$/i.test(type.trim()),
           ),
-      images: images.length,
+      images: count,
       completed,
-      occupied: !!(images.length || failed || completed || busy || mounting || ambiguous),
+      occupied: !!(count || failed || completed || busy || mounting || ambiguous),
     }
   }
 
@@ -3115,14 +3334,12 @@ export function execute(
     }
   }
 
-  function imageSignals(scoped: (selector: string) => HTMLElement[], before: boolean, name: string) {
-    const attachments = '[data-testid="attachments"]'
-    const regions = attachments + ',[data-testid="mediaPreview"],[data-testid="tweetPhoto"]'
-    const region = (el: HTMLElement) =>
-      closest(el, attachments) ?? closest(el, regions + ',figure,[role="group"]')
-    const active = (el: HTMLElement) =>
+  function imageSignals(scoped: EditorQuery, before: boolean, name: string, alerts: HTMLElement[]) {
+    const allowed = (el: HTMLElement) =>
       !closest(el, 'article,[data-testid="UserCell"],[data-testid*="avatar" i],' + omitEvidence) &&
-      (before || (displayedImage(el) && !closest(el, '[aria-busy="true"]')))
+      !secondaryMedia(el)
+    const active = (el: HTMLElement) =>
+      allowed(el) && (before || (displayedImage(el) && !closest(el, '[aria-busy="true"]')))
     // Parse the whole accessible label. A filename is a literal, case-sensitive
     // suffix, never a regex, a clipped ref label, or a substitute for pixel proof.
     const edit = /^(?:edit(?: image| photo| media)?|编辑(?:图片|照片|媒体)?|編輯(?:圖片|相片|媒體)?)$/iu
@@ -3150,11 +3367,10 @@ export function execute(
     const edits = controls.filter(({ label }) => matches(label, edit))
     const removals = controls.filter(({ label }) => matches(label, remove))
     let conflict = false
-    const images = scoped('img').filter((el) => {
-      if (!active(el)) return false
+    const labelled = (el: HTMLElement) => {
       const labels = [
         el.getAttribute('alt'),
-        el.getAttribute('aria-label'),
+        el.hasAttribute('aria-labelledby') ? controlLabel(el) : el.getAttribute('aria-label'),
         el.parentElement && closest(el.parentElement, '[aria-label]')?.getAttribute('aria-label'),
       ].map((label) => label?.trim() ?? '')
       // A contradictory filename vetoes a generic wrapper such as "Preview".
@@ -3170,16 +3386,61 @@ export function execute(
         )
       )
         conflict = true
-      return !!closest(el, regions) || labels.some(previewLabel)
-    })
-    const img = images.length === 1 ? images[0] : undefined
-    const group = img && region(img)
+      return !!closest(el, mediaRegions) || labels.some(previewLabel)
+    }
+    const images = scoped('img').filter(active)
+    const frames = previewFrames(scoped).filter(active)
+    const layers = backgroundLayers(frames, images, allowed)
+    const layer = layers[0]
+    const img = layer?.node ?? images[0]
+    const valid = !!img && (labelled(img) || (!!layer && labelled(layer.frame)))
+    const group = img && attachmentGroup(img)
     const actions = [...edits, ...removals]
+    // Some editors expose only accessible names in a plain wrapper.
+    // Require both literal filename actions and one exclusive local parent.
+    let wrapper: Element | undefined
     if (
-      group &&
+      img &&
+      !group &&
+      valid &&
+      actions.length === 2 &&
+      actions.every(({ el, label }) => !attachmentGroup(el) && label.endsWith(name))
+    ) {
+      for (
+        let parent = img.parentElement;
+        parent && parent !== document.body;
+        parent = parent.parentElement
+      ) {
+        if (
+          parent.matches('form,[role="form"],[role="dialog"],dialog,[data-draft-id]') ||
+          parent.querySelector('input[type="file"],textarea,[role="textbox"],' + editor)
+        )
+          break
+        if (actions.every(({ el }) => inside(parent!, el))) {
+          wrapper = parent
+          break
+        }
+      }
+    }
+    const canvases = scoped('canvas').filter((el) => allowed(el) && (before || visible(el, hidden)))
+    if (
+      images.length + layers.length > 1 ||
+      canvases.length ||
+      (img && (!valid || !ownsCompletion(img, alerts))) ||
+      scoped('[data-file-name]').some(
+        (el) =>
+          allowed(el) &&
+          (before || shown(el)) &&
+          (el.getAttribute('data-file-name') !== name || !img || !inside(el, img)),
+      )
+    )
+      conflict = true
+    const owner = group ?? wrapper
+    if (
+      owner &&
       controls.some(
         (c) =>
-          region(c.el) === group &&
+          inside(owner, c.el) &&
           !actions.includes(c) &&
           /^(?:(?:edit|remove)(?:\s|:)|编辑|編輯|移除|删除|刪除)/iu.test(c.label),
       )
@@ -3189,18 +3450,51 @@ export function execute(
       !conflict &&
       edits.length === 1 &&
       removals.length === 1 &&
-      actions.every(
-        ({ el, label }) => region(el) === group && (group || edit.test(label) || remove.test(label)),
-      )
+      !!owner &&
+      actions.every(({ el }) => attachmentGroup(el) === group && inside(owner, el))
     return {
       existing: !!(
         conflict ||
         images.length ||
+        layers.length ||
         actions.length ||
         controls.some(({ label }) => previewLabel(label))
       ),
-      photo: unique && decodedImage(img) ? img : undefined,
+      photo:
+        unique && img && (decodedImage(img) || layer) ? { node: img, layer, group: owner } : undefined,
     }
+  }
+
+  // A design overlay is sometimes a non-modal dialog. When editors
+  // compete, only a focused, hit-tested dialog can own an observation.
+  function attachmentRoot() {
+    const modal = activeModal(document)
+    if (modal) return modal
+    const dialogs = findControls(document.body, dialogSelector).filter(
+      (el) =>
+        shown(el) &&
+        (findControls(el, 'input[type="file"]').length ||
+          previewFrames((selector) => findControls(el, selector)).length),
+    )
+    if (!dialogs.length) return document.body
+    let focus = document.activeElement
+    while (focus?.shadowRoot?.activeElement) focus = focus.shadowRoot.activeElement
+    const focused = focus && closest(focus, dialogSelector)
+    if (focused instanceof HTMLElement && dialogs.includes(focused)) {
+      const bounds = box(focused)
+      if (bounds && editableHit(focused, bounds)) return focused
+    }
+    if (dialogs.length > 1) return
+    const only = dialogs[0]!
+    const outside = findControls(document.body, 'input[type=file],[data-draft-id]').some(
+      (el) =>
+        !inside(only, el) &&
+        !inside(el, only) &&
+        !closest(el, '[inert],[hidden]:not(input)') &&
+        (el.matches('input[type=file]') || shown(el)),
+    )
+    if (!outside) return only
+    return
   }
 
   // Inspect rendered attachment surfaces without following a URL or looking
@@ -3208,9 +3502,11 @@ export function execute(
   function attachmentSurface(): {
     receipt: AttachmentReceipt
     node?: HTMLImageElement | HTMLCanvasElement
-    layer?: HTMLElement
+    layer?: PreviewLayer
   } {
-    const root = activeModal(document) ?? document.body
+    const root = attachmentRoot()
+    const ambiguous = { receipt: { status: 'ambiguous' } } as const
+    if (!root) return ambiguous
     const relevant = (node: HTMLElement) =>
       !closest(
         node,
@@ -3220,7 +3516,10 @@ export function execute(
     const pickers = findControls(root, 'input[type=file]').filter(
       (el) => relevant(el) && !closest(el, '[inert],[hidden]:not(input)'),
     )
-    const regions = findControls(root, '[data-draft-id],form,[role="form"],fieldset').filter(
+    const regions = findControls(
+      root,
+      '[data-draft-id],form,[role="form"],fieldset,[role="dialog"],dialog[open]',
+    ).filter(
       (el) =>
         shown(el) &&
         relevant(el) &&
@@ -3229,39 +3528,31 @@ export function execute(
     )
     const editors = regions.filter((el) => !regions.some((other) => other !== el && inside(el, other)))
     const area = editors[0] ?? root
-    const ambiguous = { receipt: { status: 'ambiguous' } } as const
     if (editors.length > 1 || pickers.length > 1 || (pickers.length === 1 && !inside(area, pickers[0]!)))
       return ambiguous
-    const label =
-      /(?:\b(?:preview|attachment|uploaded (?:image|photo|file)|media preview)\b|预览|預覽|附件|(?:上传|上傳)的(?:图|圖|文件|檔案))/iu
-    const frames = findControls(
-      area,
-      '[role="img"],[data-asset-id],[data-file-name],figure,button,[role="button"],[aria-label],[aria-labelledby]',
-    ).filter(
-      (el) =>
-        relevant(el) &&
-        shown(el) &&
-        (el.matches('figure,[data-asset-id],[data-file-name]') || label.test(controlLabel(el))),
-    )
+    const owner = pickers[0] && contextOf(pickers[0])
+    const allowed = (el: HTMLElement) => relevant(el) && (!owner || sameEditor(el, owner))
+    const query: EditorQuery = (selector) => findControls(area, selector).filter(allowed)
+    const frames = previewFrames(query)
     const scoped = area !== document.body || !!pickers.length
-    const candidates = findControls(area, 'img,canvas,video,audio').filter(
+    const candidates = query('img,canvas,video,audio').filter(
       (el) =>
-        relevant(el) &&
         (el instanceof HTMLImageElement
           ? displayedImage(el)
           : visible(el, hidden + ',iframe,object,embed')) &&
         (scoped || frames.some((frame) => inside(frame, el))) &&
-        !closest(el, '[aria-hidden="true"],[role="presentation"],[class~="avatar"],[class~="logo"]'),
+        !secondaryMedia(el),
     )
-    if (candidates.length > 1) return ambiguous
+    const layers = backgroundLayers(frames, candidates, allowed)
+    if (candidates.length + layers.length > 1) return ambiguous
     const media = candidates[0]
     if (
       closest(area, '[aria-busy="true"]') ||
-      findControls(area, 'progress,[role="progressbar"],[aria-busy="true"]').some(
-        (el) => relevant(el) && shown(el),
-      )
+      transferState(query, query(notices).filter(shown).map(noticeText)).busy
     )
       return { receipt: { status: 'busy' } }
+    if (layers.length)
+      return { receipt: { status: 'unavailable', kind: 'background' }, layer: layers[0] }
     if (media instanceof HTMLImageElement)
       return media.complete && media.naturalWidth > 0 && media.naturalHeight > 0
         ? {
@@ -3301,26 +3592,16 @@ export function execute(
         },
       }
     }
-    const layers = frames.filter((el) => !frames.some((other) => other !== el && inside(other, el)))
-    if (layers.length > 1) return ambiguous
-    if (layers.length) {
-      const frame = layers[0]!
-      const backgrounds = [frame, ...findControls(frame, '*')].filter(
-        (el) => relevant(el) && shown(el) && getComputedStyle(el).backgroundImage.includes('url('),
-      )
-      if (backgrounds.length > 1) return ambiguous
-      return {
-        receipt: { status: 'unavailable', kind: backgrounds.length ? 'background' : 'control' },
-        layer: backgrounds[0],
-      }
-    }
+    const outer = frames.filter((el) => !frames.some((other) => other !== el && inside(other, el)))
+    if (outer.length > 1) return ambiguous
+    if (outer.length) return { receipt: { status: 'unavailable', kind: 'control' } }
     if (pickers.some((el) => el instanceof HTMLInputElement && el.files?.length))
       return { receipt: { status: 'unavailable', kind: 'file' } }
     return { receipt: { status: 'empty' } }
   }
 
   // A single inline raster has already arrived with the page. Decode just
-  // its bytes. External links, blob URLs, vectors and layered CSS stay opaque.
+  // its bytes. Never resolve an external CSS link to obtain a copy.
   function inlineRaster(style: string) {
     const match = /^url\("data:(image\/(?:png|jpeg|webp|avif));base64,([a-z0-9+/]+=*)"\)$/i.exec(style)
     if (!match) return
@@ -3332,44 +3613,58 @@ export function execute(
     }
   }
 
-  async function readAttachment(): Promise<PageOutput> {
+  async function paintedRaster(layer: PreviewLayer, style: string) {
+    if (layer.decoder && style === 'url("' + pictureSource(layer.decoder) + '")') return layer.decoder
+    const inline = inlineRaster(style)
+    if (inline) return inline
+    // A page-owned object URL already names bytes in this browser. Accept
+    // only a canonical same-origin object, never an HTTP(S) URL or a list.
+    const object = /^url\("(blob:https?:\/\/[^"/]+\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})"\)$/i.exec(
+      style,
+    )?.[1]
+    if (!object || !object.startsWith('blob:' + location.origin + '/') || input.deadline === undefined)
+      return
+    const remaining = input.deadline - Date.now()
+    if (remaining <= 0) return
+    const img = new Image()
+    const timer = setTimeout(() => img.removeAttribute('src'), remaining)
+    try {
+      img.src = object
+      await img.decode()
+      if (decodedImage(img) && img.currentSrc === object) return img
+    } catch {
+      // Revoked, blocked and undecodable objects are not evidence.
+    } finally {
+      clearTimeout(timer)
+    }
+    return
+  }
+
+  function sameLayer(a?: PreviewLayer, b?: PreviewLayer) {
+    return a?.node === b?.node && a?.frame === b?.frame && a?.decoder === b?.decoder
+  }
+
+  async function readAttachment(expected?: PreviewLayer): Promise<PageOutput> {
     const surface = attachmentSurface()
     const { receipt, layer } = surface
-    const node = surface.node ?? layer
+    if (expected && !sameLayer(expected, layer)) return { ok: false, code: 'pin_changed' }
+    const node = surface.node ?? layer?.node
     if (!node || (!input.sample && !layer)) return { ok: true, attachment: receipt }
-    const anchor = controlAnchor(node),
-      href = location.href,
+    const photo = { node, group: attachmentGroup(node), layer }
+    const binding = imageBinding(photo)
+    const href = location.href,
       account = activeOwner()
-    const resource = () =>
-      layer
-        ? getComputedStyle(layer).backgroundImage
-        : node instanceof HTMLImageElement
-          ? node.currentSrc || node.src
-          : ''
-    const src = resource()
-    const picture = surface.node ?? inlineRaster(src)
-    if (!picture) return { ok: true, attachment: receipt }
     const prior = isolated.__tabnipAttachment
     const stale = { ok: false, code: 'stale' } as const
     if (
       account === null ||
       (prior?.view === input.view &&
-        (prior.node.deref() !== node ||
-          prior.src !== src ||
-          prior.href !== location.href ||
-          prior.account !== account ||
-          !anchored(node, prior.anchor)))
+        (prior.href !== href || prior.account !== account || !samePhoto(photo, prior)))
     )
       return stale
-    isolated.__tabnipAttachment = {
-      view: input.view,
-      node: new WeakRef(node),
-      anchor,
-      href,
-      src,
-      account,
-    }
-    const sample = await imageIdentity(picture)
+    isolated.__tabnipAttachment = { ...binding, view: input.view, href, account }
+    const picture = layer ? await paintedRaster(layer, binding.src) : surface.node
+    const sample = picture && (await imageIdentity(picture))
     if (recheckOwnership && (await checkAccess()) !== true) return { ok: false, code: 'scope' }
     components.clear()
     const after = attachmentSurface()
@@ -3377,9 +3672,8 @@ export function execute(
       !node.isConnected ||
       activeOwner() !== account ||
       href !== location.href ||
-      resource() !== src ||
-      !anchored(node, anchor) ||
-      (after.node ?? after.layer) !== node ||
+      !samePhoto({ node, group: attachmentGroup(node), layer: after.layer }, binding) ||
+      after.node !== surface.node ||
       (input.deadline !== undefined && Date.now() > input.deadline)
     )
       return stale
@@ -3463,7 +3757,7 @@ export function execute(
   const fileRow = '[data-file-name],[data-asset-id],[data-file-id]'
   const uploadComplete =
     /^(?:(?:(?:file|image|photo|media|video|audio) )?upload (?:complete|finished)|(?:文件|檔案|图片|圖片|媒体|媒體|视频|影片|音频|音訊)?(?:上传完毕|上傳完畢|上传完成|上傳完成|上传成功|上傳成功))[.!。！]?$/iu
-  function fileRows(scoped: (selector: string) => HTMLElement[], before: boolean) {
+  function fileRows(scoped: EditorQuery, before: boolean) {
     const rows = scoped(fileRow).filter(
       (row) => !closest(row, 'article,' + omitEvidence) && (before || shown(row)),
     )
@@ -3491,8 +3785,13 @@ export function execute(
     imageName?: string,
     videoName?: string,
   ) {
-    const scoped = (selector: string) =>
-      findControls(document.body, selector).filter((el) => sameEditor(el, proof))
+    const pane = proof.composer ?? proof.draft ?? proof.dialog
+    const root = pane instanceof HTMLElement ? pane : document.body
+    const scoped: EditorQuery = (selector) => {
+      const found = findControls(root, selector)
+      if (root.matches(selector)) found.unshift(root)
+      return found.filter((el) => sameEditor(el, proof))
+    }
     const visibleHere = (el: HTMLElement) => shown(el) && !closest(el, '[aria-busy="true"]')
     const studio = input.origin === 'https://studio.youtube.com'
     const clip = videoName ? mediaSignals(proof, videoName, studio) : undefined
@@ -3504,9 +3803,11 @@ export function execute(
       const r = el.getBoundingClientRect()
       return r.right - r.left >= 1 && r.bottom - r.top >= 1 && r.right > 0 && r.left < width
     }
-    const messages = scoped(studio ? notices + ',ytcp-video-upload-progress' : notices)
-      .filter((el) => visibleHere(el) && !closest(el, 'article,' + omitEvidence))
-      .map(noticeText)
+    const alerts = scoped(studio ? notices + ',ytcp-video-upload-progress' : notices).filter(
+      (el) => visibleHere(el) && !closest(el, 'article,' + omitEvidence),
+    )
+    const messages = alerts.map(noticeText)
+    const activity = transferState(scoped, messages, imageName ?? videoName)
     const links = new Set<string>()
     if (studio) {
       // An existing recommendation moved into the dialog is still old.
@@ -3563,24 +3864,14 @@ export function execute(
       pickers: scoped('input[type="file"]').length,
       pin: draftAsset(),
       picture:
-        imageName && !(pinterest && creating) ? imageSignals(scoped, before, imageName) : undefined,
+        imageName && !(pinterest && creating)
+          ? imageSignals(scoped, before, imageName, alerts)
+          : undefined,
       account: activeOwner(),
-      busy: scoped('[role="progressbar"],progress,[aria-busy="true"]').some((el) => {
-        if (!shown(el) || closest(el, 'article,' + omitEvidence)) return false
-        // Only the explicitly named character counter can be unrelated to
-        // an otherwise identified, ready video. An upload meter still blocks.
-        return !(
-          clip?.ready === 1 &&
-          el.matches('[role="progressbar"]:not([aria-busy="true"])') &&
-          /^(?:character count|字符数|字元數)$/iu.test(controlLabel(el))
-        )
-      }),
+      busy: activity.busy,
+      conflict: activity.conflict,
       notice: messages.filter((s) => s === notice).length,
-      failed: messages.some((s) =>
-        /^(?:(?:(?:image|photo|media) )?upload failed|(?:图片|圖片|媒体|媒體)?(?:上传失败|上傳失敗))[.!。！]?$/iu.test(
-          s,
-        ),
-      ),
+      failed: activity.failed,
       complete: messages.filter((s) => uploadComplete.test(s)).length,
       ids,
       remove,
@@ -3598,10 +3889,40 @@ export function execute(
     }
   }
 
-  function inspectUpload(matched?: {
-    img: HTMLImageElement
-    src: string
-  }): PageOutput | Promise<PageOutput> {
+  // The same binding protects a local comparison and an in-flight upload.
+  // Editors sometimes reuse a DOM node while switching attachment records.
+  function mediaIdentity(node: HTMLElement) {
+    return JSON.stringify(
+      ['data-asset-id', 'data-file-id', 'data-file-name'].map((key) =>
+        closest(node, '[' + key + ']')?.getAttribute(key),
+      ),
+    )
+  }
+  function imageBinding({ node, group, layer }: Photo) {
+    return {
+      node: new WeakRef(node),
+      group: group ? new WeakRef(group) : undefined,
+      frame: layer && new WeakRef(layer.frame),
+      decoder: layer?.decoder && new WeakRef(layer.decoder),
+      anchor: controlAnchor(node),
+      identity: mediaIdentity(node),
+      src: pictureSource(node),
+    }
+  }
+  type ImageBinding = ReturnType<typeof imageBinding>
+  function samePhoto({ node, group, layer }: Photo, prior: ImageBinding) {
+    return (
+      node === prior.node.deref() &&
+      pictureSource(node) === prior.src &&
+      mediaIdentity(node) === prior.identity &&
+      (prior.group ? prior.group.deref() === group : !group) &&
+      (prior.frame ? prior.frame.deref() === layer?.frame : !layer) &&
+      (prior.decoder ? prior.decoder.deref() === layer?.decoder : !layer?.decoder) &&
+      anchored(node, prior.anchor)
+    )
+  }
+
+  function inspectUpload(matched?: ImageBinding): PageOutput | Promise<PageOutput> {
     const proof = isolated.__tabnipUpload
     const unresolved = (...issues: PageIssue[]): PageOutput => ({ ok: true, issues })
     const pending = input.resumeUpload ? unresolved('upload_unconfirmed') : { ok: true }
@@ -3618,6 +3939,11 @@ export function execute(
     )
       return unresolved('upload_context_changed')
     const { picker, before } = proof
+    if (proof.imageName) {
+      const root = attachmentRoot()
+      if (!root || (root !== document.body && root !== proof.dialog))
+        return unresolved('upload_context_changed')
+    }
     // An image composer may consume the picker entirely. A replacement picker
     // cannot inherit this selection, even in a draft with the same name.
     const consumed = !picker.isConnected
@@ -3649,6 +3975,12 @@ export function execute(
     const scoped =
       proof.dialog || proof.draft || proof.form || proof.composer || (pin && pin.root !== document.body)
     if ((!live.length || consumed) && !scoped) return pending
+    const identified = matched ?? proof.identifiedImage
+    const currentPhoto = pinImage ? pin?.photo : now.picture?.photo
+    if (identified && (!currentPhoto || !samePhoto(currentPhoto, identified)))
+      return unresolved(now.busy ? 'upload_busy' : 'attachment_mismatch')
+    if (now.conflict || (now.picture?.existing && (now.failed || invalid)))
+      return unresolved('attachment_mismatch')
     if (invalid && !pinImage) return { ok: false, code: 'upload_failed' }
     const clip = now.clip
     const studio = input.origin === 'https://studio.youtube.com'
@@ -3671,33 +4003,57 @@ export function execute(
     }
     if (now.busy) return unresolved('upload_busy')
     if (now.failed && (now.complete || now.notice)) return pending
-    // Keep the digest and the original pixels inside this document. A
-    // preview may be replaced while decoding, even by a different editor.
-    const compare = (img: HTMLImageElement, pinPhoto = false) => {
-      const src = img.currentSrc || img.src
+    // A second sample has to describe the same editor, group, image and
+    // resource as the first, even if a replacement has identical pixels.
+    const compare = (photo: Photo, pinPhoto = false) => {
+      const { node, layer } = photo
+      const binding = imageBinding(photo)
+      const { src } = binding
       if (!src || !proof.originalImage) return pinPhoto ? unresolved('pin_pixels_unavailable') : pending
       return proof.originalImage.then(async (original) => {
-        const sameSize = original && original.w === img.naturalWidth && original.h === img.naturalHeight
-        const preview = sameSize ? await imageIdentity(img) : undefined
+        const picture = layer ? await paintedRaster(layer, src) : decodedImage(node) ? node : undefined
+        const sameSize =
+          original &&
+          picture &&
+          (picture instanceof Blob ||
+            (original.w === picture.naturalWidth && original.h === picture.naturalHeight))
+        const preview = picture && sameSize ? await imageIdentity(picture) : undefined
         if (
           (recheckOwnership && (await checkAccess()) !== true) ||
           isolated.__tabnipUpload !== proof ||
           (input.deadline !== undefined && Date.now() > input.deadline)
         )
           return pending
-        if (!original || !preview || original.digest !== preview.digest) {
+        if (
+          !original ||
+          !preview ||
+          original.w !== preview.w ||
+          original.h !== preview.h ||
+          original.digest !== preview.digest
+        ) {
           if (now.complete) proof.mismatchedCompletion = true
           if (!pinPhoto) return pending
           return unresolved(
-            !original || (sameSize && !preview) ? 'pin_pixels_unavailable' : 'pin_pixels_differ',
+            !original || !picture || (sameSize && !preview)
+              ? 'pin_pixels_unavailable'
+              : 'pin_pixels_differ',
           )
         }
         components.clear()
-        return inspectUpload({ img, src })
+        return inspectUpload(binding)
       })
     }
-    // Standard form/dialog editors can expose the same preview evidence as
-    // X. An image's exact pixels and its controls must belong to this editor.
+    const bindPhoto = (photo: Photo) => {
+      if (
+        !matched ||
+        !samePhoto(photo, matched) ||
+        (proof.identifiedImage && !samePhoto(photo, proof.identifiedImage))
+      )
+        return false
+      proof.identifiedImage ??= matched
+      return true
+    }
+    // A live attachment and a completed transfer are distinct outcomes.
     if (proof.imageName && !pinImage && (x || now.picture?.existing || before.picture?.existing)) {
       const picture = now.picture
       const prior = before.picture
@@ -3710,8 +4066,7 @@ export function execute(
       const img = picture.photo
       if (!img || !proof.originalImage) return pending
       if (!matched) return compare(img)
-      if (matched.img !== img || matched.src !== (img.currentSrc || img.src)) return pending
-      if (now.failed) return { ok: false, code: 'upload_failed' }
+      if (!bindPhoto(img)) return unresolved('attachment_mismatch')
       if (
         !before.complete &&
         !proof.mismatchedCompletion &&
@@ -3746,20 +4101,19 @@ export function execute(
       // A blob or data preview has no stable Pinterest object ID. Only an
       // initially empty picker, exact full-size pixels and a fresh status in
       // this editor can bind it. A known object cannot switch to this path.
-      if (matched && (matched.img !== img || matched.src !== (img?.currentSrc || img?.src)))
-        return pending
+      if (matched && (!img || !bindPhoto(img))) return pending
       if (
         input.resumeUpload &&
         img &&
-        pin.asset.status === 'preview' &&
-        !pin.asset.id &&
+        ((pin.asset.status === 'preview' && !pin.asset.id) ||
+          (pin.asset.status === 'unknown' && !!img.layer)) &&
         !proof.pinObject &&
         before.pin.singleImage &&
         !before.pin.occupied &&
         !before.videos &&
         !now.videos &&
         !proof.rejected &&
-        sameEditor(img, proof) &&
+        sameEditor(img.node, proof) &&
         !now.failed
       ) {
         if (!pin.completed) delete proof.mismatchedCompletion
@@ -4964,23 +5318,45 @@ export function execute(
       // A read can describe the visible preview, but it must use the same
       // evidence as resume to attribute success or failure to a selection.
       // Do not run the verifier's finish callback or release its reservation.
-      const status = result.pin?.asset?.status
-      if (
-        input.pinView &&
-        (status === 'uploaded' || status === 'failed' || (status === 'preview' && input.timing))
-      ) {
-        const check = isolated.__tabnipUpload
-          ? isolated.__tabnipUpload.imageName
-            ? inspectUpload()
-            : { ok: true }
-          : pinSelection(input.pinView)
-        return Promise.resolve(check).then((pinCheck) => ({
-          ...result,
-          pinCheck,
-          ...(input.timing && pinCheck.issues?.length ? { issues: pinCheck.issues } : {}),
-        }))
+      const checked = (result: PageOutput) => {
+        const status = result.pin?.asset?.status
+        if (
+          input.pinView &&
+          (status === 'uploaded' || status === 'failed' || (status === 'preview' && input.timing))
+        ) {
+          const check = isolated.__tabnipUpload
+            ? isolated.__tabnipUpload.imageName
+              ? inspectUpload()
+              : { ok: true }
+            : pinSelection(input.pinView)
+          return Promise.resolve(check).then((pinCheck) => ({
+            ...result,
+            pinCheck,
+            ...(input.timing && pinCheck.issues?.length ? { issues: pinCheck.issues } : {}),
+          }))
+        }
+        return result
       }
-      return result
+      // The structured draft reader shares the attachment inspector. It
+      // may report dimensions, never fabricate an asset ID or completion.
+      const layer = draftLayer
+      if (layer && result.pin?.asset?.status === 'unknown') {
+        return readAttachment(layer).then((read) => {
+          if (!read.ok) return read
+          const item = read.attachment
+          if (item?.status !== 'preview' || !item.width || !item.height) return result
+          const fresh = readPin(currentUrl)
+          if (!fresh.pin || !sameLayer(layer, draftLayer))
+            return { ok: false, code: 'pin_changed' } as const
+          fresh.pin.asset = { status: 'preview', width: item.width, height: item.height }
+          delete fresh.issues
+          delete fresh.assetLoading
+          delete fresh.assetSettling
+          if (result.navigation) fresh.navigation = result.navigation
+          return checked(fresh)
+        })
+      }
+      return checked(result)
     }
     if (links) {
       if (!x && !youtube && !pinterest && !local) return { ok: false, code: 'no_public_link' }

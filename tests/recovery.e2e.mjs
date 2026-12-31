@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { environment } from './native.mjs'
 import { popup } from './popup.mjs'
 import { muteNotifications } from './settings.mjs'
+import { mediaSurfaces } from './media-surfaces.mjs'
 
 assert.equal(process.env.TABNIP_ISOLATED_TEST, '1')
 assert.equal(process.platform, 'darwin')
@@ -256,6 +257,7 @@ try {
   assert.equal(link.text, 'End')
   assert.equal((await next.cli('finish')).kept, false)
   console.log('Automatic workspace restoration and exact same-origin navigation passed')
+  await mediaSurfaces({ ctx, local, start, dir: e.dir })
   for (const entry of ['click', 'batch']) {
     const path = origin + '/feedback/' + entry
     await local(

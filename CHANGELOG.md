@@ -2,6 +2,7 @@
 
 ## 0.0.1 · Unreleased developer preview
 
+- Compare locally readable CSS backgrounds and ordinary draft images using the same attachment checks. Distinguish text counters from transfers and reject conflicting evidence across attachment groups, accounts or drafts.
 - Recover a missing standby page on demand after an update. Leave the old window and unrelated tabs untouched.
 - Wait for controls to become usable, check edited values after rendering and verify bound navigation and control state changes. Check delayed upload and publication receipts without replaying a write.
 - Compare an existing draft preview with a local image using `attachments TASK --match IMAGE`. Use `expect TASK --resume --from READ_TASK` to check a public record behind a confirmation dialog.

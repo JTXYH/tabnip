@@ -288,6 +288,18 @@ fn message(code: &str, locale: &str) -> &'static str {
             "No single readable image to compare. Check the editor, image format or preview. No file was selected.",
             "没有可唯一比对的图像，请检查编辑器、文件格式和预览。没有选择或上传文件。",
         ),
+        "comparison_busy" => (
+            "The editor was still processing the attachment. Check again on the original task without selecting the file again.",
+            "编辑器仍在处理附件。请在原任务继续核验，勿重新选择文件。",
+        ),
+        "comparison_ambiguous" => (
+            "The editor or attachment could not be identified uniquely. Check which draft is open. No file was selected.",
+            "无法确定唯一的编辑器或附件，请核对当前草稿。本次没有选择文件。",
+        ),
+        "comparison_background" => (
+            "A background preview is visible but its original pixels are unavailable. No image was downloaded or selected.",
+            "检测到背景图预览，无法读取原始像素。本次没有下载或选择图片。",
+        ),
         "pixels_different" => (
             "The preview differs from the local image. It may have been resized or converted. No upload was attempted.",
             "预览和原图像素不同，可能经过缩放或转码。没有上传文件。",
@@ -1363,7 +1375,14 @@ pub fn run(args: &[String]) -> ExitCode {
             .and_then(Value::as_str);
         let hint_code = match (code, command[0]) {
             ("busy", _) if issue == Some("shared_session") => "shared_session",
-            ("media_unavailable", "attachments") => "comparison_unavailable",
+            ("media_unavailable", "attachments") => match reply["attachment"]["status"].as_str() {
+                Some("busy") => "comparison_busy",
+                Some("ambiguous") => "comparison_ambiguous",
+                Some("unavailable") if reply["attachment"]["kind"] == "background" => {
+                    "comparison_background"
+                }
+                _ => "comparison_unavailable",
+            },
             ("unconfirmed", "attachments") => "pixels_different",
             ("unconfirmed", _) if issue == Some("value_unstable") => "value_unstable",
             ("blocked", _) if matches!(issue, Some("target_busy" | "target_moving")) => {

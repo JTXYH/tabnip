@@ -48,6 +48,7 @@
 | 原生、受控输入、富文本、开放式 Shadow DOM、弹窗、重复控件、标签、失焦回滚 | [页面](../tests/page.test.mjs)、[稳定性用例](../tests/stability.test.mjs) |
 | 图标按钮、悬停展开菜单、树项点击、自动切换和单次指定 CDP、每步断开调试连接 | [鼠标操作](../tests/pointer.mjs)、[完整 Chrome 流程](../tests/chrome.e2e.mjs) |
 | 文件选择、分块传输、拒绝、回执超时及恢复 | [文件框](../tests/upload.test.mjs)、[上传桥接](../tests/upload.integration.mjs)、[任务](../tests/tasks.test.mjs) |
+| 同一编辑器的普通图片和背景图、草稿重开、图层与重复主图、字数统计和真实上传、迟到与冲突回执、换图换号时保留保护 | [附件样例](../tests/media-surfaces.mjs)、[身份和回执](../tests/stability.test.mjs) |
 | X 主页链接等待 10 秒超时后读取、同源导航和关闭，空编辑器，确认发布，提交超时后禁止重发和关闭 | [稳定性用例](../tests/stability.test.mjs)、[隔离 Chrome](../tests/stability.mjs) |
 | 原编辑器的 Studio 私享保存和检查结果、X 文件名与就绪状态、Pinterest 无编号预览的逐像素比对。冲突、处理中和仅保存草稿时保留待核验状态 | [三站隔离页面](../tests/drafts.mjs)、[视频回执](../tests/stability.test.mjs)、[单图回执](../tests/pin-draft.test.mjs) |
 | Studio 迟到的上传完成提示和唯一新链接，明确失败，重连后 X 新增移除按钮和有效视频预览、单图控件和原文件像素比对，另一张同尺寸图片，旧链接、换文件、换文档、换草稿和多个候选继续保护 | [稳定性用例](../tests/stability.test.mjs)、[隔离 Chrome](../tests/stability.mjs) |

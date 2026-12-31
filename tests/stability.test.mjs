@@ -1574,6 +1574,272 @@ function namedAttachment(f, labels, sample) {
 }
 
 const namedActions = ['Preview of sample.png', 'Edit sample.png', 'Remove sample.png']
+test('attachment checks distinguish text counters from upload activity across editors', async (t) => {
+  for (const url of [composer, 'https://writing.example.test/editor']) {
+    const name = 'notebook-cover-12.31.png'
+    const f = await pendingImage(t, {
+      url,
+      name,
+      before: '<div role="progressbar" aria-label="Character count" aria-valuenow="28"></div>',
+    })
+    const { group } = namedAttachment(f, ['Preview of ' + name, 'Edit ' + name, 'Remove ' + name])
+    group.insertAdjacentHTML('beforeend', '<button>Add description</button>')
+    const read = await f.p.run('attachments')
+    assert.equal(read.attachment.status, 'preview', url)
+    const result = await f.resume()
+    assert.equal(result.outcome, 'attached', JSON.stringify(result))
+    assert.deepEqual(f.events, ['change'])
+    assert.equal((await f.cmd('finish')).kept, false)
+  }
+})
+
+test('background decoders stay in the painted group and never combine two visible primaries', async (t) => {
+  const f = await pendingImage(t, { url: 'https://notes.test/edit' })
+  const img = f.attach()
+  const group = img.parentElement
+  img.src = 'https://notes.test/already-decoded.png'
+  const layer = f.doc.createElement('div')
+  layer.style.backgroundImage = 'url("' + img.src + '")'
+  group.append(layer)
+  const probe = async (view) => (await f.p.run('attachments', { sample: true, view })).attachment
+  assert.equal((await probe('pair')).status, 'ambiguous')
+  const wrap = f.doc.createElement('div')
+  img.style.opacity = '0'
+  wrap.append(img)
+  group.append(wrap)
+  assert.equal((await probe('shared')).kind, 'background')
+  assert.equal((await probe('shared')).status, 'preview')
+  for (const [key, value] of [
+    ['data-asset-id', 'other'],
+    ['role', 'group'],
+    ['data-draft-id', 'neighbour'],
+  ]) {
+    wrap.setAttribute(key, value)
+    const read = await probe(key)
+    assert.equal(read.status, 'unavailable', key + JSON.stringify(read))
+    wrap.removeAttribute(key)
+  }
+  assert.equal((await f.cmd('status')).upload, 'unknown')
+  assert.deepEqual(f.events, ['change'])
+})
+
+test('a visible editing dialog never borrows the attachment from the draft behind it', async (t) => {
+  const f = await pendingImage(t, { url: 'https://editor.test/compose' })
+  const original = f.attach()
+  f.notice.textContent = 'Image upload complete'
+  const overlay = f.doc.createElement('div')
+  overlay.setAttribute('role', 'dialog')
+  overlay.innerHTML =
+    '<button aria-label="Image preview"><canvas width="83" height="42"></canvas></button>'
+  f.doc.body.append(overlay)
+  const read = async () => (await f.p.run('attachments')).attachment
+  assert.equal((await read()).status, 'ambiguous')
+  const button = overlay.querySelector('button')
+  point(f.doc, button)
+  button.focus()
+  const top = await read()
+  assert.deepEqual([top.status, top.kind, top.width, top.height], ['preview', 'canvas', 83, 42])
+  assert.equal((await f.resume()).upload, 'unknown')
+  point(f.doc, original)
+  assert.equal((await read()).status, 'ambiguous')
+  overlay.remove()
+  assert.equal((await read()).kind, 'image')
+  assert.equal((await f.cmd('expect', { resume: true, seconds: 1 }, true)).outcome, 'uploaded')
+  assert.deepEqual(f.events, ['change'])
+})
+
+test('an independent search and a counter bound to text are not upload evidence', async (t) => {
+  const f = await pendingImage(t, { name: 'sample.png', url: 'https://notes.test/edit' })
+  const { group } = namedAttachment(f, namedActions)
+  f.root.insertAdjacentHTML(
+    'beforeend',
+    '<div role="search" aria-busy="true"><input type="search"></div><div id="length" role="progressbar" aria-valuemax="180" aria-valuenow="4"></div>',
+  )
+  const field = f.root.querySelector('textarea')
+  field.setAttribute('aria-describedby', 'length')
+  field.maxLength = 180
+  field.value = 'Note'
+  const length = f.root.querySelector('#length')
+  const read = async () => (await f.p.run('attachments')).attachment.status
+  assert.equal(await read(), 'preview')
+  length.setAttribute('aria-valuenow', '5')
+  assert.equal(await read(), 'busy')
+  length.setAttribute('aria-valuenow', '4')
+  group.append(length)
+  assert.equal(await read(), 'busy')
+  f.root.append(length)
+  f.root.querySelector('[role="search"]').append(group)
+  assert.equal(await read(), 'busy')
+  f.root.append(group)
+  assert.equal((await f.cmd('expect', { resume: true, seconds: 1 }, true)).outcome, 'attached')
+  assert.deepEqual(f.events, ['change'])
+})
+
+test('explicit media activity, unknown meters and conflicting errors stay unresolved', async (t) => {
+  await Promise.all(
+    [
+      ['unknown', '<div role="progressbar"></div>'],
+      ['upload', '<div role="progressbar" aria-label="Upload progress"></div>'],
+      ['real meter', '<progress max="100" value="100"></progress>'],
+      ['combined', '<div aria-busy="true" role="progressbar" aria-label="Character count"></div>'],
+      ['attached meter', '<div role="progressbar" aria-label="Character count"></div>'],
+      ['named progress', '<output>sample.png: Uploading (60%)</output>'],
+      ['progress in row', '<span>sample.png: Uploading <b>(60%)</b></span>'],
+      [
+        'description conflict',
+        '<div role="progressbar" aria-label="Word count" aria-valuetext="Uploading 40%"></div>',
+      ],
+      [
+        'bound meter',
+        '<div role="progressbar" aria-label="Character count" aria-controls="upload"></div>',
+      ],
+      ['foreign receipt', '<output>other.png: Upload complete</output>'],
+      ['row failure', '<span>sample.png: Upload failed</span>'],
+      ['failure', '<output>Image upload failed</output>'],
+      ['named failure', '<output>sample.png: Upload failed</output>'],
+      [
+        'hidden media owner',
+        '<div role="search" aria-busy="true"><input type="search"><div role="img" aria-label="Media"></div></div>',
+      ],
+    ].map(async ([label, status]) => {
+      const f = await pendingImage(t, { name: 'sample.png', url: 'https://writing.example.test/new' })
+      const { group } = namedAttachment(f, namedActions)
+      const host = label === 'attached meter' ? group : f.root
+      host.insertAdjacentHTML('beforeend', status)
+      if (!label.includes('failure')) f.notice.textContent = 'Image upload complete'
+      const result = await f.resume()
+      assert.equal(result.upload, 'unknown', label + JSON.stringify(result))
+      assert.equal((await f.cmd('finish')).kept, true, label)
+      assert.equal((await f.send('blocked')).upload, 'unknown')
+      assert.deepEqual(f.events, ['change'])
+    }),
+  )
+})
+
+test('a separate attachment group cannot lend a completion, controls or a decoder', async (t) => {
+  await Promise.all(
+    ['foreign notice', 'duplicate notice', 'wrapped action', 'extra canvas', 'renamed asset'].map(
+      async (mode) => {
+        const f = await pendingImage(t, {
+          name: 'sample.png',
+          url: 'https://notes.test/edit',
+          expected: 'Image upload complete',
+        })
+        const { group, remove } = namedAttachment(f, namedActions)
+        const other = f.doc.createElement('figure')
+        f.root.append(other)
+        const notice = '<output>Image upload complete</output>'
+        if (mode === 'foreign notice') other.innerHTML = notice
+        else f.notice.textContent = 'Image upload complete'
+        if (mode === 'duplicate notice') group.insertAdjacentHTML('beforeend', notice)
+        if (mode === 'wrapped action') {
+          const outer = f.doc.createElement('div')
+          outer.dataset.testid = 'attachments'
+          outer.append(group, other)
+          other.append(remove)
+          f.root.append(outer)
+        }
+        if (mode === 'extra canvas') other.innerHTML = '<canvas aria-label="Preview"></canvas>'
+        if (mode === 'renamed asset') group.setAttribute('data-file-name', 'other.png')
+        const result = await f.cmd('expect', { resume: true, seconds: 1 }, true)
+        assert.equal(result.upload, 'unknown', mode + JSON.stringify(result))
+        assert.equal((await f.cmd('finish')).kept, true)
+        assert.deepEqual(f.events, ['change'])
+      },
+    ),
+  )
+})
+
+test('stable observations bind the actual media, owner, group and resource even for identical pixels', async (t) => {
+  await Promise.all(
+    ['same', 'node', 'src', 'group', 'asset', 'draft', 'account', 'document', 'active meter'].map(
+      async (mode) => {
+        const f = await pendingImage(t, {
+          name: 'sample.png',
+          url: 'https://writing.example.test/editor',
+        })
+        const { img, group } = namedAttachment(f, namedActions)
+        group.setAttribute('data-asset-id', 'first')
+        f.notice.textContent = 'Image upload complete'
+        const execute = f.pages.execute
+        let reads = 0
+        f.pages.execute = async (...args) => {
+          const result = await execute(...args)
+          if (result.verified === 'uploaded' && ++reads === 1) {
+            if (mode === 'node') {
+              group.remove()
+              namedAttachment(f, namedActions)
+            }
+            if (mode === 'src') img.src = 'blob:https://writing.example.test/changed'
+            if (mode === 'asset') group.setAttribute('data-asset-id', 'second')
+            if (mode === 'group') {
+              const replacement = group.cloneNode(false)
+              replacement.append(...group.childNodes)
+              group.replaceWith(replacement)
+            }
+            if (mode === 'draft') f.root.dataset.draftId = 'other'
+            if (mode === 'account') f.root.dataset.currentAccount = 'another'
+            if (mode === 'document') f.replaceDocument()
+            if (mode === 'active meter') f.root.insertAdjacentHTML('beforeend', '<progress></progress>')
+          }
+          return result
+        }
+        const observed = await f.cmd('expect', { resume: true, seconds: 1 }, true)
+        if (mode === 'same') {
+          assert.equal(observed.outcome, 'uploaded', JSON.stringify(observed))
+          assert.equal(reads, 2)
+        } else {
+          assert.ok(reads >= 1, mode)
+          assert.equal(observed.upload, 'unknown', mode + JSON.stringify(observed))
+          assert.equal((await f.cmd('finish')).kept, true)
+        }
+        assert.deepEqual(f.events, ['change'])
+      },
+    ),
+  )
+})
+
+test('an identified image cannot turn into a notice-only upload on the next observation', async (t) => {
+  const f = await pendingImage(t, {
+    name: 'sample.png',
+    retain: true,
+    expected: 'Image upload complete',
+    url: 'https://notes.test/editor',
+  })
+  assert.equal((await f.send('initial')).upload, 'unknown')
+  const { group } = namedAttachment(f, namedActions)
+  f.notice.textContent = 'Image upload complete'
+  const execute = f.pages.execute
+  let seen = 0
+  f.pages.execute = async (...args) => {
+    const result = await execute(...args)
+    if (result.verified === 'uploaded' && ++seen === 1) group.remove()
+    return result
+  }
+  const result = await f.cmd('expect', { resume: true, seconds: 1 }, true)
+  assert.ok(seen > 0, JSON.stringify(result))
+  assert.equal(result.upload, 'unknown', JSON.stringify(result))
+  assert.deepEqual(f.events, ['change'])
+})
+
+test('a fresh file completion is required even when a text counter is the only progress bar', async (t) => {
+  const f = await pendingImage(t, { name: 'sample.png', expected: 'Image upload complete' })
+  const { group } = namedAttachment(f, namedActions)
+  f.root.insertAdjacentHTML(
+    'beforeend',
+    '<div role="progressbar" aria-label="Characters remaining"></div>',
+  )
+  assert.equal((await f.resume()).upload, 'unknown')
+  f.notice.textContent = 'Image upload complete'
+  group.insertAdjacentHTML('beforeend', '<progress max="100" value="80"></progress>')
+  const blocked = await f.resume()
+  assert.equal(blocked.upload, 'unknown')
+  assert.ok(blocked.issues.includes('upload_busy'))
+  group.querySelector('progress').remove()
+  assert.equal((await f.resume()).outcome, 'uploaded')
+  assert.deepEqual(f.events, ['change'])
+})
+
 test('visible image labels remain literal when the original upload loses authority', async (t) => {
   const untouched = await harness(t, '<button>Edit sample.png</button><button>Edit other.png</button>')
   const { page } = await untouched.cmd('read', { offset: 0 })
