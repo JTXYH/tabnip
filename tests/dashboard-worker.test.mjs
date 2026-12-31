@@ -187,6 +187,8 @@ test('only a visible top-level settings tab receives activity and guarded contro
   for (const invalid of [
     { id: 'another' },
     { url: 'https://site.test/' },
+    { url: url('options.html#other') },
+    { url: url('options.html?untrusted#settings') },
     { frameId: 1 },
     { tab: { ...standbySender.tab, active: false } },
     { tab: { ...standbySender.tab, incognito: true } },
@@ -222,7 +224,7 @@ test('only a visible top-level settings tab receives activity and guarded contro
     assert.ok(bad.closed)
     assert.deepEqual(bad.messages, [])
   }
-  const settings = port('settings', sender)
+  const settings = port('settings', { ...sender, url: url('options.html#settings') })
   await chrome.runtime.onConnect.emit(settings)
   assert.equal(settings.last('settings').value.connection, 'connected')
   assert.equal(settings.last('settings').value.clientLimits, true)
@@ -352,6 +354,11 @@ test('only a visible top-level settings tab receives activity and guarded contro
   })
   assert.equal(popup.last('update').value.tasks[0].motion, 'login')
   await native.send({ v: 1, event: 'cancel_wait', id: requestId })
+  await popup.send({ op: 'take', task, round: 7, alternate: true })
+  assert.equal(popup.last('error').code, 'stale')
+  await popup.send({ op: 'watch', task, round: 7, alternate: true })
+  assert.equal(popup.last('shown').round, 7)
+  assert.equal((await dispatch('status')).state, 'manual')
   await popup.send({ op: 'stop', task, round: 6 })
   assert.equal(popup.last('error').code, 'stale')
   await popup.send({ op: 'take', task, round: 7 })
@@ -661,8 +668,44 @@ test('only a visible top-level settings tab receives activity and guarded contro
     assert.equal(settings.last('saved').code, undefined)
     assert.equal(local.automaticFor, profile)
     assert.equal((await start()).state, 'approval')
+    const blocked = port('task-card', { id: runtimeId, url: url('popup.html') })
+    await chrome.runtime.onConnect.emit(blocked)
+    assert.ok(blocked.last('state').value.tasks[0].needsWindow)
+    await blocked.send({ op: 'recoverWindow' })
+    await blocked.onDisconnect.emit()
+    await settings.send({ op: 'prepare' })
+    assert.equal(settings.last('saved').code, 'window')
+    assert.equal(settings.last('windowRecovery'), undefined)
     assert.equal((await dispatch('stop')).ok, true)
+    const recovery = async () => {
+      const prior = settings.last('windowRecovery')
+      await settings.send({ op: 'prepare' })
+      const plan = settings.last('windowRecovery')
+      assert.notEqual(plan, prior)
+      assert.deepEqual(Object.keys(plan).sort(), ['token', 'type'])
+      return { op: 'recoverWindow', token: plan.token }
+    }
+    const failRecovery = async (msg) => {
+      await settings.send(msg)
+      assert.equal(settings.last('saved').code, 'stale')
+      assert.equal(created.length, 2)
+      assert.equal(local.taskWindowId, live.win)
+      assert.equal(local.automaticFor, profile)
+    }
+    const stale = await recovery()
+    await settings.send({ op: 'observe', visible: false })
+    await settings.send({ op: 'observe', visible: true })
+    await failRecovery(stale)
+    const wrong = await recovery()
+    await failRecovery({ ...wrong, op: 'disconnect', closeWindows: true })
+    await failRecovery(wrong)
+    const busy = await recovery()
+    assert.equal((await start()).state, 'approval')
+    await failRecovery(busy)
+    assert.equal((await dispatch('stop')).ok, true)
+    const returning = await recovery()
     chrome.runtime.getContexts = contexts
+    await failRecovery(returning)
     await close()
     assert.equal(created.length, 2)
     const gate = Promise.withResolvers()

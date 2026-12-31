@@ -114,9 +114,12 @@ fn valid_pin(pin: &Value) -> bool {
             "aiDisclosure" | "syntheticPerformer" => {
                 field["value"].is_boolean() && valid_field(field)
             }
+            // Older extensions reported only presence. A current receipt
+            // can also return the literal value of the visible URL input.
             "destination" => {
                 field.get("count").is_none()
-                    && matches!(field["status"].as_str(), Some("present" | "empty"))
+                    && (matches!(field["status"].as_str(), Some("present" | "empty"))
+                        || (field["status"] == "value" && field["value"].is_string()))
                     && valid_field(field)
             }
             _ if field["status"] == "empty" => valid_field(field),

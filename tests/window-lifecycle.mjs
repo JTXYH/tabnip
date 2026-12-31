@@ -57,7 +57,9 @@ export async function windowLifecycle({ ctx, worker, e, address, client, untilTr
   assert.equal(await windowState(), 'minimized')
   const waiting = e.cli(['handoff', a, 'confirm', '30'])
   await ui.open(original[0], true)
-  await ui.until(`!!document.querySelector('.tile[data-task="${a}"] [data-op=take]:not(:disabled)')`)
+  await ui.until(
+    `!!document.querySelector('.tile[data-task="${a}"] .controls > [data-op=take]:not(:disabled)')`,
+  )
   await ui.click('take', a)
   await untilTrue(async () => (await e.cli(['status', a])).state === 'human', 'Takeover failed')
   await untilTrue(async () => (await windowState()) === 'normal', 'Task window not restored')
@@ -84,6 +86,21 @@ export async function windowLifecycle({ ctx, worker, e, address, client, untilTr
   await finish(a)
   assert.equal((await status()).taskCount, 1)
   assert.equal((await windows()).length, original.length + 1)
+  // A user can also take over a running task from More without an outstanding
+  // handoff. The paired host acknowledges Return, even with no CLI waiter.
+  await ui.open(taskWindow, true)
+  const row = '.tile[data-task="' + b + '"]'
+  await ui.until(`!!document.querySelector('${row} [data-op=more]:enabled')`)
+  await ui.click('more', b)
+  await ui.until(`!!document.querySelector('${row} .task-menu:popover-open [data-op=take]')`)
+  await ui.click('take', b)
+  await untilTrue(async () => (await e.cli(['status', b])).state === 'human', 'More takeover failed')
+  await ui.open(taskWindow, true)
+  await ui.until(`!!document.querySelector('${row} [data-op=give]:enabled')`)
+  await ui.click('give', b)
+  await untilTrue(async () => (await e.cli(['status', b])).state === 'running', 'Menu return failed')
+  assert.ok((await e.cli(['find', b, 'Local fixture heading'])).ok)
+  console.log('More took over a running task and the paired host acknowledged Return')
   await finish(b)
   assert.equal((await status()).prepared, false)
   assert.deepEqual(await windows(), original)

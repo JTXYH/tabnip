@@ -1,6 +1,14 @@
 import { execute, executeBound, type PageInput, type PageOutput } from './page.js'
 import { minimizeOnReturnDefault, protocolLimits } from './limits.js'
-import { pattern, random, safeNavigation, type Slot, type Identity, type Reason } from './protocol.js'
+import {
+  pattern,
+  random,
+  safeNavigation,
+  type Slot,
+  type Identity,
+  type Reason,
+  type PageIssue,
+} from './protocol.js'
 import { executeUpload } from './upload.js'
 import { sites } from './sites.js'
 import { webProtocol } from './web.js'
@@ -21,6 +29,7 @@ export interface PageBridge {
   // Always validate and release human control, even when keeping the window open.
   minimize(page: Identity, origin: string, guard: Guard, minimizeOnReturn?: boolean): Promise<void>
   check(page: Identity, origin: string): Promise<void>
+  render?(page: Identity, origin: string, guard: Guard, wait: () => Promise<void>): Promise<PageIssue>
   close(page: Identity, origin: string, guard: Guard, discardRedirect?: boolean): Promise<void>
   execute(
     page: Identity,
@@ -57,6 +66,7 @@ const members = new Map<number, Identity>()
 const retired = new WeakSet<Identity>()
 // A tab can be watched while the agent works. Ownership changes only
 // through the task driver, independently of Chrome's active tab and focus.
+let selection: { page: Identity } | undefined
 const controlled = new Map<number, Identity>()
 const raisedForTakeover = new Set<number>()
 const hasController = (win: number) => [...controlled.values()].some((p) => p.win === win)
@@ -106,6 +116,8 @@ export const taskTabs = () => members.size
 // Session recovery may restore only previously bound tab/group pairs.
 // Group names and colors are cosmetic and never confer ownership.
 export function recoverMembers(pages: Identity[], human: Identity[] = []) {
+  if (selection) cancelInput(selection.page)
+  selection = undefined
   members.clear()
   controlled.clear()
   raisedForTakeover.clear()
@@ -126,6 +138,7 @@ async function identity(
   const win = await chrome.windows.get(page.win, { populate: true })
   const tabs = win.tabs
   const anchor = tabs?.find((tab) => tab.id === page.anchor)
+  const active = tabs?.find((t) => t.active)
   const tab = 'tab' in page ? tabs?.find((t) => t.id === page.tab) : anchor
   if (
     win.id !== page.win ||
@@ -138,7 +151,7 @@ async function identity(
     anchor.discarded ||
     !tab ||
     ('tab' in page && (members.get(page.tab) !== page || retired.has(page))) ||
-    !tabs.some((t) => t.active) ||
+    !active ||
     tabs.length !== members.size + (blank === undefined ? 1 : 2) ||
     tabs.some((t) => {
       if (t.windowId !== page.win || t.pinned || t.id === undefined) return true
@@ -165,8 +178,8 @@ async function identity(
   }
   // Select tabs inside the task window only. Never replace a live preview
   // or a human's tab, even if they minimized it during a handoff.
-  const canSelect = (!visible || anchor.active) && !hasController(page.win)
-  return { tab, visible, minimized, canSelect }
+  const canSelect = !selection && (!visible || anchor.active) && !hasController(page.win)
+  return { tab, active, visible, minimized, canSelect }
 }
 
 async function ownAnchor(slot: Slot) {
@@ -398,7 +411,7 @@ export async function prepareSlot(automatic = false) {
     if (!slot) {
       const candidates = await idleWindows()
       if (!candidates.length) {
-        await park(await createSlot())
+        await park(await createSlot(await checkWindowLimit()))
         return
       }
       await refresh(candidates, ++revision)
@@ -423,8 +436,43 @@ async function checkWindowLimit(candidate?: number) {
   return before
 }
 
-async function createSlot(): Promise<Slot> {
-  const before = await checkWindowLimit()
+// Only a deliberate recovery in the dashboard can retire a stale reservation.
+// Do not inspect, navigate, minimize or close the former window or any of its tabs.
+// A real standby (even a moved one) still blocks recovery, as does a pending creation.
+async function orphanedWindow() {
+  const [windows, { taskWindowId }, contexts] = await Promise.all([
+    chrome.windows.getAll(),
+    chrome.storage.local.get('taskWindowId'),
+    chrome.runtime.getContexts({ contextTypes: ['TAB'], frameIds: [0] }),
+  ])
+  const idle = chrome.runtime.getURL('idle.html')
+  if (
+    slot ||
+    members.size ||
+    opening !== undefined ||
+    !Number.isSafeInteger(taskWindowId) ||
+    !windows.some((w) => w.id === taskWindowId && w.type === 'normal' && !w.incognito) ||
+    contexts.some((c) => !c.documentUrl || c.documentUrl.split(/[?#]/, 1)[0] === idle)
+  )
+    return
+  return { win: taskWindowId, windows }
+}
+
+export function planWindowRecovery() {
+  return withStrip(async () => {
+    const previous = await orphanedWindow()
+    if (!previous) return
+    return (valid: () => boolean) =>
+      withStrip(async () => {
+        const current = await orphanedWindow()
+        if (!current || current.win !== previous.win || !valid()) throw Error('stale')
+        // Keep the reservation until Chrome has actually created a new window.
+        await park(await createSlot(current.windows))
+      })
+  })
+}
+
+async function createSlot(before: chrome.windows.Window[]): Promise<Slot> {
   const focused = before.find((w) => w.focused)
   const url = chrome.runtime.getURL('idle.html') + '?slot=' + random(12)
   const win = await chrome.windows.create({
@@ -491,19 +539,86 @@ async function check(page: Identity, origin: string, displayOnly = false) {
   return state
 }
 
-// Run under withStrip. Selecting a tab can change its document, trigger a
-// redirect or race a takeover. Check the actual tab again before dispatch.
-async function selectForCommand(page: Identity, origin: string, guard: Guard) {
-  guard()
-  const state = await check(page, origin)
-  guard()
-  if (state.tab.active || !state.canSelect) return state.tab.url
-  await chrome.tabs.update(page.tab, { active: true })
-  guard()
-  const selected = await check(page, origin)
-  guard()
-  if (!selected.tab.active) throw new Unsafe('loading')
-  return selected.tab.url
+// Some empty applications paint only once their tab is selected. Real mouse
+// gestures also need a stable selection. Neither may raise a window or borrow
+// the tab of a live preview. Do not hold the dispatch queue across the work.
+async function withSelection<T>(
+  page: Identity,
+  origin: string,
+  guard: Guard,
+  href: string | undefined,
+  work: (verify: () => Promise<boolean>) => Promise<T>,
+): Promise<{ issue: PageIssue } | { value: T }> {
+  const token = { page }
+  let previous: { tab: number; owner?: Identity; url: string } | undefined
+  let minimized = false
+  const verify = async () => {
+    guard()
+    const state = await check(page, origin)
+    guard()
+    if (!agentTab(page, state.tab) || (href && state.tab.url !== href)) throw new Unsafe('scope')
+    return (
+      selection === token &&
+      state.tab.active &&
+      (!minimized || !state.visible) &&
+      !hasController(page.win)
+    )
+  }
+  try {
+    const issue = await withStrip(async (): Promise<PageIssue | undefined> => {
+      guard()
+      const state = await check(page, origin)
+      guard()
+      if (hasController(page.win)) return 'handoff_in_use'
+      if (selection) return 'foreground_busy'
+      if (state.tab.active && !href) return 'needs_preview'
+      if (!state.tab.active) {
+        if (state.visible) return 'preview_in_use'
+        const tab = state.active
+        if (tab.id === undefined) throw new Unsafe('moved')
+        if (!tab.url || tab.pendingUrl) return 'foreground_busy'
+        const owner = members.get(tab.id)
+        if (tab.id !== page.anchor && (!owner || !agentTab(owner, tab))) return 'foreground_busy'
+        previous = { tab: tab.id, owner, url: tab.url }
+      }
+      minimized = !state.visible
+      selection = token
+      if (previous) await chrome.tabs.update(page.tab, { active: true })
+      if (!(await verify())) return 'foreground_busy'
+      return
+    })
+    if (issue) return { issue }
+    return { value: await work(verify) }
+  } finally {
+    if (selection === token)
+      await withStrip(async () => {
+        if (selection !== token) return
+        try {
+          if (!previous || hasController(page.win)) return
+          // Restoration changes selection only, never a URL. A user switch,
+          // takeover, moved group, closed tab or new foreground takes priority.
+          const { tab, owner } = previous
+          const { win, anchor, url } = page
+          const [state] = await Promise.all([identity(owner ?? { win, anchor, url }), ownAnchor(page)])
+          if (
+            selection !== token ||
+            hasController(win) ||
+            state.active.id !== page.tab ||
+            !agentTab(page, state.active) ||
+            state.tab.id !== tab ||
+            state.tab.url !== previous.url ||
+            state.tab.pendingUrl ||
+            (owner && !agentTab(owner, state.tab))
+          )
+            return
+          await chrome.tabs.update(tab, { active: true })
+        } catch {
+          // A failed restore cannot change the outcome of an input already sent.
+        } finally {
+          if (selection === token) selection = undefined
+        }
+      })
+  }
 }
 
 export function checkStrip(page: Identity, origin: string) {
@@ -608,6 +723,10 @@ async function begin(url: string, guard: Guard, title: string) {
 async function reveal(page: Identity, guard: Guard) {
   const [state] = await Promise.all([identity(page, 'manual'), ownAnchor(page)])
   guard()
+  if (selection) {
+    cancelInput(selection.page)
+    selection = undefined
+  }
   if (!state.tab.active) {
     await chrome.tabs.update(page.tab, { active: true })
     const [selected] = await Promise.all([identity(page, 'manual'), ownAnchor(page)])
@@ -670,6 +789,10 @@ export const browser: PageBridge = {
   async check(page, origin) {
     await withStrip(() => check(page, origin))
   },
+  async render(page, origin, guard, wait) {
+    const result = await withSelection(page, origin, guard, undefined, async () => wait())
+    return 'issue' in result ? result.issue : 'needs_preview'
+  },
   close(page, origin, guard, discardRedirect = false) {
     return withStrip(async () => {
       // Closing an owned tab requires its live binding and original grant,
@@ -705,10 +828,12 @@ export const browser: PageBridge = {
     const reading = input.mode === 'read' || input.mode === 'check' || input.mode === 'receipt'
     if (!reading && !documentId) throw new Unsafe('scope')
     const { pending, initialUrl } = await withStrip(async () => {
-      const initialUrl = await selectForCommand(page, input.origin, guard)
       guard()
-      // Start the injection before another task selects its own tab. Wait
-      // outside the strip queue so a slow renderer cannot block another tab.
+      const { tab } = await check(page, input.origin)
+      guard()
+      const initialUrl = tab.url
+      // Dispatch by exact tab and document, independently of selection.
+      // Wait outside the strip queue so slow pages cannot stall other tasks.
       const pending = withinDeadline(
         chrome.scripting.executeScript({
           target: documentId
@@ -792,57 +917,56 @@ export const browser: PageBridge = {
         throw new Unsafe('scope')
       // Attach only after the unprivileged page preflight. Bind each step to
       // this document and task, including after the warning bar changes layout.
-      const verify = async () => {
-        guard()
-        const { tab } = await check(page, input.origin)
-        guard()
-        if (!agentTab(page, tab) || tab.url !== initialUrl) throw new Unsafe('scope')
-      }
-      await verify()
-      let guardedUntil: number | undefined
-      const result = await drivePointer(
-        page,
-        input.mode,
-        async (pointerPhase, deadline) => {
-          await verify()
-          const [frame] = await chrome.scripting.executeScript({
-            target: { tabId: page.tab, documentIds: [documentId] },
-            world: 'ISOLATED',
-            injectImmediately: true,
-            func: executeBound,
-            args: [{ ...input, checkOwnership: true, pointerPhase, deadline }],
-          })
-          if (
-            frame?.frameId !== 0 ||
-            frame.documentId !== documentId ||
-            !frame.result ||
-            frame.result.code === 'scope'
-          )
-            throw new Unsafe('scope')
-          if (frame.result.guarded) guardedUntil = deadline
-          return frame.result
-        },
-        guard,
-      ).finally(async () => {
-        // A canceled or interrupted gesture must not leave a pending release.
-        // This cleanup can only revoke a grant in the same isolated document.
-        if (guardedUntil === undefined) return
-        await chrome.scripting
-          .executeScript({
-            target: { tabId: page.tab, documentIds: [documentId] },
-            world: 'ISOLATED',
-            injectImmediately: true,
-            func: (until: number, hover: boolean) => {
-              const locks = globalThis as typeof globalThis & {
-                [key: symbol]: import('./strip.js').InputShield | undefined
-              }
-              locks[Symbol.for('Tabnip.inputShield')]?.close(until, hover)
-            },
-            args: [guardedUntil, input.mode === 'hover'],
-          })
-          .catch(() => {})
+      const mode = input.mode
+      const attempt = await withSelection(page, input.origin, guard, initialUrl, async (verify) => {
+        let guardedUntil: number | undefined
+        return drivePointer(
+          page,
+          mode,
+          async (pointerPhase, deadline) => {
+            if (!(await verify())) return { ok: false, code: 'blocked', issues: ['foreground_busy'] }
+            const [frame] = await chrome.scripting.executeScript({
+              target: { tabId: page.tab, documentIds: [documentId] },
+              world: 'ISOLATED',
+              injectImmediately: true,
+              func: executeBound,
+              args: [{ ...input, checkOwnership: true, pointerPhase, deadline }],
+            })
+            if (
+              frame?.frameId !== 0 ||
+              frame.documentId !== documentId ||
+              !frame.result ||
+              frame.result.code === 'scope'
+            )
+              throw new Unsafe('scope')
+            if (frame.result.guarded) guardedUntil = deadline
+            if (!(await verify())) return { ok: false, code: 'blocked', issues: ['foreground_busy'] }
+            return frame.result
+          },
+          guard,
+        ).finally(async () => {
+          // A canceled or interrupted gesture must not leave a pending release.
+          // This cleanup can only revoke a grant in the same isolated document.
+          if (guardedUntil === undefined) return
+          await chrome.scripting
+            .executeScript({
+              target: { tabId: page.tab, documentIds: [documentId] },
+              world: 'ISOLATED',
+              injectImmediately: true,
+              func: (until: number, hover: boolean) => {
+                const locks = globalThis as typeof globalThis & {
+                  [key: symbol]: import('./strip.js').InputShield | undefined
+                }
+                locks[Symbol.for('Tabnip.inputShield')]?.close(until, hover)
+              },
+              args: [guardedUntil, input.mode === 'hover'],
+            })
+            .catch(() => {})
+        })
       })
       guard()
+      const result: PageOutput =
+        'issue' in attempt ? { ok: false, code: 'blocked', issues: [attempt.issue] } : attempt.value
       return {
         ...result,
         documentId,
@@ -852,8 +976,10 @@ export const browser: PageBridge = {
     }
     if (input.mode === 'open' && done.result.ok && url) {
       await withStrip(async () => {
-        await selectForCommand(page, input.origin, guard)
         guard()
+        const { tab } = await check(page, input.origin)
+        guard()
+        if (tab.url !== initialUrl) throw new Unsafe('scope')
         await chrome.tabs.update(page.tab, { url })
       })
     }

@@ -1,4 +1,5 @@
 import { day as dayMs, defaults, retention } from './limits.js'
+import { favicon } from './favicon.js'
 import { primaryAction } from './dashboard-feed.js'
 import {
   button,
@@ -22,27 +23,6 @@ import type { ArchiveRow, LiveRow, RecordedStep, SettingsState, TaskLabel } from
 type Send = (message: Record<string, unknown>) => void
 type Action = NonNullable<ReturnType<typeof primaryAction>> | 'stop'
 
-function favicon(domain: string) {
-  const site = domain.startsWith('http://') ? domain : 'https://' + domain
-  const box = node('span', 'favicon')
-  box.setAttribute('aria-hidden', 'true')
-  const image = node('img')
-  image.alt = ''
-  image.loading = 'lazy'
-  image.width = image.height = 23
-  image.onerror = () =>
-    box.replaceChildren(
-      domain
-        .replace(/^http:\/\//, '')
-        .replace(/^www\./, '')
-        .charAt(0)
-        .toUpperCase(),
-    )
-  image.src = chrome.runtime.getURL('/_favicon/?pageUrl=' + encodeURIComponent(site + '/') + '&size=32')
-  box.append(image)
-  return box
-}
-
 function title(row: TaskLabel) {
   return row.name || row.domain
 }
@@ -50,9 +30,7 @@ function title(row: TaskLabel) {
 function identity(row: TaskLabel) {
   const text = node('span', 'identity')
   const name = node('bdi', 'name', title(row))
-  const sub = [row.agent, row.domain !== name.textContent ? row.domain : '']
-    .filter(Boolean)
-    .join('  ·  ')
+  const sub = row.domain !== name.textContent ? row.domain : ''
   name.title = name.textContent ?? ''
   const meta = node('bdi', 'meta', sub)
   meta.title = sub
@@ -132,7 +110,9 @@ function activeCard(
     const op = primaryAction(row)
     const changed =
       prior?.round !== row.round || !prior || primaryAction(prior) !== op || locale !== language
-    if (prior && (prior.name !== row.name || prior.agent !== row.agent)) {
+    if (prior && prior.domain !== row.domain)
+      toggle.querySelector('.favicon')!.replaceWith(favicon(row.domain))
+    if (prior && (prior.name !== row.name || prior.domain !== row.domain)) {
       const next = identity(row)
       text.replaceWith(next)
       text = next

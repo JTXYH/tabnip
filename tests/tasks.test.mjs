@@ -108,6 +108,30 @@ test('simultaneous starts reserve capacity before the first async save and free 
   assert.equal(f.tasks.status().taskCount, maxTasks)
 })
 
+test('shared X sign-in reserves one interactive task across aliases, starts and handoffs', async (t) => {
+  for (const mode of ['auto', 'ask']) {
+    const f = setup(t, mode)
+    const start = (who, url, interact = true) =>
+      f.cmd(who, 'start', { url, summary: 'Check account', interact })
+    const [first, other] = await Promise.all([
+      start(a, 'https://x.com/first'),
+      start(b, 'https://www.twitter.com/second'),
+    ])
+    assert.ok(first.ok)
+    assert.equal(other.code, 'busy')
+    assert.deepEqual(other.issues, ['shared_session'])
+    assert.equal(f.get(b), undefined)
+    assert.ok((await start(c, 'https://www.x.com/read', false)).ok)
+    assert.ok((await f.start(b)).ok)
+    await f.cmd(b, 'stop')
+    if (mode === 'ask') assert.ok((await f.intent(a, 'approve')).ok)
+    assert.ok((await f.intent(a, 'take')).ok)
+    assert.equal((await start(b, 'https://mobile.x.com:8443/')).code, 'busy')
+    await f.cmd(a, 'stop')
+    assert.ok((await start(b, 'https://twitter.com:8443/')).ok)
+  }
+})
+
 test('unlimited tasks survive a lower cap and can all receive an explicit duration edit', async (t) => {
   const f = setup(t, 'ask')
   const owners = Array.from({ length: 17 }, client)
@@ -706,6 +730,11 @@ test('card status is opt-in and cannot leak page or input data even when history
   const c = await cardStatus(f)
   assert.equal(c.card.latest, 'fill')
   assert.equal(c.card.count, 3)
+  assert.deepEqual(c.card.recent, [
+    [1, 'open'],
+    [2, 'read'],
+    [3, 'fill'],
+  ])
   assert.equal(c.card.handoff, undefined)
   assert.doesNotMatch(
     JSON.stringify(c.card),
@@ -715,6 +744,34 @@ test('card status is opt-in and cannot leak page or input data even when history
   assert.equal((await f.cmd(a, 'cardTake', { round: c.round, handoff: random(16) })).code, 'stale')
   assert.equal((await f.cmd(a, 'handoff', { reason: 'other', seconds: 2, card: {} })).code, 'request')
   assert.equal(f.get(a).task.phase, 'running')
+})
+
+test('a task records its last five action runs in memory, including repeated reads between polls', async (t) => {
+  const f = setup(t)
+  await Promise.all([f.start(a), f.start(b)])
+  for (let i = 0; i < 3; i++) {
+    await f.read(a)
+    const field = (await f.read(a)).page.controls[0]
+    assert.equal(
+      (await f.cmd(a, 'fill', { ref: field.ref, value: 'sample', action: 'entry-' + i })).ok,
+      true,
+    )
+  }
+  const before = (await cardStatus(f)).card
+  assert.equal(before.count, 10)
+  assert.deepEqual(before.recent, [
+    [4, 'fill'],
+    [5, 'read'],
+    [7, 'fill'],
+    [8, 'read'],
+    [10, 'fill'],
+  ])
+  await f.read(a)
+  assert.equal(before.recent.length, 5)
+  assert.equal(before.recent[0][0], 4)
+  assert.deepEqual((await cardStatus(f, b)).card.recent, [[1, 'open']])
+  assert.ok(!JSON.stringify([...f.saved.values()]).includes('recent'))
+  assert.equal((await f.cmd(a, 'status')).card, undefined)
 })
 
 test('a card can reveal only its own running page once without changing ownership or references', async (t) => {

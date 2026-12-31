@@ -37,7 +37,7 @@ npm test
 npm run test:bridge
 ```
 
-These checks use local fixtures and do not start Chrome. Browser tests are [separate and opt-in](docs/testing.md#optional-browser-fixture). Use an isolated test profile and a local sample page. If you change the card, check the [approval and handoff flow](docs/testing.md#chat-card) and report real-client observations separately.
+These checks use local fixtures and do not start Chrome. Browser tests are [separate and opt-in](docs/testing.md#optional-browser-fixture). Use an isolated test profile and a local sample page. If you change the card, check the [approval and handoff flow](docs/testing.md#codex-chat-card) and report real-client observations separately.
 
 ### Pull requests
 

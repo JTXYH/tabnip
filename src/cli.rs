@@ -84,8 +84,8 @@ fn help() {
         ),
         (
             "read TASK [OFFSET]",
-            "Get redacted text and fresh controls",
-            "读取脱敏内容和新的控件编号",
+            "Read visible text and get fresh controls",
+            "读取可见原文和新的控件编号",
         ),
         (
             "links TASK | media TASK",
@@ -211,6 +211,22 @@ fn message(code: &str, locale: &str) -> &'static str {
             "CDP input blocked. Check the target and Chrome permissions. Respect cancellation. Do not retry or switch input methods.",
             "CDP 操作受阻，请检查控件和 Chrome 权限。若已取消请停止，不要重试或换方式补点。",
         ),
+        "preview_in_use" => (
+            "Another tab is being viewed. Leave that preview in place. Read this task again when the window is free.",
+            "任务窗口正在显示其他标签页。保留当前预览，窗口空闲后先重新读取本任务。",
+        ),
+        "handoff_in_use" => (
+            "A person is using the task window. Keep their tab selected and check this task again after return.",
+            "有人正在接管任务窗口，已保留对方的标签页。交还后请先核对本任务。",
+        ),
+        "foreground_busy" => (
+            "Tab selection is busy or changed. Check the task and obtain fresh references before another action.",
+            "任务标签正在被使用或已切换。请稍后核对页面并重新获取控件引用。",
+        ),
+        "shared_session" => (
+            "Another task is using this shared sign-in. Finish that work first, then verify the account before editing.",
+            "已有任务在使用同一登录会话。请等它结束，操作前重新核对当前账号。",
+        ),
         "ambiguous" => (
             "Multiple matches. Check refs TASK FILTER and verify the target.",
             "匹配到多个控件。用 refs TASK 筛选词 查看候选项，核对目标。",
@@ -278,6 +294,18 @@ fn message(code: &str, locale: &str) -> &'static str {
         "empty_page" => (
             "The document is ready but the current view has no readable text or controls.",
             "页面已就绪，当前视图暂时没有可读文字或控件。",
+        ),
+        "unreadable_dialog" => (
+            "The dialog has no readable text or named controls yet. Retry only the read after it loads.",
+            "当前弹窗没有可读文字或可识别的控件。请等弹窗加载后只重试读取。",
+        ),
+        "restricted_frame" => (
+            "No readable content. An embedded document is inaccessible, cross-origin or sandboxed.",
+            "没有读到有效内容。页面中的内嵌文档无法访问、跨域或受到沙箱限制。",
+        ),
+        "hidden_content" => (
+            "Only hidden content or unnamed controls were found. Check the active dialog or editor.",
+            "只发现隐藏内容或无名控件，请检查当前弹窗或编辑器是否可见。",
         ),
         "offline" => (
             "Open Chrome and connect the extension.",
@@ -976,7 +1004,7 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
     Ok(reply)
 }
 
-// Older protocol-v1 workers ignore focus. Project their already-redacted
+// Older protocol-v1 workers ignore focus. Project their visible
 // page locally as well. Never print a full page or retry the read for a ref:
 // a new read would invalidate every previously returned control.
 fn focused_reply(args: &Value, reply: &Value) -> Result<Value> {
@@ -1257,7 +1285,20 @@ pub fn run(args: &[String]) -> ExitCode {
             [.., step] if step["op"] == "click" => step,
             _ => &reply,
         };
+        let issue = reply["issues"]
+            .as_array()
+            .and_then(|v| v.last())
+            .and_then(Value::as_str);
         let hint_code = match (code, command[0]) {
+            ("busy", _) if issue == Some("shared_session") => "shared_session",
+            ("blocked" | "hidden_page", _)
+                if matches!(
+                    issue,
+                    Some("preview_in_use" | "handoff_in_use" | "foreground_busy")
+                ) =>
+            {
+                issue.unwrap()
+            }
             ("dispatched", "enter" | "fill") => "terminal_dispatch",
             ("busy", "install" | "switch-extension" | "uninstall" | "forget") => "maintenance_busy",
             ("busy", "start") => "start_busy",

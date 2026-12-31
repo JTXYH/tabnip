@@ -154,8 +154,8 @@ test('URL validation, commands, summaries and locale fallbacks', () => {
   for (const v of ['zh-CN', 'ZH_tw', 'zh-Hant', 'zh']) assert.equal(lang(v), 'zh')
   for (const v of ['en', 'ja', 'it-IT', 'zhh']) assert.equal(lang(v), 'en')
   assert.ok(safeSummary('查找公开文档'))
-  for (const s of ['https://private.test', 'token=private', '\u202Ehidden', ' '.repeat(3)])
-    assert.ok(!safeSummary(s))
+  for (const s of ['https://private.test', 'token=private', '订单号 123456']) assert.ok(safeSummary(s))
+  for (const s of ['\u202Ehidden', ' '.repeat(3), 'x'.repeat(97)]) assert.ok(!safeSummary(s))
   for (const raw of [
     null,
     [],
@@ -1311,6 +1311,30 @@ test('Pin checks discard evidence after navigation, a replaced document or loss 
   }
 })
 
+test('an unreadable dialog retries without exposing placeholder refs or suspending the task', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+  const f = setup(t)
+  await f.ready()
+  for (const unreadable of ['restricted_frame', 'unreadable_dialog', 'hidden_content']) {
+    f.pages.execute = async () => ({
+      ok: true,
+      documentId: 'document-1',
+      unreadable,
+      issues: ['background'],
+      page: { ...sample, text: '', controls: [{ role: 'file', label: 'file', ref: 'placeholder' }] },
+    })
+    const pending = f.cmd('read', { offset: 0 })
+    await new Promise(setImmediate)
+    t.mock.timers.tick(protocolLimits.batchOverheadMs)
+    const reply = await pending
+    assert.equal(reply.code, unreadable)
+    assert.deepEqual(reply.issues, ['background'])
+    assert.equal(reply.ok, false)
+    assert.equal(reply.page, undefined)
+    assert.equal(reply.state, 'running')
+  }
+})
+
 test('ready but empty views report visibility separately from pending navigation', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
   const f = setup(t)
@@ -1349,6 +1373,65 @@ test('ready but empty views report visibility separately from pending navigation
   await new Promise(setImmediate)
   assert.equal((await f.click('take')).state, 'human')
   assert.equal((await pending).code, 'stale')
+})
+
+test('only the same persistently empty hidden document gets one paint attempt per read', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+  const f = setup(t)
+  await f.ready()
+  let paint = 0,
+    selected = false,
+    trigger = 'ready'
+  const seen = []
+  f.pages.execute = async (_, input) => {
+    assert.equal(input.mode, 'read')
+    seen.push(selected)
+    return {
+      ok: true,
+      documentId: 'document-1',
+      visibility: 'hidden',
+      page: { ...sample, text: selected ? 'Content after selection' : '', controls: [] },
+      ...(trigger === 'filtered' ? { filteredOut: true } : {}),
+    }
+  }
+  f.pages.render = async (_, origin, guard, wait) => {
+    guard()
+    paint++
+    if (trigger === 'busy') return 'handoff_in_use'
+    selected = true
+    try {
+      await wait()
+    } finally {
+      selected = false
+    }
+    return 'needs_preview'
+  }
+  const tick = async (n) => {
+    await new Promise(setImmediate)
+    t.mock.timers.tick(n)
+    await new Promise(setImmediate)
+  }
+  const reading = f.cmd('read', { offset: 0 })
+  await tick(protocolLimits.readRetryMs)
+  await tick(protocolLimits.readRetryMs)
+  assert.equal((await reading).page.text, 'Content after selection')
+  assert.equal(selected, false)
+  assert.equal(paint, 1)
+  assert.deepEqual(seen, [false, false, true])
+  trigger = 'busy'
+  const busy = f.cmd('read', { offset: 0 })
+  await tick(protocolLimits.readRetryMs)
+  await tick(protocolLimits.readRetryMaxMs)
+  await tick(protocolLimits.batchOverheadMs)
+  const failed = await busy
+  assert.equal(failed.code, 'hidden_page')
+  assert.deepEqual(failed.issues, ['background', 'handoff_in_use'])
+  assert.equal(failed.state, 'running')
+  assert.equal(paint, 2)
+  trigger = 'filtered'
+  assert.ok((await f.cmd('read', { offset: 0, filter: 'missing', focus: 'refs' })).ok)
+  assert.equal(paint, 2)
+  assert.deepEqual(f.worker.task.actions, [])
 })
 
 test('a step after a fast navigation waits for its own tab and never repeats the click', async (t) => {

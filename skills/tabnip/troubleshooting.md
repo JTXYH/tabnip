@@ -6,35 +6,42 @@
 - On `connected`, keep using that environment within the permissions granted for each command. For an existing task, check `tabnip status TASK` before resuming. Never replay a command that may have reached Chrome.
 - Only after confirming the profile is offline, ask the user to click **Connect** in Chrome, then check **Connection** in the Mac app. A new profile requires the user to click **Confirm pairing** in Chrome within two minutes. Stop viewing the screen while they confirm. Reconnect if it expires.
 - If moving the extension changed its ID, have the user finish all tasks, disconnect all profiles and review both IDs under **Connection → Chrome Extension → Change Extension**.
-- Tabnip opens at most one task window per Chrome profile. If it cannot verify the existing window, check `tabnip status` and ask the user to recover that window. Leave personal and stopped tabs alone. Starting more tasks won’t open another window.
+- Tabnip opens at most one task window per Chrome profile. If it cannot verify the existing window, check `tabnip status` and ask the user to recover that window. Leave personal and stopped tabs alone. Starting more tasks won’t open another window. If the standby page vanished and no tasks remain, the dashboard can offer **Prepare window now → Prepare new window**. This keeps the original window and its tabs intact. Never stop someone else’s task to enable recovery.
 - For a stalled return, check `status TASK`, use one `wait TASK` if needed or have the user click **Connection → Confirm Return**. Resume only on `running`.
 
-## Chat card
+## Progress card
 
-- Missing card? Keep the original task. Give text updates and check tool availability in the current chat. A shell cannot post to a conversation on its own. Never switch profiles or start another task to get a card.
+- Missing card? Check support for inline MCP Apps. An ended list collapses automatically. Use its arrow to review previous tasks. Keep the original task. Give text updates and check tool availability in the current chat. A shell cannot post to a conversation on its own. Never switch profiles or start another task to get a card.
 - In Codex, compare `codex mcp get tabnip_card` in the affected project and outside any project. If the service only exists in a project, an authorized setup can add it to the user's `config.toml` under `CODEX_HOME` (default `~/.codex`). Preserve local overrides. Check the current chat for `tabnip_card_show` separately.
 - Verify the client supports MCP Apps. The local stdio command is `node` (22.14+), with the argument `/Applications/Tabnip.app/Contents/Resources/card/mcp.mjs`. Adjust the app path if needed. If `tabnip_card_show` is missing or takes no arguments, reload `tabnip_card` in the client. Change settings only with permission. The service reads from `"$HOME/Library/Application Support/Tabnip/tabnip"` even without a shell shortcut.
 - Separate cards? Check whether the latest `tabnip_card_show` schema supports `group`, and whether the CLI returned the same `progressCard.arguments.group` in this chat. Codex supplies `CODEX_THREAD_ID` when available. Other clients can pass a unique random `TABNIP_CARD_CHAT` (32 lowercase hexadecimal characters) to the CLI for each chat. Never set a shared value at user or project level. Without a valid chat ID, keep one card per task.
-- On reconnect, check `tabnip status TASK` with the same profile. If the card session expired, call `tabnip_card_show` once with the complete original `progressCard.arguments` of an active task in the same group and chat. For an ungrouped task use its original `task` and `profile`. Never create a replacement or assume an ended task from a network error.
+- On reconnect, check `tabnip status TASK` with the same profile. If the card session expired and the user asked to restore it, call `tabnip_card_show` once with the complete original `progressCard.arguments` of an active task in the same group and chat. For an ungrouped task use its original `task` and `profile`. Never create a replacement or assume an ended task from a network error.
 - **Take over** appears only for an eligible handoff with an active waiter. Keep one waiter per task. If the user already has control, leave the page alone and wait for **Return** in Chrome. Verify `running` before resuming.
 
 ## Reading and acting
 
 | Result | Next step |
 | --- | --- |
-| `hidden_page` | The document is ready but hidden and empty. Use **Preview** and read again when nobody is viewing or controlling another task. |
+| `preview_in_use`, `handoff_in_use` or `foreground_busy` in `issues` | Another tab is being viewed, a person has control, or selection is busy. Keep the current task, wait for that window to be free and read again. Never replay ambiguous input. |
+| `busy` with `shared_session` | One X or Twitter interaction at a time per Chrome profile. Wait for the other work to finish and verify the account before editing. |
+| `hidden_page` | No readable content yet. When safe, Tabnip has already tried briefly selecting a persistently empty tab. Use **Preview** and read again when nobody is viewing or controlling another task. |
 | `empty_page` | The current view has no readable content. Try `find` or `read` beyond the viewport. |
+| `unreadable_dialog` | The active dialog has no readable text or usable controls. If it is still loading, retry only the read. Avoid clicking the opener again. |
+| `restricted_frame` | Only restricted embedded content is available. Cross-origin and sandboxed frames require takeover. |
+| `hidden_content` | Check the active view before reading again. A legacy overlay with a focused, reachable editor and separate backdrop can be detected even with a stale visibility flag. Never click a background control to dismiss it. |
 | `blocked` | Check for an overlay or disabled control. For expressions, find the editor with `refs TASK textbox` and use `fill` on the editor reference. |
 | `terminal_unavailable` | A terminal may still be drawing or expose no readable buffer. Read only after a natural update or use takeover. Never press Enter to force a repaint. |
 | `version` on a requested CDP click | Check that the CLI, native host and Chrome extension come from the same build. |
 | `stale` | Check the current result. A batch can detect old evidence before clicking. |
 | `timeout` or `unknown` | Check `status TASK` and inspect the page only if running. An unknown result alone does not mean the connection dropped. Never replay a possible submission. |
 
+Some failed reads and fills return `issues`. For instance, `editor_exposed` with `editor_parent_hidden` indicates that a rendered editor is inside a region marked hidden. Check the current view. Respect `covered`, `focus_moved`, `protected_region` and `input_cancelled`. Never use these diagnostics as control references or as a reason to resend an action.
+
 Use `hover` to reveal a menu on a button or same-origin link, `click` to activate a control, `fill` for text (JSON `\n` for line breaks), and `select` for an exact option, `checked` or `unchecked`. Radios accept only `checked`. Pass values to standalone `fill TASK REF ID` or `select TASK REF ID` via stdin. Older extensions support only local filtering of the returned page. Follow `next` for more refs.
 
 Icon labels can come from SVG titles or a recognized `+` shape. Get fresh refs and confirm the target first. Tabnip uses Chrome’s `debugger` permission for hover and some clicks on menu and tree items, menu triggers and SVG buttons without visible text. It releases the connection after each gesture. If Chrome cancels or blocks it, check task status and the page. Respect cancellation. Never open a debugging port.
 
-`scroll TASK VIEW ID down` or `up` moves a page, region or same-origin frame. Only scrolling uses frame geometry. For `top`, `bottom`, `none`, `ambiguous`, `unavailable` or `scroll_unchanged`, inspect again. A boundary needs no handoff.
+`scroll TASK VIEW ID down` or `up` moves a page, region or same-origin frame. For `top`, `bottom`, `none`, `ambiguous`, `unavailable` or `scroll_unchanged`, inspect again. A boundary needs no handoff.
 
 If a protected page ignores your mouse, choose **Take over** in the task bar or Chrome popup. Wait for human control before entering data. Choose **Return** when finished.
 

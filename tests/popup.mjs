@@ -56,14 +56,17 @@ export async function popup(ctx, worker, out) {
     )
     assert.ok(clip.width <= 400 && clip.height <= 580)
     if (await read('document.body.matches(".list-view, [data-phase=idle]")')) {
-      assert.equal(clip.width, 400)
+      assert.equal(clip.width, 364)
       assert.equal(await read('getComputedStyle(document.body).borderRadius'), '0px', filename)
       assert.ok(
         await read(`(() => {
-          const cards = document.querySelectorAll("#overview > .tile, #panel:not([hidden])")
-          return cards.length > 0 && [...cards].every(el => getComputedStyle(el).borderRadius === "14px")
+          const rows = document.querySelectorAll("#overview > .tile")
+          return !document.getElementById("setupAutomatic") &&
+            !document.querySelector("#panel:not([hidden])") &&
+            document.querySelector("header").offsetWidth === document.body.offsetWidth &&
+            [...rows].every(el => getComputedStyle(el).borderRadius === "0px" && el.querySelector(".favicon"))
         })()`),
-        filename + ': task, idle and sharing cards must keep their rounded corners',
+        filename + ': the popup must use a single full-width surface with site icons',
       )
       assert.ok(
         await read(
@@ -73,16 +76,17 @@ export async function popup(ctx, worker, out) {
       )
       assert.ok(
         await read(`[...document.querySelectorAll(".controls button, #actions button")]
+          .filter(b => b.getClientRects().length)
           .every(b => b.offsetHeight >= 24 && b.scrollWidth <= b.clientWidth && b.scrollHeight <= b.clientHeight)`),
         filename + ': each action needs readable text and a usable target',
       )
     }
     if (await read('document.body.classList.contains("list-view")')) {
-      assert.equal(await read('document.querySelector("header").offsetHeight'), 40, filename)
+      assert.equal(await read('document.querySelector("header").offsetHeight'), 52, filename)
       assert.ok(
         await read(`(() => {
           const header = document.querySelector("header").getBoundingClientRect()
-          const items = ["#taskCount", "#taskStatus", "#prefs"].map(s => document.querySelector(s))
+          const items = ["#manage", "#taskCount", "#prefs"].map(s => document.querySelector(s))
           const boxes = items.map(el => el.getBoundingClientRect())
           return boxes.every((box, i) =>
             box.width > 0 && box.height > 0 &&
@@ -92,7 +96,7 @@ export async function popup(ctx, worker, out) {
             items[i].scrollWidth <= items[i].clientWidth && items[i].scrollHeight <= items[i].clientHeight
           )
         })()`),
-        filename + ': task count, status and settings must fit on one line without overlap',
+        filename + ': wordmark, task count and settings must fit on one line without overlap',
       )
       assert.ok(
         await read(`(() => {
@@ -158,10 +162,17 @@ export async function popup(ctx, worker, out) {
     // Headless Chrome can keep a toolbar popup alive across a tab switch.
     // Reopen it to exercise the initial selection for a different active group.
     if (fresh && (await contexts()).length) {
-      await attach()
-      await read('setTimeout(() => window.close(), 0)')
+      let closed
+      try {
+        await attach()
+        await read('setTimeout(() => window.close(), 0)')
+      } catch (error) {
+        // Preview can close its own popup between getContexts and attach.
+        // Accept the race only if Chrome confirms that it really vanished.
+        closed = error
+      }
       for (let i = 0; i < 50 && (await contexts()).length; i++) await delay(20)
-      assert.equal((await contexts()).length, 0)
+      if ((await contexts()).length) throw closed ?? new Error('Previous popup is still open')
     }
     if (!(await contexts()).length)
       await worker.evaluate(

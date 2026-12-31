@@ -139,17 +139,13 @@
 
     <dialog id="preferences" aria-labelledby="title">
       <div class="heading">
-        <h2 id="title"><i class="icon tune"></i><span data-text="settings"></span></h2>
+        <h2 id="title" tabindex="-1" autofocus>
+          <i class="icon tune"></i><span data-text="settings"></span>
+        </h2>
         <button id="close" class="quiet square"><i class="icon close"></i></button>
       </div>
       <nav>
-        <button
-          id="generalTab"
-          aria-pressed="true"
-          aria-controls="general"
-          data-text="common"
-          autofocus
-        ></button>
+        <button id="generalTab" aria-pressed="true" aria-controls="general" data-text="common"></button>
         <button id="sitesTab" aria-pressed="false" aria-controls="sites">
           <span data-text="blocked"></span><span id="siteCount"></span>
         </button>

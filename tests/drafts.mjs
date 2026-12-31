@@ -174,7 +174,9 @@ async function localizedImages({ ctx, scenario, html, out }) {
       if (mode === 'conflict') {
         const uncertain = await cli('expect', '--resume', '1')
         assert.equal(uncertain.upload, 'unknown')
-        assert.doesNotMatch(JSON.stringify(uncertain), /(?:sample|other)\.png|blob:/)
+        assert.doesNotMatch(JSON.stringify(uncertain), /blob:/)
+        const current = JSON.stringify((await cli('read')).page)
+        assert.ok(current.includes('Edit sample.png') && current.includes('Remove other.png'))
         assert.equal((await cli('finish')).kept, true)
         await page.locator('[aria-label="Remove other.png"]').evaluate((el) => {
           el.setAttribute('aria-label', 'Remove sample.png')
@@ -186,7 +188,11 @@ async function localizedImages({ ctx, scenario, html, out }) {
         [true, 'attached', 1],
         JSON.stringify(result),
       )
-      assert.doesNotMatch(JSON.stringify([result, await cli('read')]), /sample\.png|blob:/)
+      assert.doesNotMatch(JSON.stringify(result), /sample\.png|blob:/)
+      const snapshot = JSON.stringify((await cli('read')).page)
+      assert.doesNotMatch(snapshot, /blob:/)
+      for (const label of labels)
+        assert.ok(snapshot.includes(label.replace('other.png', 'sample.png')), label)
       assert.deepEqual(
         await page.evaluate(() => {
           const img = document.querySelector('img')
@@ -476,17 +482,26 @@ export async function draftChecks({ ctx, scenario, html, image, out }) {
         title.value,
         description.value,
         altText.value,
-        destination.status,
+        destination.value,
         board.value,
         aiDisclosure.value,
         syntheticPerformer.value,
         syntheticPerformer.disabled,
       ],
-      ['Paper lake', 'Fold a boat\n\nSet it afloat', 'A blue boat', 'present', 'Art', true, false, true],
+      [
+        'Paper lake',
+        'Fold a boat\n\nSet it afloat',
+        'A blue boat',
+        'https://example.test/?token=private',
+        'Art',
+        true,
+        false,
+        true,
+      ],
     )
     assert.doesNotMatch(
       JSON.stringify(restored),
-      /private|pinimg|saved-draft|pinObject|pinAssetDigest|pinDraft|account-one/,
+      /private-draft|pinimg|saved-draft|pinObject|pinAssetDigest|pinDraft|account-one/,
     )
     assert.equal(restored.upload, 'unknown')
     await page.locator('main img').evaluate(async (img, src) => {

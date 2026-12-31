@@ -93,7 +93,7 @@ test('Pin creation uses the same controls as refs before publication, then the r
   assert.doesNotMatch(JSON.stringify(read(p)), /折纸船|Two folds|蓝色的纸船/)
 })
 
-test('Pin labels, aliases and nested drafts are scoped, loading, hidden, ambiguous and unsafe controls are never empty', (t) => {
+test('Pin labels and nested drafts are scoped, autocomplete does not change a field value', (t) => {
   const p = editorFixture(
     t,
     '<aside><input aria-label="Title" value="wrong"></aside><main data-test-id="pin-creation-form"><form data-test-id="pin-draft" aria-busy="true"><input placeholder="Add a title"><textarea aria-label="Tell everyone what your Pin is about"></textarea><div role="textbox" contenteditable="true" aria-label="Alt text">Boat</div><input aria-label="Link" type="url"></form></main>',
@@ -112,7 +112,9 @@ test('Pin labels, aliases and nested drafts are scoped, loading, hidden, ambiguo
   assert.equal(pin().title.reason, 'not_visible')
   title.hidden = false
   title.setAttribute('autocomplete', 'one-time-code')
-  assert.equal(pin().title.reason, 'redacted')
+  assert.equal(pin().title.status, 'empty')
+  title.value = 'Order 123456'
+  assert.equal(pin().title.value, title.value)
   title.removeAttribute('autocomplete')
   root.insertAdjacentHTML('beforeend', '<input aria-label="Title" value="Other">')
   assert.equal(pin().title.reason, 'ambiguous')
@@ -278,7 +280,8 @@ test('a saved Pin can mount its entire picture after the first second with no pl
   const result = await pending
   assert.deepEqual(result.pin.asset, { status: 'preview', id: assetId, width: 736, height: 980 })
   assert.ok(result.timing.probes > 1)
-  assert.doesNotMatch(JSON.stringify(result), /private|pinimg|sig=/)
+  assert.equal(result.pin.destination.value, 'https://example.test/?key=private')
+  assert.doesNotMatch(JSON.stringify(result), /private-draft|pinimg|sig=/)
 })
 
 test('a late Pin image cannot migrate to a replacement anonymous editor or another account', async (t) => {
@@ -336,8 +339,7 @@ test('generic reads use the bound ref and live value, without leaking draft valu
   input.value = ''
   assert.equal((await field('Name')).field.status, 'empty')
   assert.equal((await field('Post')).field.value, 'Hi\nThere')
-  assert.equal((await field('OTP')).field.reason, 'redacted')
-  assert.equal((await field('OTP')).ok, false)
+  assert.equal((await field('OTP')).field.value, 'sensitive')
   assert.equal((await field('Enabled')).field.value, false)
   const toggle = f.doc.querySelector('button')
   toggle.onclick = () => toggle.setAttribute('aria-checked', 'true')
@@ -1494,7 +1496,7 @@ function namedAttachment(f, labels, sample) {
 }
 
 const namedActions = ['Preview of sample.png', 'Edit sample.png', 'Remove sample.png']
-test('image name masking is local to a selection and survives invalidation without retaining authority', async (t) => {
+test('visible image labels remain literal when the original upload loses authority', async (t) => {
   const untouched = await harness(t, '<button>Edit sample.png</button><button>Edit other.png</button>')
   const { page } = await untouched.cmd('read', { offset: 0 })
   assert.deepEqual(
@@ -1505,7 +1507,9 @@ test('image name masking is local to a selection and survives invalidation witho
   const { img } = namedAttachment(f, namedActions)
   f.file.dispatchEvent(new f.w.Event('input'))
   img.alt = 'other.png'
-  assert.doesNotMatch(JSON.stringify(await f.cmd('read', { offset: 0 })), /(?:sample|other)\.png/i)
+  const read = await f.cmd('read', { offset: 0 })
+  assert.match(JSON.stringify(read.page), /sample\.png/)
+  assert.match(JSON.stringify(read.page), /other\.png/)
   assert.equal((await f.resume()).upload, 'unknown')
   assert.equal((await f.cmd('finish')).kept, true)
 })
@@ -1529,7 +1533,8 @@ for (const [id, labels, name = 'sample.png'] of [
       assert.equal(result.selected, 1)
       const readback = await f.cmd('read', { offset: 0 })
       assert.ok(readback.ok)
-      assert.ok(!JSON.stringify([result, f.saved(), readback]).includes(name))
+      assert.ok(!JSON.stringify([result, f.saved()]).includes(name))
+      for (const label of labels) assert.ok(JSON.stringify(readback.page).includes(label), label)
       assert.equal((await f.cmd('finish')).kept, false)
       assert.equal(f.closed(), 1)
       assert.deepEqual(f.events, ['change'])
@@ -1599,11 +1604,10 @@ test('named actions cannot mix editors, images, stale previews or filenames, eve
       f.notice.textContent = 'Image upload complete'
       const result = await f.resume()
       assert.equal(result.upload, 'unknown', why)
-      assert.doesNotMatch(
-        JSON.stringify([result, await f.cmd('read', { offset: 0 })]),
-        /(?:sample|other)\.png/i,
-        why,
-      )
+      // Timeout snapshots report exactly what the page showed. They
+      // neither establish attachment identity nor enter the stored task.
+      if (why === 'wrong edit') assert.ok(JSON.stringify(result.controls).includes('Edit other.png'))
+      assert.doesNotMatch(JSON.stringify(f.saved()), /(?:sample|other)\.png/i, why)
       assert.equal((await f.cmd('finish')).kept, true, why)
       assert.deepEqual(f.events, ['change'], why)
     }),
@@ -2325,7 +2329,7 @@ test('a page tab marked current is not an authenticated identity', async (t) => 
   assert.equal(r.outcome, 'timeout')
 })
 
-test('explicit field reads with sensitive accessible names or concealed chip lists do not manufacture empty or reveal data', async (t) => {
+test('explicit field reads keep visible values regardless of label and reject concealed chip lists', async (t) => {
   const f = await harness(
     t,
     '<label for="a">OTP</label><input id="a" value="code"><label for="b">验证码</label><input id="b" value="private"><section class="chip-editor"><input aria-label="Tags"><ul class="chips" hidden><li class="chip">Draft</li></ul></section>',
@@ -2334,9 +2338,14 @@ test('explicit field reads with sensitive accessible names or concealed chip lis
   assert.equal(page.controls.length, 3)
   for (const c of page.controls) {
     const r = await f.cmd('receipt', { detail: 'field', ref: c.ref })
+    if (c.label !== 'Tags') {
+      assert.equal(r.ok, true)
+      assert.equal(r.field.value, c.label === 'OTP' ? 'code' : 'private')
+      continue
+    }
     assert.equal(r.ok, false, c.label)
     assert.equal(r.field.status, 'unavailable', c.label)
-    assert.equal(r.field.reason, c.label === 'Tags' ? 'not_visible' : 'redacted', c.label)
+    assert.equal(r.field.reason, 'not_visible', c.label)
     assert.equal(r.field.value, undefined, c.label)
   }
 })

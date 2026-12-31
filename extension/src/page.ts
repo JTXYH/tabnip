@@ -8,6 +8,7 @@ import type {
   FieldReceipt,
   MediaInfo,
   MouseInput,
+  PageIssue,
   PinField,
   PinNavigation,
   PinReceipt,
@@ -114,6 +115,8 @@ export interface PageOutput extends TagReceipt, MouseInput {
   incompleteText?: boolean
   // Internal signal for an empty observation, not an authorization decision.
   visibility?: DocumentVisibilityState
+  unreadable?: 'restricted_frame' | 'unreadable_dialog' | 'hidden_content'
+  issues?: PageIssue[]
   // A filtered read can legitimately have zero matches on a nonempty page.
   filteredOut?: boolean
   page?: Snapshot
@@ -205,6 +208,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   }
   type Entry = {
     element: HTMLElement
+    scope?: ReadScope
     terminal?: Terminal
     model?: CodeEditor
     studioVideoId?: string
@@ -252,6 +256,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   type Cache = { view: string; href: string; entries: Map<string, Entry> }
   const isolated = globalThis as typeof globalThis & {
     __tabnipView?: Cache
+    __tabnipOverlay?: {
+      href: string
+      root: WeakRef<HTMLElement>
+      field: WeakRef<HTMLElement>
+      backdrop: WeakRef<Element>
+    }
     __tabnipDomClick?: {
       view: string
       href: string
@@ -271,7 +281,6 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     __tabnipSubmitted?: WeakMap<Element, { href: string; signature: string }>
     __tabnipStudio?: { view: string; href: string; id: string }
     __tabnipUpload?: UploadProof
-    __tabnipMaskImages?: true
     __tabnipPinSelection?: { view: string; account?: string }
     __tabnipDraft?: {
       probe: string
@@ -282,8 +291,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
   }
   const omittedTags = 'script,style,noscript,template,svg,canvas,iframe,object,embed,video,audio,option'
-  const hidden = '[hidden],[inert],[aria-hidden="true"]'
+  const hiddenAria = '[aria-hidden="true"]'
+  const hidden = '[hidden],[inert],' + hiddenAria
+  let exposedOverlay: HTMLElement | undefined
   const editor = '[contenteditable="true" i],[contenteditable=""],[contenteditable="plaintext-only" i]'
+  const designBody = (el: Element) =>
+    el === el.ownerDocument.body && el.ownerDocument.designMode === 'on'
   const actionTarget = [
     'button',
     'input',
@@ -310,64 +323,88 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   // A ref from a dialog must not follow the element into a different
   // dialog or the background page. Expose only the location flag.
   const dialogSelector = 'dialog,[role="dialog"],[role="alertdialog"]'
+  // DOM constructors belong to their own window. In particular a child
+  // password input must not fall through as a generic clickable element.
+  function isNode<T extends Node>(
+    node: Node | null | undefined,
+    type: { new (...args: never[]): T; name: string },
+  ): node is T {
+    if (node instanceof type) return true
+    const win = node?.ownerDocument?.defaultView
+    if (!win || win === window) return false
+    const local = (win as unknown as Record<string, typeof type>)[type.name]
+    return typeof local === 'function' && node instanceof local
+  }
   // Match the open shadow trees visited by refs. A control inherits its
   // host's visibility, busy state and modal boundary.
-  const closest = (el: HTMLElement, selector: string): Element | null => {
+  const closest = (el: Element, selector: string): Element | null => {
     for (let node: Element = el; ;) {
       const match = node.closest(selector)
       if (match) return match
       const tree = node.getRootNode()
-      if (!(tree instanceof ShadowRoot)) return null
+      if (!isNode(tree, ShadowRoot)) return null
       node = tree.host
     }
   }
-  const dialogOf = (el: HTMLElement) => closest(el, dialogSelector)
+  function dialogOf(el: HTMLElement): Element | null {
+    for (;;) {
+      const dialog = closest(el, dialogSelector)
+      if (dialog) return dialog
+      if (el.ownerDocument === document) return exposedOverlay?.contains(el) ? exposedOverlay : null
+      const frame = el.ownerDocument.defaultView?.frameElement
+      if (!isNode(frame, HTMLIFrameElement)) return null
+      el = frame
+    }
+  }
   const formOf = (el: HTMLElement) =>
-    ((el instanceof HTMLInputElement ||
-      el instanceof HTMLTextAreaElement ||
-      el instanceof HTMLSelectElement ||
-      el instanceof HTMLButtonElement) &&
+    ((isNode(el, HTMLInputElement) ||
+      isNode(el, HTMLTextAreaElement) ||
+      isNode(el, HTMLSelectElement) ||
+      isNode(el, HTMLButtonElement)) &&
       el.form) ||
     closest(el, 'form,[role="form"]')
-  const sameDialog = (entry: Entry) =>
-    entry.dialog === undefined || entry.dialog === dialogOf(entry.element)
+  function sameDialog(entry: Entry) {
+    let node = entry.element
+    for (let scope = entry.scope; scope; scope = scope.parent) {
+      const { doc, frame, modal } = scope
+      if (
+        !node.isConnected ||
+        node.ownerDocument !== doc ||
+        (frame && (childDocument(frame) !== doc || !frameExposed(frame))) ||
+        doc.URL !== scope.href ||
+        activeModal(doc) !== modal ||
+        (modal && !inside(modal, node))
+      )
+        return false
+      if (frame) node = frame
+    }
+    return (
+      node.ownerDocument === document &&
+      (entry.dialog === undefined || entry.dialog === dialogOf(entry.element))
+    )
+  }
   const omit = omittedTags + ',' + hidden
   const width = innerWidth,
     height = innerHeight
   const clip = (text: string, limit: number) => text.slice(0, limit).replace(/[\ud800-\udfff]/gu, '')
-  // Use the raw label only inside this document. A consumed picker may
-  // echo the selected name in alt text, button names and timeout snapshots.
-  const privateImage = isolated.__tabnipUpload?.imageName
   const imageFileLabel = /\.(?:png|jpe?g|webp|gif|avif|heic|svg)(?:\s*(?:的\s*)?(?:预览|預覽))?\s*$/iu
-  const maskImage = (text: string) => {
-    if (!isolated.__tabnipMaskImages) return text
-    const safe = privateImage ? text.replaceAll(privateImage, '[file]') : text
-    // Hide conflicting names too, including after a manual change invalidates
-    // the proof. This is for display only. The verifier uses the raw names.
-    if (!imageFileLabel.test(safe)) return safe
-    const action =
-      /^(?:(?:edit|remove|preview|(?:image|media|photo) preview)(?=[:：\s])|编辑|編輯|移除|删除|刪除|预览|預覽)/iu.exec(
-        safe.trim(),
-      )
-    if (action) return action[0] + ' [file]'
-    return /(?:预览|預覽)\s*$/u.test(safe) ? '[file]' : safe
-  }
-  const mask = (text: string): string =>
-    maskImage(text)
-      // Start at the beginning of each run. Retrying the same long word
-      // at every character is costly when masking a whole document node.
-      .replace(/(?:https?:\/\/|www\.)\S+|(?<![\w./-])[\w./-]+[?#][^\s=]*=\S*/giu, '[url]')
-      .replace(/(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]')
-      .replace(
-        /(?:token|secret|api.?key|passw(?:or)?d|密码|密钥|验证码)\s*[:=：]\s*\S+/giu,
-        '[redacted]',
-      )
-      .replace(/(?:bearer|basic)\s+\S+|[a-z0-9_+/-]{24,}={0,2}|\b(?:\d[ -]?){6,19}\b/gi, '[redacted]')
+  // Layout whitespace and command delimiters are structural. Do not infer
+  // privacy from the contents of an authorized page or change its identifiers.
+  const lineText = (text: string): string =>
+    text
       .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/gu, ' ')
       .replace(/\s+/gu, ' ')
       .trim()
+  // Exempt only the stale ARIA bit on the proven overlay itself. Hidden
+  // descendants, inert trees and all other exclusions still apply.
+  const excludedBy = (el: Element, selector: string) => {
+    const hit = closest(el, selector)
+    return hit && hit === exposedOverlay && selector.includes(hiddenAria)
+      ? closest(el, selector.replace(hiddenAria, ':not(*)'))
+      : hit
+  }
   const visible = (el: HTMLElement, excluded = omit): boolean => {
-    if (!el.isConnected || closest(el, excluded)) return false
+    if (!el.isConnected || excludedBy(el, excluded)) return false
     if (
       typeof el.checkVisibility === 'function' &&
       !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
@@ -375,12 +412,110 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       return false
     return el.getClientRects().length > 0
   }
+  type ReadScope = {
+    doc: Document
+    href: string
+    modal: HTMLElement | null
+    frame?: HTMLIFrameElement
+    parent?: ReadScope
+  }
+  function childDocument(frame: HTMLIFrameElement) {
+    if (
+      frame.hasAttribute('sandbox') ||
+      !visible(frame, hidden) ||
+      !frame.clientWidth ||
+      !frame.clientHeight
+    )
+      return
+    const doc = frame.contentDocument
+    const win = doc?.defaultView
+    if (!doc?.body || !win || win.frameElement !== frame || win.origin !== input.origin) return
+    // about:blank and srcdoc inherit the embedding origin. Check the
+    // effective origin above even though their URL origin is null.
+    const url = new URL(doc.URL)
+    if (
+      (url.origin === input.origin &&
+        /^https?:$/.test(url.protocol) &&
+        !url.username &&
+        !url.password) ||
+      (url.protocol === 'about:' && (url.pathname === 'blank' || url.pathname === 'srcdoc'))
+    )
+      return doc
+    return
+  }
+  function inside(root: Element, el: Element) {
+    while (!root.contains(el)) {
+      const tree = el.getRootNode()
+      if (!isNode(tree, ShadowRoot)) return false
+      el = tree.host
+    }
+    return true
+  }
+  function frameExposed(frame: HTMLIFrameElement) {
+    const bounds = box(frame)
+    // A whole-document read can include offscreen content. In the viewport
+    // at least one point must reach the frame through the embedding page.
+    return !bounds || editableHit(frame, bounds)
+  }
+  // A role alone is not modal. Ignore hidden templates, covered dialogs
+  // and empty overlay divs. The browser's top layer wins over stale focus.
+  function activeModal(doc: Document): HTMLElement | null {
+    if (doc === document) exposedOverlay = undefined
+    let active: HTMLElement | null = null
+    let focus = doc.activeElement
+    const candidates = Array.from(doc.querySelectorAll<HTMLElement>(dialogSelector))
+    while (focus?.shadowRoot) {
+      candidates.push(...focus.shadowRoot.querySelectorAll<HTMLElement>(dialogSelector))
+      focus = focus.shadowRoot.activeElement
+    }
+    let priority = 0
+    for (const el of candidates) {
+      if (!visible(el)) continue
+      const native = el.localName === 'dialog' && el.matches(':modal')
+      if (
+        !native &&
+        (el.getAttribute('aria-modal') !== 'true' ||
+          (!el.textContent.trim() && !el.querySelector(actionTarget + ',iframe')))
+      )
+        continue
+      const bounds = box(el)
+      if (!bounds || !editableHit(el, bounds)) continue
+      const score = (native ? 2 : 0) + (focus && inside(el, focus) ? 1 : 0)
+      if (score < priority) continue
+      priority = score
+      active = el
+    }
+    if (doc === document) {
+      if (active) delete isolated.__tabnipOverlay
+      else if ((exposedOverlay = focusedOverlay())) return exposedOverlay
+    }
+    return active
+  }
+  function frameRect(frame: HTMLIFrameElement) {
+    const r = frame.getBoundingClientRect()
+    if (!frame.offsetWidth || !frame.offsetHeight || !r.width || !r.height) return
+    const sx = r.width / frame.offsetWidth,
+      sy = r.height / frame.offsetHeight
+    return { x: r.left + frame.clientLeft * sx, y: r.top + frame.clientTop * sy, sx, sy }
+  }
   function box(el: HTMLElement): Box | undefined {
-    const r = el.getBoundingClientRect()
-    const x = Math.max(0, r.left),
-      y = Math.max(0, r.top)
-    const w = Math.min(width, r.right) - x,
-      h = Math.min(height, r.bottom) - y
+    let { left, top, right, bottom } = el.getBoundingClientRect()
+    for (let doc = el.ownerDocument; doc !== document;) {
+      const frame = doc.defaultView?.frameElement
+      if (!isNode(frame, HTMLIFrameElement)) return
+      const r = frameRect(frame)
+      if (!r) return
+      left = r.x + Math.max(0, left) * r.sx
+      top = r.y + Math.max(0, top) * r.sy
+      right = r.x + Math.min(frame.clientWidth, right) * r.sx
+      bottom = r.y + Math.min(frame.clientHeight, bottom) * r.sy
+      if (right <= left || bottom <= top) return
+      doc = frame.ownerDocument
+    }
+    const x = Math.max(0, left),
+      y = Math.max(0, top)
+    const w = Math.min(width, right) - x,
+      h = Math.min(height, bottom) - y
     if (w < 1 || h < 1) return
     return { x: x / width, y: y / height, w: w / width, h: h / height }
   }
@@ -388,7 +523,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const lock = inputShield()
     if (lock) lock.edit = el
     try {
-      return document.execCommand('insertText', false, text)
+      return el.ownerDocument.execCommand('insertText', false, text)
     } finally {
       if (lock?.edit === el) delete lock.edit
     }
@@ -413,15 +548,24 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     proxy?: HTMLLabelElement,
     point?: { x: number; y: number },
   ) {
-    const x = point?.x ?? (target.x + target.w / 2) * innerWidth
-    const y = point?.y ?? (target.y + target.h / 2) * innerHeight
+    let x = point?.x ?? (target.x + target.w / 2) * innerWidth
+    let y = point?.y ?? (target.y + target.h / 2) * innerHeight
     let top = pageHit(x, y, !!point)
-    // document.elementFromPoint returns the host for a shadow tree hit.
-    // Re-check the topmost element inside each open root on the path.
-    while (top?.shadowRoot && !el.contains(top)) {
-      const inner = top.shadowRoot.elementFromPoint(x, y)
-      if (!inner || inner === top) break
-      top = inner
+    // A hit in the child alone cannot tell whether the embedding frame
+    // is covered. Descend only along the actual hit path.
+    for (;;) {
+      while (top?.shadowRoot && !el.contains(top)) {
+        const inner = top.shadowRoot.elementFromPoint(x, y)
+        if (!inner || inner === top) break
+        top = inner
+      }
+      if (!isNode(top, HTMLIFrameElement) || top.ownerDocument === el.ownerDocument) break
+      const doc = childDocument(top),
+        r = frameRect(top)
+      if (!doc || !r) return false
+      x = (x - r.x) / r.sx
+      y = (y - r.y) / r.sy
+      top = doc.elementFromPoint(x, y)
     }
     if (!top) return false
     if (point) {
@@ -480,20 +624,130 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
     return
   }
-  // A wrapping label may contain the initial contents of a textarea, or
-  // private option values. Never use those descendants to name a control.
   const codeWidgets = '.CodeMirror,.monaco-editor,.ace_editor'
+  const overlayButton = 'button,[role="button"],input[type="button"],input[type="submit"]'
+  function overlayBackdrop(root: HTMLElement) {
+    const outside = pageHit(width * 0.05, height / 2)
+    if (
+      !outside ||
+      outside === document.body ||
+      outside === document.documentElement ||
+      root.contains(outside) ||
+      !['absolute', 'fixed'].includes(getComputedStyle(outside).position)
+    )
+      return
+    const rect = outside.getBoundingClientRect()
+    if (
+      rect.left <= width / 2 &&
+      rect.right >= width / 2 &&
+      rect.top <= height / 2 &&
+      rect.bottom >= height / 2
+    )
+      return outside
+    return
+  }
+  // Some custom modals keep aria-hidden on their own positioned container
+  // while showing a real, focused editor above a separate blocking layer.
+  // Establish the exception from a hit on the editor, never from ARIA alone.
+  // After blur the same editor, container and backdrop must all still match.
+  function focusedOverlay() {
+    const focus = document.activeElement
+    const last = isolated.__tabnipOverlay
+    delete isolated.__tabnipOverlay
+    const previous = last?.href === location.href ? last.root.deref() : undefined
+    const current = focus?.closest<HTMLElement>('textarea,' + editor)
+    const field =
+      current ??
+      (previous && (focus === document.body || (focus && previous.contains(focus)))
+        ? last?.field.deref()
+        : undefined)
+    if (
+      !field ||
+      field.ownerDocument !== document ||
+      field.matches(':disabled,[readonly],[aria-readonly="true"],' + hiddenAria) ||
+      !visible(field, '[hidden],[inert]')
+    )
+      return
+    const root = field.closest<HTMLElement>(hiddenAria)
+    if (
+      !root ||
+      root === document.body ||
+      root === document.documentElement ||
+      root.parentElement?.closest(hiddenAria) ||
+      !['absolute', 'fixed'].includes(getComputedStyle(root).position) ||
+      !root.querySelector(overlayButton)
+    )
+      return
+    const bounds = box(field)
+    if (!bounds || !editableHit(field, bounds)) return
+    const backdrop = overlayBackdrop(root)
+    if (!backdrop || (!current && (root !== previous || backdrop !== last?.backdrop.deref()))) return
+    isolated.__tabnipOverlay = {
+      href: location.href,
+      root: new WeakRef(root),
+      field: new WeakRef(field),
+      backdrop: new WeakRef(backdrop),
+    }
+    return root
+  }
+  // A page can focus a dialog while marking one of its ancestors aria-hidden.
+  // Restrict this to structural flags on the focus and hit paths. No values,
+  // text, identifiers, frame contents or live references are returned.
+  function visibilityIssues(): PageIssue[] {
+    const issues = new Set<PageIssue>()
+    if (document.hidden) issues.add('background')
+    const focus = document.activeElement
+    const aria = '[aria-hidden="true"]'
+    if (focus?.closest(aria)) issues.add('hidden_focus')
+    for (const node of [focus, pageHit(width / 2, height / 2)]) {
+      if (!isNode(node, HTMLElement) || !visible(node, '[hidden],[inert]')) continue
+      const dialog = node.closest<HTMLElement>(dialogSelector)
+      if (dialog) {
+        if (dialog.matches(aria)) issues.add('dialog_hidden')
+        if (dialog.parentElement?.closest(aria)) issues.add('dialog_parent_hidden')
+        if (dialog.matches('[aria-modal="true"]')) issues.add('aria_modal')
+        if (dialog.contains(focus)) issues.add('dialog_focused')
+        const bounds = box(dialog)
+        if (bounds && editableHit(dialog, bounds)) issues.add('dialog_exposed')
+      }
+      const field = node.closest<HTMLElement>('textarea,iframe,' + editor + ',' + codeWidgets)
+      if (!field) continue
+      if (field.matches('iframe')) issues.add('frame')
+      if (field.closest(codeWidgets)) issues.add('code_editor')
+      if (field.matches(aria)) issues.add('editor_hidden')
+      if (field.parentElement?.closest(aria)) issues.add('editor_parent_hidden')
+      if (field.contains(focus)) issues.add('editor_focused')
+      const bounds = box(field)
+      if (bounds && editableHit(field, bounds)) issues.add('editor_exposed')
+      if (dialog) issues.add('editor_in_dialog')
+      let depth = 0
+      for (let el = field.parentElement; el && ++depth <= 24; el = el.parentElement) {
+        const mode = getComputedStyle(el).position
+        if (mode === 'fixed' || mode === 'absolute') {
+          issues.add('editor_in_overlay')
+          if (el.matches(aria)) issues.add('overlay_hidden')
+          if (el.parentElement?.closest(aria)) issues.add('overlay_parent_hidden')
+          if (!el.querySelector(overlayButton)) continue
+          issues.add('overlay_controls')
+          if (overlayBackdrop(el)) issues.add('overlay_backdrop')
+          break
+        }
+      }
+    }
+    return [...issues]
+  }
+  // Never use a textarea's initial contents or options to name its field.
   const excludeLabel = omit + ',input,textarea,select,.xterm,' + codeWidgets + ',' + editor
   function labelText(el: Element | null) {
-    if (!el || el.closest(excludeLabel)) return ''
+    if (!el || excludedBy(el, excludeLabel)) return ''
     if (!el.querySelector(excludeLabel))
-      return el instanceof HTMLElement ? el.innerText : (el.textContent ?? '')
+      return isNode(el, HTMLElement) ? el.innerText : (el.textContent ?? '')
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
     let text = '',
       count = 0
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       if (++count > 64 || text.length > 256) return ''
-      if (!n.parentElement?.closest(excludeLabel)) text += n.nodeValue ?? ''
+      if (n.parentElement && !excludedBy(n.parentElement, excludeLabel)) text += n.nodeValue ?? ''
     }
     return text
   }
@@ -532,9 +786,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   // use the draft itself to name a contenteditable or a native input.
   function controlLabel(el: HTMLElement, role = '', caption?: string, fallback?: string) {
     const field =
-      el instanceof HTMLInputElement ||
-      el instanceof HTMLSelectElement ||
-      el instanceof HTMLTextAreaElement
+      isNode(el, HTMLInputElement) || isNode(el, HTMLSelectElement) || isNode(el, HTMLTextAreaElement)
     const root = el.getRootNode() as Document | ShadowRoot
     const named = el.getAttribute('aria-labelledby')?.trim().split(/\s+/) ?? []
     const labels = [
@@ -548,8 +800,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       el.getAttribute('aria-placeholder') ||
       el.getAttribute('title') ||
       caption ||
-      (!field && labelText(el)) ||
-      el.querySelector('img[alt]')?.getAttribute('alt') ||
+      (!field && !designBody(el) && labelText(el)) ||
+      (el.matches(editor) || designBody(el)
+        ? el === el.ownerDocument.body &&
+          el.ownerDocument.defaultView?.frameElement?.getAttribute('title')
+        : el.querySelector('img[alt]')?.getAttribute('alt')) ||
       (!field && iconName(el)) ||
       fallback ||
       el.getAttribute('name') ||
@@ -557,6 +812,25 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     ).trim()
   }
 
+  // A framed editing host can have an empty, non-editable sibling next to
+  // the editable paragraph. Never include that sibling in a replacement.
+  function framedParagraph(el: HTMLElement) {
+    if (
+      el.ownerDocument === document ||
+      el !== el.ownerDocument.body ||
+      !el.querySelector(':scope > [contenteditable="false" i]')
+    )
+      return
+    let paragraph: HTMLElement | undefined
+    for (const child of el.childNodes) {
+      if (child.nodeType === Node.COMMENT_NODE || (isNode(child, Text) && !child.data.trim())) continue
+      if (!isNode(child, HTMLElement)) return
+      if (child.matches('[contenteditable="false" i]') && !child.textContent.trim()) continue
+      if (paragraph || child.localName !== 'p' || child.hasAttribute('contenteditable')) return
+      paragraph = child
+    }
+    return paragraph && visible(paragraph) ? paragraph : undefined
+  }
   // A lone <br> in an empty block is a caret placeholder. Draft and
   // paragraph editors store line breaks between blocks, not in textContent.
   const draftBlock = '[data-block="true"][data-offset-key]'
@@ -565,6 +839,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       const value = node.innerText ?? node.textContent ?? ''
       return value === '\n' && node.querySelector('br:only-child') ? '' : value.replace(/\r\n?/g, '\n')
     }
+    const framed = framedParagraph(el)
+    if (framed) return text(framed)
     const paragraphs =
       el.childNodes.length === el.childElementCount && !el.querySelector(':scope > :not(p)')
     const blocks = Array.from(el.querySelectorAll<HTMLElement>(paragraphs ? ':scope > p' : draftBlock))
@@ -573,11 +849,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     // followed by one div per line. innerText counts a blank div twice.
     if (el.querySelector(':scope > div')) {
       const [first, ...rest] = Array.from(el.childNodes)
-      if (first instanceof HTMLDivElement) rest.unshift(first)
-      else if (!(first instanceof Text || first instanceof HTMLBRElement)) return text(el)
-      const lines = first instanceof HTMLDivElement ? [] : [first.textContent ?? '']
+      if (isNode(first, HTMLDivElement)) rest.unshift(first)
+      else if (!(isNode(first, Text) || isNode(first, HTMLBRElement))) return text(el)
+      const lines = isNode(first, HTMLDivElement) ? [] : [first.textContent ?? '']
       for (const line of rest) {
-        if (!(line instanceof HTMLDivElement) || !visible(line)) return text(el)
+        if (!isNode(line, HTMLDivElement) || !visible(line)) return text(el)
         lines.push(text(line))
       }
       return lines.join('\n')
@@ -586,19 +862,19 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   }
 
   function optionLabel(o: HTMLOptionElement) {
-    return mask(o.label)
+    return lineText(o.label)
   }
   function allowedOption(o: HTMLOptionElement) {
-    return !o.disabled && !o.closest('optgroup[disabled],' + hidden)
+    return !o.disabled && !excludedBy(o, 'optgroup[disabled],' + hidden)
   }
 
   // Use the effective submitter destination, including form-level overrides.
   // The signature never includes values entered in this or other fields.
-  function destination(url: string, target: string | null) {
-    const where = target || document.querySelector('base[target]')?.getAttribute('target') || '_self'
+  function destination(doc: Document, url: string, target: string | null) {
+    const where = target || doc.querySelector('base[target]')?.getAttribute('target') || '_self'
     if (where.toLowerCase() !== '_self') return
     try {
-      const dest = new URL(url, document.baseURI)
+      const dest = new URL(url, doc.baseURI)
       if (
         dest.protocol === location.protocol &&
         dest.origin === input.origin &&
@@ -613,7 +889,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   }
 
   function toggleState(el: HTMLElement) {
-    if (el instanceof HTMLInputElement && el.type === 'checkbox')
+    if (isNode(el, HTMLInputElement) && el.type === 'checkbox')
       return el.indeterminate ? undefined : el.checked
     const state = el.getAttribute('aria-checked') ?? el.getAttribute('aria-pressed')
     return state === 'true' ? true : state === 'false' ? false : undefined
@@ -861,7 +1137,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       return
     const prev = root.previousElementSibling
     const source =
-      kind === 'codemirror' && prev instanceof HTMLTextAreaElement && !visible(prev) ? prev : undefined
+      kind === 'codemirror' && isNode(prev, HTMLTextAreaElement) && !visible(prev) ? prev : undefined
     const parent = root.parentElement
     const adjacent =
       prev?.matches('label,legend') && visible(prev as HTMLElement) ? labelText(prev) : undefined
@@ -971,7 +1247,6 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (
         href !== location.href ||
         !sameModel(entry) ||
-        root.ownerDocument !== document ||
         root.closest('[aria-busy=true]') ||
         (input.deadline !== undefined && Date.now() >= input.deadline)
       )
@@ -986,8 +1261,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (!target) return { ok: false, code: 'blocked' }
     const before = modelText(model)
     HTMLElement.prototype.focus.call(sink, { preventScroll: true })
-    if (recheckOwnership) await new Promise<void>((resolve) => setTimeout(resolve, 0))
-    if (!(await allowed())) return { ok: false, code: 'scope' }
+    // The task shield releases a focused iframe at the next microtask.
+    // Keep its focus, selection and paste in this one ownership-checked turn.
+    const inFrame = root.ownerDocument !== document
+    if (recheckOwnership && !inFrame) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    if (!inFrame && !(await allowed())) return { ok: false, code: 'scope' }
     if (!focused() || !current() || before !== modelText(model)) return { ok: false, code: 'stale' }
     // A synthetic shortcut has no browser default. Only proceed when the
     // editor consumed Select All. Never overwrite its DOM or its input sink.
@@ -1005,7 +1283,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (!focused() || !current()) return { ok: false, code: 'stale' }
     sink.dispatchEvent(new KeyboardEvent('keyup', key))
     if (!handled) return { ok: false, code: 'blocked' }
-    if (!(await allowed())) return { ok: false, code: 'scope' }
+    if (!inFrame && !(await allowed())) return { ok: false, code: 'scope' }
     if (!focused() || !current() || before !== modelText(model)) return { ok: false, code: 'stale' }
     if (value) {
       const data = new DataTransfer()
@@ -1317,9 +1595,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           truncated = true
           continue
         }
-        const raw = row.textContent.replaceAll('\u00a0', ' ').trimEnd()
-        const clean = mask(raw)
-        const line = clean === raw.trim().replace(/\s+/gu, ' ') ? raw : clean
+        const line = row.textContent.replaceAll('\u00a0', ' ').trimEnd()
         total += line.length + 1
         if (total > 12000) {
           truncated = true
@@ -1435,11 +1711,14 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       : dispatch()
   }
   function description(el: HTMLElement) {
+    // Uploads and terminals have separate top-level delivery/receipt paths.
+    if ((el.ownerDocument !== document || exposedOverlay) && el.matches('input[type=file],.xterm'))
+      return
     const model = el.matches(codeWidgets) ? codeEditor(el) : undefined
     if (!model && el.closest(codeWidgets)) return
     const terminal = el.matches('.xterm') ? terminalFor(el) : undefined
     if (!terminal && el.closest('.xterm,.xterm-helper-textarea')) return
-    const file = el instanceof HTMLInputElement && el.type === 'file'
+    const file = isNode(el, HTMLInputElement) && el.type === 'file'
     const account = x ? xChoice(el) : undefined
     if (account === false) return
     // A styled label can itself advertise a button role. Only the actual
@@ -1464,13 +1743,13 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           disabledSwitch(el, proxy) ||
           toggleState(el) === undefined ||
           el.querySelector(switches) ||
-          (el instanceof HTMLButtonElement && el.form && el.type !== 'button') ||
+          (isNode(el, HTMLButtonElement) && el.form && el.type !== 'button') ||
           proxy?.closest('a[href],button') ||
           find(pin.root, pinSwitches[pin.pinField]).filter(
             (node) => shown(node) || pinLabel(node, pin.root),
           ).length !== 1)) ||
       el.matches(':disabled,[aria-readonly="true"]') ||
-      (el.closest('a[href]') && !(el instanceof HTMLAnchorElement)) ||
+      (el.closest('a[href]') && !isNode(el, HTMLAnchorElement)) ||
       el.closest('[inert],[aria-disabled="true"]')
     )
       return
@@ -1481,7 +1760,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     let method: string | undefined
     if (model) role = 'textbox'
     else if (terminal) role = 'terminal'
-    else if (el instanceof HTMLInputElement) {
+    else if (isNode(el, HTMLInputElement)) {
       if (el.type === 'hidden' || el.type === 'password') return
       if (file) role = 'file'
       else if (['submit', 'image', 'reset', 'button'].includes(el.type)) {
@@ -1495,13 +1774,13 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         if (el.readOnly) return
         role = el.type === 'search' ? 'searchbox' : 'textbox'
       }
-    } else if (el instanceof HTMLTextAreaElement) {
+    } else if (isNode(el, HTMLTextAreaElement)) {
       if (el.readOnly) return
       role = 'textbox'
-    } else if (el instanceof HTMLSelectElement) role = 'select'
-    else if (el.matches(editor)) role = 'textbox'
-    else if (el instanceof HTMLAnchorElement && el.hasAttribute('href')) {
-      route = destination(el.href, el.getAttribute('target'))
+    } else if (isNode(el, HTMLSelectElement)) role = 'select'
+    else if (el.matches(editor) || designBody(el)) role = 'textbox'
+    else if (isNode(el, HTMLAnchorElement) && el.hasAttribute('href')) {
+      route = destination(el.ownerDocument, el.href, el.getAttribute('target'))
       if (!route) return
       role = 'link'
     } else {
@@ -1512,7 +1791,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
 
     if (
-      (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
+      (isNode(el, HTMLButtonElement) || isNode(el, HTMLInputElement)) &&
       (el.type === 'submit' || el.type === 'image') &&
       el.form
     ) {
@@ -1523,7 +1802,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (method.toLowerCase() !== 'dialog') {
         const action = el.getAttribute('formaction') ?? attr('action')
         const target = el.getAttribute('formtarget') ?? attr('target')
-        route = destination(action || location.href, target)
+        route = destination(el.ownerDocument, action || el.ownerDocument.URL, target)
         if (!route) return
       }
     }
@@ -1534,11 +1813,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         : (account ?? controlLabel(el, role, caption, pin?.pinField))
     // Only the label is sent to the client. Bind a choice to its original
     // identity so that a replacement with the same text cannot inherit a ref.
-    const choices =
-      el instanceof HTMLSelectElement ? Array.from(el.options).filter(allowedOption) : undefined
+    const choices = isNode(el, HTMLSelectElement)
+      ? Array.from(el.options).filter(allowedOption)
+      : undefined
     return {
       role,
-      label: clip(mask(label) || pin?.pinField || role, 96),
+      label: clip(lineText(label) || pin?.pinField || role, 96),
       terminal,
       model,
       accountSwitch: !!account,
@@ -1569,7 +1849,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         route,
         method,
         checked,
-        checked !== undefined && el instanceof HTMLInputElement ? el.value : null,
+        checked !== undefined && isNode(el, HTMLInputElement) ? el.value : null,
         choices?.map((o) => [o.index, o.label, o.value]),
         el.getAttribute('type'),
         el.getAttribute('form'),
@@ -1590,36 +1870,19 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     reason,
   })
   const missing = unavailable('not_exposed')
-  const safeText = (raw: string, detail = false): PinField => {
-    if (raw.length > 4096 || /[\p{Cf}\p{Cs}\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(raw))
-      return unavailable('redacted')
-    const value = raw.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ')
+  const fieldText = (value: string, detail = false): PinField => {
+    if (value.length > 4096 || /[\ud800-\udfff]/u.test(value)) return unavailable('unsupported')
     if (!value || (detail && !value.trim())) return detail ? missing : { status: 'empty' }
-    // Withhold the entire field if the normal page filter would mask it.
-    if (
-      mask(value) !== value.replace(/\s+/gu, ' ').trim() ||
-      /(?:password|passcode|token|secret|api.?key|密码|密钥|验证码)\s*[:=：]/iu.test(value)
-    )
-      return unavailable('redacted')
     return { status: 'value', value }
   }
-  const sensitiveField = (el: HTMLElement, label: string | false = '') =>
-    /(?:passw(?:or)?d|passcode|(?:^|\W)(?:otp|cvv|cvc)(?:\W|$)|(?:one.time|security|verification).?code|secret|token|api.?key|cc-(?:number|csc)|密码|验证码|密钥)/iu.test(
-      [
-        el.id,
-        el.getAttribute('name'),
-        el.getAttribute('aria-label'),
-        el.getAttribute('autocomplete'),
-        label,
-      ].join(' '),
-    )
   const readText = (el: HTMLElement, detail = false): PinField => {
-    if (sensitiveField(el, !detail && controlLabel(el))) return unavailable('redacted')
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-      if (el instanceof HTMLInputElement && !['text', 'search'].includes(el.type))
+    if (isNode(el, HTMLInputElement) || isNode(el, HTMLTextAreaElement)) {
+      if (
+        isNode(el, HTMLInputElement) &&
+        !['text', 'search', 'url', 'email', 'tel', 'number'].includes(el.type)
+      )
         return unavailable('unsupported')
-      if (el.autocomplete && el.autocomplete !== 'off') return unavailable('redacted')
-      return safeText(el.value, detail)
+      return fieldText(el.value, detail)
     }
     // innerText alone can include transparent descendants. Do not read
     // nested fields, hidden instructions, placeholders or mixed widgets.
@@ -1627,13 +1890,13 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       if (input.deadline !== undefined && Date.now() > input.deadline) return unavailable('loading')
-      if (
-        n.nodeValue?.trim() &&
-        (!(n.parentElement instanceof HTMLElement) || !visible(n.parentElement))
-      )
+      if (n.nodeValue?.trim() && (!isNode(n.parentElement, HTMLElement) || !visible(n.parentElement)))
         return unavailable('not_visible')
     }
-    return safeText(el.matches(editor) ? editorText(el) : (el.innerText ?? el.textContent ?? ''), detail)
+    return fieldText(
+      el.matches(editor) || designBody(el) ? editorText(el) : (el.innerText ?? el.textContent ?? ''),
+      detail,
+    )
   }
 
   // The list and counter are resolved identically for an edit and a
@@ -1644,7 +1907,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const root = el.getRootNode()
     const bar =
       el.parentElement?.closest(widget) ??
-      (root instanceof ShadowRoot && root.host.matches(widget) ? root : null)
+      (isNode(root, ShadowRoot) && root.host.matches(widget) ? root : null)
     const tags =
       bar ||
       el.matches(widget) ||
@@ -1662,7 +1925,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const chipSelector = 'ytcp-chip,mat-chip,md-input-chip,.chip,.tag-chip,[data-chip],[data-tag]'
     const localList = (node: Element | null): node is HTMLElement => {
       if (
-        !(node instanceof HTMLElement) ||
+        !isNode(node, HTMLElement) ||
         node.matches('input,textarea,' + editor) ||
         node.closest(suggestions + ',' + hidden) ||
         node.querySelector('input,textarea,' + editor)
@@ -1685,7 +1948,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       const inside = Array.from(scope.querySelectorAll(lists)).filter(localList)
       if (
         inside.length ||
-        !(scope instanceof Element) ||
+        !isNode(scope, Element) ||
         scope.matches(group + ',form') ||
         scope.querySelector(chipSelector)
       )
@@ -1700,7 +1963,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
     const candidates = findLists()
     const list = candidates[0]
-    const wrapper = scope instanceof Element && scope.matches('label,' + widget)
+    const wrapper = isNode(scope, Element) && scope.matches('label,' + widget)
     const container =
       el.closest('ytcp-form-input-container') ??
       (scope.parentElement && (list?.parentElement === scope.parentElement || (wrapper && !list && !bar))
@@ -1738,7 +2001,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         return { committed: [], uncertain: parts ?? [], ambiguous: true }
       const region = current[0] ?? scope
       const selector =
-        current.length || (scope instanceof Element && scope.matches(lists))
+        current.length || (isNode(scope, Element) && scope.matches(lists))
           ? chipSelector + ',.tag,:scope > :is(span,li,div,[role="listitem"])'
           : chipSelector + ',:scope > .tag'
       const counts = new Map<string, number>()
@@ -1779,9 +2042,9 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   // Receipts read live properties, never defaultValue or a placeholder.
   // Normal snapshots remain value-free.
   function readField(el: HTMLElement): FieldReceipt {
-    if (!el.isConnected || el.ownerDocument !== document) return unavailable('not_exposed')
+    if (!el.isConnected) return unavailable('not_exposed')
     if (closest(el, '[aria-busy="true"]')) return unavailable('loading')
-    if (el instanceof HTMLInputElement && el.type === 'file') {
+    if (isNode(el, HTMLInputElement) && el.type === 'file') {
       const count = el.files?.length
       return count === undefined
         ? unavailable('unsupported')
@@ -1792,20 +2055,18 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const pin = pinControl(el)
     if (!shown(el) && !(pin && pinLabel(el, pin.root))) return unavailable('not_visible')
     if (el.matches(switches) || el.matches('input[type="radio"]')) {
-      const value = el instanceof HTMLInputElement && el.type === 'radio' ? el.checked : toggleState(el)
+      const value = isNode(el, HTMLInputElement) && el.type === 'radio' ? el.checked : toggleState(el)
       return value === undefined
         ? unavailable('unsupported')
         : { status: 'value', value, disabled: disabledSwitch(el) }
     }
-    if (el instanceof HTMLSelectElement) {
+    if (isNode(el, HTMLSelectElement)) {
       const selected = Array.from(el.selectedOptions)
       if (!selected.length) return { status: 'empty' }
       if (selected.length !== 1 || !allowedOption(selected[0]!)) return unavailable('unsupported')
-      return safeText(selected[0]!.label)
+      return fieldText(selected[0]!.label)
     }
-    if (el instanceof HTMLInputElement && el.type === 'url')
-      return { status: el.value ? 'present' : 'empty' }
-    if (!el.matches(textControl)) return unavailable('unsupported')
+    if (!el.matches(textControl) && !designBody(el)) return unavailable('unsupported')
     const tags = tagEditor(el, controlLabel(el))
     if (tags) {
       if (tags.concealed) return unavailable('not_visible')
@@ -1817,9 +2078,9 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (!committed.length) return { status: 'empty' }
       if (
         committed.join(',').length > 4096 ||
-        committed.some((value) => safeText(value).status !== 'value')
+        committed.some((value) => fieldText(value).status !== 'value')
       )
-        return unavailable('redacted')
+        return unavailable('unsupported')
       return { status: 'value', value: committed }
     }
     return readText(el)
@@ -1946,10 +2207,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (!el) return list.length ? unavailable('not_visible') : missing
       if (conflicts.has(el)) return unavailable('ambiguous')
       if (el.closest('details:not([open])')) return unavailable('collapsed')
-      if (key === 'destination')
-        return el instanceof HTMLInputElement && ['text', 'url'].includes(el.type)
-          ? { status: el.value ? 'present' : 'empty' }
-          : unavailable('unsupported')
+      if (key === 'destination' && !(isNode(el, HTMLInputElement) && ['text', 'url'].includes(el.type)))
+        return unavailable('unsupported')
       return readText(el)
     }
   }
@@ -2053,7 +2312,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
               return unavailable('ambiguous')
             raw += n.textContent
           }
-          field = safeText(raw.trim())
+          field = fieldText(raw.trim())
         } else field = text(el)
         if (field.status !== 'value') return field
         if (/(?:…|\.{3})\s*$/.test(String(field.value))) return unavailable('collapsed')
@@ -2095,7 +2354,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           if (!next) continue
           if (next.nodeType === Node.TEXT_NODE) {
             const line = next.textContent?.trim() ?? ''
-            return /(?:…|\.{3})$/.test(line) ? unavailable('collapsed') : safeText(line)
+            return /(?:…|\.{3})$/.test(line) ? unavailable('collapsed') : fieldText(line)
           }
           if (!(next instanceof HTMLElement) || otherCard(next)) return missing
           if (next.matches('h1,h2,h3,h4,h5,h6,button,a,form,[role="button"],[role="heading"]'))
@@ -2159,7 +2418,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
                   primary(node) && node.childElementCount === 0 && node.textContent?.trim() === name,
               ))
           ) {
-            const safe = safeText(name)
+            const safe = fieldText(name)
             names.push(safe.status === 'value' ? { ...safe, source: 'save_picker' } : safe)
           } else if (field.status === 'unavailable') names.push(field)
         }
@@ -2324,7 +2583,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (!parent || parent.closest('a[href],' + omitEvidence) || !present(parent)) continue
       text += n.nodeValue
     }
-    return mask(text)
+    return lineText(text)
   }
   function contextOf(target: HTMLElement): Proof {
     const draft = draftOf(target)
@@ -3392,6 +3651,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     )
   }
 
+  // X can switch accounts in another tab without changing this document,
+  // route or control. Never let a bound read or action follow that switch.
+  function sameAccount(entry: Entry) {
+    return !x || (entry.account !== null && entry.account === activeOwner())
+  }
+
   // On an unfamiliar host a new URL is not evidence by itself. An editor
   // for /…/<id>/edit can point to its exact object. Its private path never
   // leaves the document. The CLI receives no assertion about public access.
@@ -3617,7 +3882,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const exact = (el: HTMLElement) => {
       if (el.closest('[aria-busy="true"]') && !before) return false
       if (active && x && el.matches(xActive)) return xHandle(el) === needle
-      if (active) return mask(el.innerText ?? el.textContent ?? '') === needle
+      if (active) return lineText(el.innerText ?? el.textContent ?? '') === needle
       return noticeText(el) === needle
     }
     const matches = markers.filter(exact)
@@ -3720,7 +3985,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         cache.view !== input.view ||
         cache.href !== location.href ||
         !entry ||
-        !sameDialog(entry)
+        !sameDialog(entry) ||
+        !sameAccount(entry)
       )
         return { ok: false, code: 'stale' }
       if (studioSubmission) {
@@ -3758,11 +4024,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         cache.view !== input.view ||
         cache.href !== location.href ||
         !entry ||
-        !sameDialog(entry)
+        !sameDialog(entry) ||
+        !sameAccount(entry)
       )
         return { ok: false, code: 'stale' }
       const el = entry.element
-      if (!el.isConnected || el.ownerDocument !== document) return { ok: false, code: 'stale' }
+      if (!el.isConnected) return { ok: false, code: 'stale' }
       if (input.detail === 'terminal') {
         if (!entry.terminal || !terminalBounds(entry)) return { ok: false, code: 'stale' }
         const terminalFrame = terminalOutput(entry.terminal)
@@ -3772,11 +4039,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (entry.model) {
         if (closest(el, '[aria-busy=true]')) return { ok: true, field: unavailable('loading') }
         if (!sameModel(entry)) return { ok: false, code: 'stale' }
-        const { root, label, sink, source } = entry.model
-        if (sensitiveField(root, label) || sensitiveField(sink) || (source && sensitiveField(source)))
-          return { ok: true, field: unavailable('redacted') }
         const text = modelText(entry.model)
-        const field = text === undefined ? unavailable('unsupported') : safeText(text)
+        const field = text === undefined ? unavailable('unsupported') : fieldText(text)
         return { ok: true, field }
       }
       const field = readField(el)
@@ -3934,11 +4198,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const expectedText = typeof input.expected === 'string' ? input.expected : undefined
     const expectedControl =
       typeof input.expected === 'object' && 'control' in input.expected ? input.expected : undefined
-    // Match only sanitized content, before pagination and output clipping.
+    // Match visible content before pagination and output clipping.
     // An action always uses its own exact label, never a search substring.
     const filter = checking || input.forAction ? undefined : input.filter?.toLowerCase()
     const textLimit = input.textLimit ?? 8000
-    // A compact excerpt is cut from the sanitized text, never the raw node.
+    // Preserve the original case and identifiers when choosing an excerpt.
     function excerpt(text: string) {
       if (!filter) return text
       const folded = text.toLowerCase()
@@ -3964,6 +4228,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       )
     }
     let observed = false
+    let useful = false
+    let restricted = false
+    let hasModal = false
+    let hiddenControls = false
     let incompleteText = false
     let outsideViewport = false
     const controls: Control[] = []
@@ -3985,16 +4253,24 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     // Skip hidden subtrees. A fixed node count can miss the first usable
     // control on a large dashboard even when the page is already interactive.
     const skipped = new Set(omittedTags.split(','))
-    // Walk open component trees within the same document. Editors contribute
-    // one textbox, never the text nodes containing an existing draft.
-    const walker = (root: Node) =>
-      document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    skipped.delete('iframe')
+    // All documents share the same budget and pagination. Include
+    // an editable body itself (TreeWalker starts after its root).
+    const trees: { scope: ReadScope; walker: TreeWalker; first?: HTMLElement }[] = []
+    const pushTree = (scope: ReadScope, root: HTMLElement | ShadowRoot) => {
+      const walker = scope.doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
           if (node.parentElement?.matches('.xterm,textarea,' + codeWidgets + ',' + editor))
             return NodeFilter.FILTER_REJECT
-          if (node instanceof Element) {
+          if (isNode(node, Element)) {
             if (skipped.has(node.localName)) return NodeFilter.FILTER_REJECT
             if (node.hasAttributes() && node.matches(hidden) && !node.matches('input[type=file]')) {
+              if (
+                !useful &&
+                node.matches('[aria-hidden="true"]') &&
+                node.querySelector('iframe,textarea,[role="dialog"],' + editor)
+              )
+                hiddenControls = true
               // Upload pickers are frequently nested in a hidden container.
               return node.querySelector('input[type=file]')
                 ? NodeFilter.FILTER_SKIP
@@ -4004,65 +4280,86 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           return NodeFilter.FILTER_ACCEPT
         },
       })
-    const trees = [walker(document.body)]
+      const first =
+        isNode(root, HTMLElement) && (root.matches(editor) || designBody(root)) ? root : undefined
+      trees.push({ scope, walker, first })
+    }
+    const pushDocument = (doc: Document, frame?: HTMLIFrameElement, parent?: ReadScope) => {
+      const modal = activeModal(doc)
+      if (modal) hasModal = true
+      pushTree({ doc, href: doc.URL, modal, frame, parent }, modal ?? doc.body)
+    }
+    pushDocument(document)
     while (trees.length) {
-      const node = trees[trees.length - 1]!.nextNode()
+      const tree = trees[trees.length - 1]!
+      const node = tree.first ?? tree.walker.nextNode()
+      if (tree.first) trees.pop()
       if (!node) {
         trees.pop()
         continue
       }
-      if (
-        node instanceof HTMLElement &&
-        node.shadowRoot &&
-        !node.matches('.xterm,' + codeWidgets + ',' + editor) &&
-        !node.closest(hidden)
-      )
-        trees.push(walker(node.shadowRoot))
       if (input.deadline !== undefined && Date.now() > input.deadline) {
         incompleteControls = true
         truncated = true
         break
       }
-      const image = node instanceof HTMLImageElement && node.alt && !node.matches(actionTarget)
+      if (isNode(node, HTMLIFrameElement)) {
+        if (
+          !visible(node, hidden) ||
+          !node.clientWidth ||
+          !node.clientHeight ||
+          (input.viewport && !box(node)) ||
+          !frameExposed(node)
+        )
+          continue
+        const child = childDocument(node)
+        if (child) pushDocument(child, node, tree.scope)
+        else restricted = true
+        continue
+      }
+      if (
+        isNode(node, HTMLElement) &&
+        node.shadowRoot &&
+        !designBody(node) &&
+        !node.matches('.xterm,' + codeWidgets + ',' + editor) &&
+        !node.closest(hidden)
+      )
+        pushTree(tree.scope, node.shadowRoot)
+      const image = isNode(node, HTMLImageElement) && node.alt && !node.matches(actionTarget)
       if (node.nodeType === Node.TEXT_NODE || image) {
         // The pre-action lookup must check the same text as later probes,
         // including nodes beyond the ordinary snapshot's character limit.
         if ((checking && expectedControl) || (length >= textLimit && !expectedText)) continue
         const parent = image ? node : node.parentElement
-        if (!(parent instanceof HTMLElement)) continue
+        if (!isNode(parent, HTMLElement)) continue
         const sample =
           input.mode === 'read' &&
           lines.length < 16 &&
           node === parent.firstChild &&
           parent.matches('h1,h2,h3,p,li,td,th')
-        if (input.controlsOnly && !sample && (observed || input.forAction)) continue
-        const value = image
-          ? isolated.__tabnipMaskImages && imageFileLabel.test(node.alt)
-            ? '[file]'
-            : node.alt
-          : (node.nodeValue ?? '')
-        // A single long paragraph may contain the receipt. Mask the full
-        // node before looking for it or cutting an excerpt. Never expose
-        // a partial address, token or password at a clipping boundary.
+        if (input.controlsOnly && !sample && useful) continue
+        const value = image ? node.alt : (node.nodeValue ?? '')
+        // Match the entire node before clipping the excerpt.
         const text = value.trim()
         if (!text) continue
-        const candidate = expectedText && (checking || length >= textLimit) ? mask(text) : undefined
+        const candidate = expectedText && (checking || length >= textLimit) ? lineText(text) : undefined
         if (candidate !== undefined && !candidate.includes(expectedText!)) continue
         const visibleBox = input.viewport ? box(parent) : undefined
         if (input.viewport && !visibleBox && (!checking || candidate === undefined)) continue
         if (!visible(parent) || parent.closest('input,textarea,select,option,' + editor)) continue
+        useful = true
         if (input.controlsOnly) observed = true
         else {
-          const masked = candidate ?? mask(text)
+          const readable = candidate ?? lineText(text)
           if (input.viewport && !visibleBox) {
             // Only the driver can tell if a different document committed.
             // Never include offscreen content in a viewport snapshot.
             outsideViewport = true
             continue
           }
-          if (!checking && expectedText && masked.includes(expectedText))
+          if (!checking && expectedText && readable.includes(expectedText))
             return { ok: false, code: 'stale' }
-          if (!masked) continue
+          if (!readable) continue
           observed = true
           if (checking && expectedText) {
             // This evidence is internal. Returning just the match also works
@@ -4070,10 +4367,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
             chunks.push(expectedText)
             break
           }
-          const snippet = excerpt(masked)
+          const snippet = excerpt(readable)
           if (snippet) {
             const clean = clip(snippet, Math.min(1024, textLimit - length))
-            if (clean.length < snippet.length || snippet !== masked) {
+            if (clean.length < snippet.length || snippet !== readable) {
               incompleteText = true
               truncated = true
             }
@@ -4098,9 +4395,9 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       }
       if (
         (checking && !expectedControl) ||
-        (input.textOnly && observed) ||
-        !(node instanceof HTMLElement) ||
-        !node.matches(controlTarget)
+        (input.textOnly && useful) ||
+        !isNode(node, HTMLElement) ||
+        (!node.matches(controlTarget) && !designBody(node))
       )
         continue
       let bounds = box(node)
@@ -4108,7 +4405,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         input.viewport &&
         !bounds &&
         !(
-          node instanceof HTMLInputElement &&
+          isNode(node, HTMLInputElement) &&
           (node.type === 'file' || (pinterest && node.type === 'checkbox'))
         )
       )
@@ -4118,6 +4415,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (info.proxy) bounds = box(info.proxy)
       if (input.viewport && !bounds && info.role !== 'file') continue
       observed = true
+      if (info.role !== 'file' && !(info.role === 'button' && info.label === 'button')) useful = true
       if (
         input.textOnly ||
         (filter &&
@@ -4142,7 +4440,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         continue
       }
       const ref = input.view + '-' + index
-      if (node instanceof HTMLAnchorElement && info.role === 'link') links[ref] = node.href
+      if (isNode(node, HTMLAnchorElement) && info.role === 'link') links[ref] = node.href
       if (checking) {
         // The worker validates link destinations and uniqueness. No live
         // references, option lists or checked states are needed by a probe.
@@ -4152,13 +4450,17 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       const { signature } = info
       const entry: Entry = {
         element: node,
+        scope: tree.scope,
         signature,
         terminal: info.terminal,
         model: info.model,
         proxy: info.proxy,
         dialog: dialogOf(node),
       }
-      if (!input.inspect && (info.model || ['file', 'button', 'link', 'terminal'].includes(info.role))) {
+      if (
+        !input.inspect &&
+        (x || info.model || ['file', 'button', 'link', 'terminal'].includes(info.role))
+      ) {
         account ??= { value: activeOwner() }
         entry.account = account.value
       }
@@ -4167,7 +4469,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         (info.role === 'button' || info.role === 'link')
       )
         entry.studioVideoId = studioDraft(node)
-      if (info.role === 'file' && node instanceof HTMLInputElement) {
+      if (info.role === 'file' && isNode(node, HTMLInputElement)) {
         const context = contextOf(node)
         const draft = pinterest && creating ? closest(node, draftForm) : null
         const draftKey = draft && draftKeyOf(draft)
@@ -4177,7 +4479,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
             if (entry.account === null || entry.account !== activeOwner()) return false
           }
           return (
-            node.ownerDocument === document &&
+            sameDialog(entry) &&
             sameEditor(node, context) &&
             (!context.draft || context.draft.getAttribute('data-draft-id') === context.draftId) &&
             (!draft || (closest(node, draftForm) === draft && draftKeyOf(draft) === draftKey)) &&
@@ -4248,7 +4550,6 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           }
           return () => {
             isolated.__tabnipUpload = proof
-            if (imageName) isolated.__tabnipMaskImages = true
             if (before.picture) proof.originalImage = imageIdentity(files[0]!)
             // A later choice (including a manual one during a handoff)
             // invalidates the association even if the site clears it again.
@@ -4307,8 +4608,21 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       delete isolated.__tabnipPointer
       isolated.__tabnipView = { view: input.view, href: location.href, entries }
     }
+    let unreadable: PageOutput['unreadable']
+    if (
+      !checking &&
+      !useful &&
+      !offset &&
+      !truncated &&
+      !(input.refs && filter === 'file' && controls.some((c) => c.role === 'file'))
+    ) {
+      if (restricted) unreadable = 'restricted_frame'
+      else if (hasModal) unreadable = 'unreadable_dialog'
+      else if (hiddenControls) unreadable = 'hidden_content'
+    }
     return {
       ok: true,
+      ...(unreadable ? { unreadable, issues: visibilityIssues() } : {}),
       ...(outsideViewport ? { outsideViewport } : {}),
       ...(input.mode === 'read' &&
       (incompleteText || length >= textLimit || incompleteControls || input.controlsOnly || filter)
@@ -4359,9 +4673,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   delete isolated.__tabnipDomClick
   if (input.mode === 'open') return { ok: true }
   if (input.mode === 'scroll') {
-    // Probe the visible reading area, never enumerate the DOM or store a
-    // frame handle. Only the scroll branch touches same-origin frame geometry.
-    // Text, controls, references and other actions stay in the top document.
+    // Probe the visible reading area without enumerating the whole page.
     const candidates = new Map<Element, number>()
     const inspected = new Map<Element, boolean>()
     let inaccessible = false
@@ -4453,8 +4765,17 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
   }
   const found = cache.entries.get(input.ref ?? '')
-  if (!found || !sameDialog(found)) return { ok: false, code: 'stale' }
+  if (!found || !sameDialog(found) || !sameAccount(found)) return { ok: false, code: 'stale' }
   const el = found.element
+  const embedded = el.ownerDocument !== document
+  if (
+    embedded &&
+    (input.submission ||
+      input.forcePointer ||
+      input.mode === 'hover' ||
+      (typeof input.expected === 'object' && !('control' in input.expected)))
+  )
+    return { ok: false, code: 'blocked' }
   const current = description(el)
   if (!current || current.signature !== found.signature || current.proxy !== found.proxy)
     return { ok: false, code: 'stale' }
@@ -4464,16 +4785,21 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   if (input.mode === 'click' && alreadySubmitted(el, current.signature))
     return { ok: false, code: 'duplicate' }
   let target: Box | undefined
+  let editIssue: PageIssue | undefined
+  function blockedEdit(issue: PageIssue) {
+    editIssue = issue
+    return 'blocked' as const
+  }
   // Both focus (including the previous field's blur) and beforeinput can run
   // application code synchronously. Never reuse geometry across those events.
   const validate = (afterFocus: boolean): 'stale' | 'blocked' | undefined => {
     const live = description(el)
     if (
       cache.href !== location.href ||
-      el.ownerDocument !== document ||
       live?.signature !== found.signature ||
       live.proxy !== found.proxy ||
       !sameDialog(found) ||
+      !sameAccount(found) ||
       (input.deadline !== undefined && Date.now() > input.deadline)
     )
       return 'stale'
@@ -4484,10 +4810,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       (el.tabIndex >= 0 || el.hasAttribute('tabindex') || el.matches(editor)) &&
       (el.getRootNode() as Document | ShadowRoot).activeElement !== el
     )
-      return 'blocked'
+      return blockedEdit('focus_moved')
     target = box(found.proxy ?? el)
     if (!target || !(input.mode === 'fill' ? editableHit(el, target) : hitTest(el, target, found.proxy)))
-      return 'blocked'
+      return blockedEdit(target ? 'covered' : 'offscreen')
     return
   }
   let startedFocus = false
@@ -4533,7 +4859,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       !current.submitter &&
       !input.expected &&
       !(
-        (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
+        (isNode(el, HTMLButtonElement) || isNode(el, HTMLInputElement)) &&
         el.form &&
         (el.type === 'submit' || el.type === 'image')
       )
@@ -4547,11 +4873,22 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       !el.querySelector(actionTarget + ',a,[onmousedown],[onpointerdown]') &&
       !el.querySelector(':not(span,i,b,strong,em,small,img,svg,svg *)') &&
       Boolean(labelText(el).trim())
+    // A single, named button may have just an icon or open a menu. Chrome
+    // can activate it through the DOM even when a different tab is selected.
+    // Delegated sub-actions and pointer-only triggers still need a real hit.
+    const namedButton = () =>
+      el.matches('button,[role="button"]') &&
+      !el.matches('[role="treeitem"],[role="menuitem"],[onmousedown],[onpointerdown]') &&
+      !el.querySelector(actionTarget + ',a,[onmousedown],[onpointerdown]') &&
+      Boolean((el.getAttribute('aria-label') || labelText(el)).trim()) &&
+      !el.querySelector(':not(span,div,i,b,strong,em,small,img,svg,svg *)')
     const complex =
       current.role === 'button' &&
+      !namedButton() &&
       (el.matches('[role="treeitem"],[aria-haspopup="menu"],[aria-haspopup="true"]') ||
         (menuRow && !simpleMenuRow()) ||
         (el.matches('button,[role="button"]') && el.querySelector('svg') && !labelText(el).trim()))
+    const namedTrigger = ordinary && namedButton()
     let fallback = Boolean(
       ordinary &&
       !input.forcePointer &&
@@ -4568,12 +4905,13 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       input.mode === 'click' &&
       !input.forcePointer &&
       !fallback &&
-      !(ordinary && complex)
+      !(ordinary && complex && !embedded)
     ) {
       const problem = focus()
       if (!problem) {
         // Focus handlers can replace the label with a same-named action.
         if (ordinary && menuRow && !simpleMenuRow()) return { ok: false, code: 'stale' }
+        if (namedTrigger && !namedButton()) return { ok: false, code: 'stale' }
         if (ordinary)
           isolated.__tabnipDomClick = {
             view: input.view,
@@ -4588,10 +4926,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         return { ok: true, target, inputMode: 'dom' }
       }
       // Once focus can have run page code, do not second-guess its decision.
-      if (!ordinary || startedFocus || problem !== 'blocked')
+      if (embedded || !ordinary || startedFocus || problem !== 'blocked')
         return { ok: false, code: problem, inputMode: 'dom' }
       fallback = true
     }
+    if (embedded) return { ok: false, code: 'blocked' }
     if (pending && input.mode === 'click' && !ordinary) return { ok: false, code: 'stale' }
     // Real tree items may delegate only to a child with no href. Hit the
     // named leaf, never an expand arrow or a different child in its subtree.
@@ -4599,9 +4938,9 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (el.matches('[role="treeitem"],[role="menuitem"]')) {
       const leaf = el.querySelector('a:not([href])')
       if (
-        leaf instanceof HTMLElement &&
+        isNode(leaf, HTMLElement) &&
         leaf.closest('[role="treeitem"],[role="menuitem"]') === el &&
-        mask(labelText(leaf)) === current.label
+        lineText(labelText(leaf)) === current.label
       )
         anchor = leaf
     }
@@ -4651,7 +4990,6 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const verify = (): PageOutput =>
       cache.href === location.href &&
       sameDialog(found) &&
-      el.ownerDocument === document &&
       el.isConnected &&
       !el.matches('[aria-invalid="true"]') &&
       !el.closest('[aria-busy="true"]') &&
@@ -4679,22 +5017,44 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const tags = tagEditor(el, current.label, parts)
     if (input.commit !== undefined && (!tags || !['enter', 'comma'].includes(input.commit)))
       return { ok: false, code: 'blocked' }
-    const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+    const field = isNode(el, HTMLInputElement) || isNode(el, HTMLTextAreaElement)
     const tooLong = (text: string) => field && el.maxLength >= 0 && text.length > el.maxLength
     const pending = () => (field ? el.value : editorText(el))
     type EditFailure = 'blocked' | 'stale' | 'unconfirmed' | undefined
     const afterRender = () => new Promise<void>((resolve) => setTimeout(resolve, 0)).then(checkAccess)
     const draft = !field && (el.matches('.public-DraftEditor-content') || el.querySelector(draftBlock))
     const editContent = (text: string): EditFailure => {
-      const selection = document.getSelection()
-      const standalone = () =>
-        el.isContentEditable !== false &&
-        !el.parentElement?.isContentEditable &&
-        !el.querySelector('input,select,textarea,button,[contenteditable]')
-      if (!selection || !standalone()) return 'blocked'
+      const doc = el.ownerDocument
+      const selection = doc.getSelection()
+      const paragraph = embedded && text && !draft ? framedParagraph(el) : undefined
+      const standalone = () => {
+        if (el.isContentEditable === false || (!designBody(el) && el.parentElement?.isContentEditable))
+          return false
+        if (!paragraph) return !el.querySelector('input,select,textarea,button,[contenteditable]')
+        // This path inserts at an empty caret only. Reject mixed content,
+        // nested editors and substitutions performed by a focus/input handler.
+        if (
+          framedParagraph(el) !== paragraph ||
+          paragraph.childNodes.length !== 1 ||
+          !isNode(paragraph.firstChild, HTMLBRElement) ||
+          paragraph.isContentEditable === false ||
+          el.querySelector('input,select,textarea,button,' + editor)
+        )
+          return false
+        const bounds = box(paragraph)
+        return !!bounds && editableHit(paragraph, bounds)
+      }
+      if (!selection) return blockedEdit('selection_unavailable')
+      if (!standalone()) {
+        if (el.isContentEditable === false) return blockedEdit('not_editable')
+        if (el.querySelector('input,select,textarea,button')) return blockedEdit('nested_control')
+        if (el.querySelector('[contenteditable="false" i]')) return blockedEdit('protected_region')
+        return blockedEdit('nested_editor')
+      }
       const old = editorText(el)
-      const range = document.createRange()
-      range.selectNodeContents(el)
+      const range = doc.createRange()
+      range.selectNodeContents(paragraph ?? el)
+      if (paragraph) range.collapse(true)
       // Draft maps the selection to offset keys on the individual text leaves.
       if (draft) {
         // An empty edge block has only a <br>. Draft represents its
@@ -4702,9 +5062,9 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         const leaves = el.querySelectorAll('[data-text="true"],br')
         const first = leaves[0]
         const last = leaves[leaves.length - 1]
-        if (first?.firstChild instanceof Text) range.setStart(first.firstChild, 0)
+        if (isNode(first?.firstChild, Text)) range.setStart(first.firstChild, 0)
         else if (first?.localName === 'br') range.setStartBefore(first)
-        if (last?.lastChild instanceof Text) range.setEnd(last.lastChild, last.lastChild.length)
+        if (isNode(last?.lastChild, Text)) range.setEnd(last.lastChild, last.lastChild.length)
         else if (last?.localName === 'br') range.setEndBefore(last)
       }
       const { startContainer, startOffset, endContainer, endOffset } = range
@@ -4732,7 +5092,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       // Draft owns its document model. Offer plain text to its paste handler
       // once. This in-memory payload never reads or writes the OS clipboard.
       if (draft && text) {
-        document.dispatchEvent(new Event('selectionchange'))
+        doc.dispatchEvent(new Event('selectionchange'))
         const problem = checkSelection()
         if (problem) return problem
         if (typeof DataTransfer !== 'function' || typeof ClipboardEvent !== 'function') return 'blocked'
@@ -4749,12 +5109,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       }
       const edit = { bubbles: true, composed: true, inputType: 'insertText', data: text }
       if (!el.dispatchEvent(new InputEvent('beforeinput', { ...edit, cancelable: true })))
-        return 'blocked'
+        return blockedEdit('input_cancelled')
       const problem = checkSelection()
       if (problem) return problem
       // Even a false command result may have dispatched input. Never issue a
       // second edit or overwrite the editor's children after a native attempt.
-      if (typeof document.execCommand === 'function') {
+      if (typeof doc.execCommand === 'function') {
         let edited = false
         const mark = (e: Event) => {
           if (e.target === el) edited = true
@@ -4764,7 +5124,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           insertText(el, text)
           return edited ? undefined : 'unconfirmed'
         } catch {
-          return 'blocked'
+          return blockedEdit('edit_rejected')
         } finally {
           el.removeEventListener('input', mark, true)
         }
@@ -4772,7 +5132,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       // Plain editing hosts without a native command can use a scoped Range.
       if (draft) return 'blocked'
       range.deleteContents()
-      range.insertNode(document.createTextNode(text))
+      range.insertNode(doc.createTextNode(text))
       el.dispatchEvent(new InputEvent('input', edit))
       return
     }
@@ -4780,11 +5140,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (!field) return editContent(text.replace(/\r\n?/g, '\n'))
       const edit = { bubbles: true, composed: true, inputType: 'insertText', data }
       if (!el.dispatchEvent(new InputEvent('beforeinput', { ...edit, cancelable: true })))
-        return 'blocked'
+        return blockedEdit('input_cancelled')
       const changed = validate(true)
       if (changed) return changed
       // Never fall back after an event, even if the widget consumed the value.
-      if (tags && el instanceof HTMLInputElement && typeof document.execCommand === 'function') {
+      if (tags && isNode(el, HTMLInputElement) && typeof el.ownerDocument.execCommand === 'function') {
         const old = el.value
         const start = text === data ? 0 : old.length
         if (text !== data && old + data !== text) return 'stale'
@@ -4812,8 +5172,9 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         }
         if (validate(true)) return 'stale'
       }
-      const proto =
-        el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+      const proto = isNode(el, HTMLTextAreaElement)
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
       if (!setter || tooLong(text)) return 'blocked'
       setter.call(el, text)
@@ -4827,15 +5188,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (
         !scope ||
         !parts.length ||
-        (el instanceof HTMLInputElement &&
+        (isNode(el, HTMLInputElement) &&
           (!['text', 'search'].includes(el.type) ||
             /password|one-time-code|cc-/iu.test(el.autocomplete))) ||
-        parts.some(
-          (s) =>
-            tooLong(s) ||
-            mask(s) !== s ||
-            /(?:token|secret|api.?key|passw(?:or)?d|密码|密钥|验证码)\s*[:=：]/iu.test(s),
-        )
+        parts.some(tooLong)
       )
         return { ok: false, code: 'blocked' }
       const comma = input.commit ? input.commit === 'comma' : value.trimEnd().endsWith(',')
@@ -4943,14 +5299,22 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       return commit()
     }
     if (tooLong(value)) return { ok: false, code: 'blocked' }
+    const failedEdit = (code: NonNullable<PageOutput['code']>): PageOutput => {
+      if (code !== 'blocked' || !editIssue) return { ok: false, code }
+      const issues: PageIssue[] = embedded ? ['frame', editIssue] : [editIssue]
+      if (!field && el.querySelector(':scope > p > br:only-child')) issues.push('empty_paragraph')
+      if (!field && el.querySelector(':scope > [contenteditable],:scope > input,:scope > button'))
+        issues.push('sibling_widget')
+      return { ok: false, code, issues }
+    }
     const problem = focus()
-    if (problem) return { ok: false, code: problem }
+    if (problem) return failedEdit(problem)
     const apply = (): PageOutput | Promise<PageOutput> => {
       const changed = insert(value)
-      if (changed) return { ok: false, code: changed }
+      if (changed) return failedEdit(changed)
       if (!field) {
         const problem = validate(true)
-        if (problem) return { ok: false, code: problem }
+        if (problem) return failedEdit(problem)
       }
       el.dispatchEvent(new Event('change', { bubbles: true, composed: !field }))
       // Native fields use the asynchronous ownership-checked path for
@@ -4994,7 +5358,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (problem) return { ok: false, code: problem }
     const desired = value === 'checked'
     if (current.checked !== desired) el.click()
-    if (current.pinField || !(el instanceof HTMLInputElement)) {
+    if (current.pinField || !isNode(el, HTMLInputElement)) {
       // A framework may reject or roll back a change. Never click again.
       const confirm = (): PageOutput => {
         const latest = description(el)
@@ -5017,7 +5381,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     return confirmChoice(
       () => el.isConnected && el.type === current.role && !el.indeterminate && el.checked === desired,
     )
-  } else if (input.mode === 'select' && el instanceof HTMLSelectElement) {
+  } else if (input.mode === 'select' && isNode(el, HTMLSelectElement)) {
     let match: HTMLOptionElement | undefined
     for (const option of el.options) {
       if (!allowedOption(option) || optionLabel(option) !== value) continue

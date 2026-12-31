@@ -65,81 +65,6 @@ fn canvas(frame: &Value) -> Result<String> {
     recognize(&bits, width, height)
 }
 
-fn mask(text: &str) -> String {
-    // Avoid leaking wrapped keys and credential-bearing lines through OCR.
-    // This is best effort. An explicitly requested terminal can contain other
-    // private data. Do not include it in ordinary snapshots or progress.
-    let mut block = false;
-    let mut lines = Vec::new();
-    for line in text.lines() {
-        let safe:String=line.chars().filter(|c|!c.is_control()&&!matches!(c,'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')).collect();
-        let normalized = safe.to_lowercase();
-        let key = normalized.contains("private key");
-        if key && normalized.contains("begin") {
-            block = true
-        }
-        let sensitive = block
-            || [
-                "password",
-                "passphrase",
-                "passwd",
-                "passcode",
-                "secret",
-                "token",
-                "authorization",
-                "bearer ",
-                "basic ",
-                "cookie",
-                "api key",
-                "apikey",
-                "api-key",
-                "api_key",
-                "private key",
-                "access_key",
-                "access key",
-                "密码",
-                "口令",
-                "令牌",
-                "验证码",
-                "密钥",
-                "密碼",
-                "憑證",
-                "金鑰",
-                "[redacted]",
-            ]
-            .iter()
-            .any(|s| normalized.contains(s));
-        if block && key && normalized.contains("end") {
-            block = false
-        }
-        if sensitive {
-            if lines.last().is_none_or(|s| s != "[redacted]") {
-                lines.push("[redacted]".to_string())
-            }
-            continue;
-        }
-        let safe = safe
-            .split_inclusive(char::is_whitespace)
-            .map(|word| {
-                let v = word.trim_end();
-                if v.contains("://")
-                    || v.contains('@')
-                    || v.split(|c: char| !c.is_ascii_alphanumeric() && !"+/_-".contains(c))
-                        .any(|s| {
-                            s.len() >= 24 || (s.len() >= 6 && s.bytes().all(|b| b.is_ascii_digit()))
-                        })
-                {
-                    format!("[redacted]{}", &word[v.len()..])
-                } else {
-                    word.to_string()
-                }
-            })
-            .collect::<String>();
-        lines.push(safe.trim_end().to_owned())
-    }
-    lines.join("\n").trim_end().to_string()
-}
-
 pub fn valid(terminal: &Value) -> bool {
     terminal.as_object().is_some_and(|o| o.len() == 3)
         && matches!(
@@ -185,7 +110,7 @@ pub fn project(mut reply: Value) -> Result<Value> {
         }
         _ => return Err(UNAVAILABLE),
     };
-    reply["terminal"] = json!({"source":source,"text":mask(&text),"truncated":truncated});
+    reply["terminal"] = json!({"source":source,"text":text,"truncated":truncated});
     if !valid(&reply["terminal"]) {
         return Err(UNAVAILABLE);
     }
@@ -199,9 +124,14 @@ mod tests {
         json!({"ok":true,"state":"running","outcome":"ready","terminalFrame":frame,"debug":"private"})
     }
     #[test]
-    fn terminal_is_explicit_and_only_sanitized_text_leaves_host() {
-        let r=project(message(json!({"source":"rows","text":"BEGIN PRIVATE KEY\nvery private\nEND PRIVATE KEY\n密码=hidden\nDone 42\nemail@example.test\n","truncated":false}))).unwrap();
-        assert_eq!(r["terminal"]["text"], "[redacted]\nDone 42\n[redacted]");
+    fn explicit_terminal_preserves_output_and_drops_the_internal_frame() {
+        let text =
+            "Build 123456\nteam@example.test\nhttps://example.test/?id=123456\n  status: ready\n";
+        let r = project(message(
+            json!({"source":"rows","text":text,"truncated":false}),
+        ))
+        .unwrap();
+        assert_eq!(r["terminal"]["text"], text);
         assert!(r.get("debug").is_none() && r.get("terminalFrame").is_none());
         assert!(valid(&r["terminal"]));
         let mut failed = message(json!({"bits":"private"}));

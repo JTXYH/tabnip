@@ -40,7 +40,7 @@ test('Pin creation reads the decoded upload inside localized controls without up
       const other = f.preview(image.replace('6789.png', '6788.png'))
       other.parentElement.setAttribute('data-test-id', 'related-recommendations')
       assert.deepEqual(f.pin().asset, savedAsset, labels[0] + '/' + mode)
-      assert.doesNotMatch(JSON.stringify(f.pin()), /pinimg|sig=|private/)
+      assert.doesNotMatch(JSON.stringify(f.pin()), /pinimg|sig=|private-draft/)
       img.src = 'blob:https://www.pinterest.com/some-id'
       f.output.textContent = 'Image upload complete'
       assert.deepEqual(f.pin().asset, { status: 'preview', width: 1200, height: 1600 })
@@ -218,7 +218,7 @@ test('a saved single Pin image can be outside the button and still have a canoni
     const unrelated = f.preview(image.replace('6789.png', '6788.png'))
     unrelated.parentElement.setAttribute('data-test-id', 'user-avatar')
     assert.deepEqual(f.pin().asset, { status: 'preview', id: assetId, width: 1200, height: 1600 })
-    assert.doesNotMatch(JSON.stringify(f.pin()), /pinimg|sig=|private/)
+    assert.doesNotMatch(JSON.stringify(f.pin()), /pinimg|sig=|private-draft/)
   }
 })
 
@@ -262,7 +262,7 @@ test('a plain CDN image in an unrelated area or a second media candidate cannot 
   assert.equal(f.pin().asset.status, 'unknown')
 })
 
-test('a restored Pin draft reports one loaded image and every editable field without leaking a URL', (t) => {
+test('a restored Pin draft reports one loaded image and every editable field, including the exact destination', (t) => {
   const f = draft(t)
   f.preview()
   f.preview(image, f.root.appendChild(f.doc.createElement('aside')))
@@ -273,11 +273,11 @@ test('a restored Pin draft reports one loaded image and every editable field wit
   assert.equal(pin.title.value, 'Paper boat')
   assert.equal(pin.description.value, 'Fold one\n\nFold two')
   assert.equal(pin.altText.value, 'Blue boat')
-  assert.equal(pin.destination.status, 'present')
+  assert.deepEqual(pin.destination, { status: 'value', value: 'https://example.test/?key=private' })
   assert.equal(pin.board.value, 'Art')
   assert.equal(pin.aiDisclosure.value, true)
   assert.equal(pin.syntheticPerformer.disabled, true)
-  assert.doesNotMatch(JSON.stringify(pin), /private|https:|sig=/)
+  assert.doesNotMatch(JSON.stringify(pin), /private-draft|pinimg|sig=/)
   assert.doesNotMatch(JSON.stringify(f.refs('b')), /private|Paper boat|Fold one|Blue boat|abcdef/)
 })
 

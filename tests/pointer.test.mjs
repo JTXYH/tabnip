@@ -117,6 +117,20 @@ test('a stalled mouse move reports the last attempted phase without sending a pr
 
 test('changed geometry, navigation and lost acknowledgement never replay an input', async (t) => {
   const { api, calls } = transport(t)
+  const navigated = async (phase) => {
+    if (phase === 'move') return inspect()
+    throw Error('document changed after mouse move')
+  }
+  assert.deepEqual(await drivePointer(task, 'click', navigated, guard), {
+    ok: false,
+    code: 'unknown',
+    pointerPhase: 'move',
+  })
+  assert.deepEqual(calls.splice(0), [
+    ['attach', 61],
+    ['mouseMoved', 61],
+    ['detach', 61],
+  ])
   const shifted = async (phase) =>
     phase === 'move' ? inspect() : { ok: true, point: { x: 120, y: 86 } }
   assert.equal((await drivePointer(task, 'click', shifted, guard)).code, 'unknown')

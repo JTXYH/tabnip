@@ -13,6 +13,7 @@ import {
   invalidateSlot,
   minimizeStandby,
   planWindowClosure,
+  planWindowRecovery,
   prepareSlot,
   prepared,
   releaseSlot,
@@ -33,7 +34,7 @@ import {
   protocolLimits,
 } from './limits.js'
 import { ActivityHistory, validDays } from './history.js'
-import { DashboardFeed, primaryAction } from './dashboard-feed.js'
+import { DashboardFeed, popupAlternate, primaryAction } from './dashboard-feed.js'
 import { safeAgentName } from './driver.js'
 import { pageTitle, PopupFeed } from './popup-feed.js'
 import {
@@ -156,6 +157,9 @@ let profile = '',
   pairRequest: string | undefined
 let language = lang(chrome.i18n.getUILanguage())
 let automaticScope: SiteScope = defaultScope
+// Only an empty, newly initialized profile may carry the default through its
+// first pairing. Re-pairing an existing profile must still revoke past grants.
+let firstPairing = false
 let minimizeOnReturn: boolean = minimizeOnReturnDefault
 let autoCloseWindow: boolean = autoCloseDefault
 let disconnecting = false
@@ -223,6 +227,15 @@ function state(focusTask?: string): PopupState {
       progress: active ? driver?.progress : undefined,
       waiting: !!driver?.waiting,
       path: driver?.requestedPath,
+      // An automatic start may be held for a missing workspace. Asking for
+      // site approval cannot repair a replaced or unverified standby tab.
+      needsWindow:
+        t.phase === 'approval' &&
+        automatic &&
+        !prepared() &&
+        !!driver?.requestedPath &&
+        covers(automaticScope, new URL(t.origin).protocol) &&
+        safeNavigation(t.origin + driver.requestedPath, t.origin),
       origin: t.origin,
       summary: t.summary,
       interact: t.interact,
@@ -491,12 +504,13 @@ function connect(user = false) {
           clearTimeout(pairingTimeout)
           if (!enabled) {
             enabled = true
-            void chrome.storage.local.set({ enabled })
+            firstPairing = false
+            void chrome.storage.local.set({ enabled, firstPairing: false })
           }
         } else {
           // Forgetting the native pairing must not carry the previous
           // user's automatic access into a new pairing.
-          if (automatic) void disableAutomatic()
+          if (automatic && !firstPairing) void disableAutomatic()
           if (typeof event.pairRequest !== 'string' || !/^[a-f0-9]{32}$/.test(event.pairRequest)) {
             detach()
             connection = 'version'
@@ -605,6 +619,7 @@ async function boot() {
       'autoCloseWindow',
       'automaticFor',
       'automaticScope',
+      'firstPairing',
       'blocked',
       'limits',
       'activityDays',
@@ -617,19 +632,30 @@ async function boot() {
   proof =
     typeof saved.proof === 'string' && /^[a-f0-9]{64}$/.test(saved.proof) ? saved.proof : random(32)
   if (saved.language === 'zh' || saved.language === 'en') language = saved.language
-  if (saved.profile !== profile || saved.proof !== proof)
-    await chrome.storage.local.set({ profile, proof })
+  const fresh = Object.keys(saved).length === 0 && Object.keys(value).length === 0
+  if (saved.profile !== profile || saved.proof !== proof) {
+    // Persist identity and first-run access together. No automaticFor in an
+    // existing profile means per-task approval (including an explicit opt-out).
+    firstPairing = fresh && (await chrome.permissions.contains({ origins: originsFor(defaultScope) }))
+    await chrome.storage.local.set({
+      profile,
+      proof,
+      ...(firstPairing && { firstPairing, automaticFor: profile, automaticScope: defaultScope }),
+    })
+  }
   notify = saved.notify !== false
   minimizeOnReturn = readMinimizeOnReturn(saved.minimizeOnReturn)
   autoCloseWindow = readAutoClose(saved.autoCloseWindow)
   log.restore(saved.activityDays, saved.activityHistory, readLimits(saved.limits))
   const scope = saved.automaticScope === undefined ? legacyScope : saved.automaticScope
-  if (
+  if (firstPairing) automatic = true
+  else if (
     saved.automaticFor === profile &&
     saved.proof === proof &&
     validScope(scope) &&
     (await chrome.permissions.contains({ origins: originsFor(scope) }))
   ) {
+    firstPairing = saved.firstPairing === true && saved.enabled === undefined
     automatic = true
     automaticScope = scope
   } else if (saved.automaticFor || saved.automaticScope !== undefined)
@@ -711,7 +737,7 @@ async function configureWindow(action: 'prepare' | 'release' | 'automatic' | 'fi
   if (preparing || tasks.list.some((t) => t.phase !== 'approval') || (!create && tasks.busy))
     throw Error('window')
   if (create && connection !== 'connected') throw Error('offline')
-  preparing = (async () => {
+  await prepareWindow(async () => {
     await checkingSlot
     if (auto && (connection !== 'connected' || standby())) return
     if (create) await prepareSlot(auto)
@@ -719,7 +745,14 @@ async function configureWindow(action: 'prepare' | 'release' | 'automatic' | 'fi
       const safe = () => standby() === expected && autoCloseWindow && !tasks.busy && !taskTabs()
       if (safe()) await releaseSlot(safe)
     } else await releaseSlot()
-  })()
+  })
+  // On-demand setup belongs to the requesting task. It must not restart
+  // other pending approvals just because a new window became available.
+  if (action === 'prepare') await runPending()
+}
+
+async function prepareWindow(run: () => Promise<void>) {
+  preparing = run()
   broadcast()
   try {
     await preparing
@@ -727,9 +760,6 @@ async function configureWindow(action: 'prepare' | 'release' | 'automatic' | 'fi
     preparing = undefined
     broadcast()
   }
-  // On-demand setup belongs to the requesting task. It must not restart
-  // other pending approvals just because a new window became available.
-  if (action === 'prepare') await runPending()
 }
 
 async function runPending() {
@@ -869,11 +899,38 @@ async function applyPreferences(msg: Record<string, unknown>) {
 const confirmations = new WeakMap<
   chrome.runtime.Port,
   {
+    op: 'disconnect' | 'recoverWindow'
     token: string
     execute: (close: boolean) => Promise<void>
   }
 >()
-const editsAllowed = ['save', 'prepare', 'release', 'disconnectPlan', 'disconnect']
+const editsAllowed = ['save', 'prepare', 'release', 'disconnectPlan', 'disconnect', 'recoverWindow']
+
+// A failed manual preparation is the only way to request recovery. Never
+// issue this capability to the toolbar, a task, a page or the native host.
+async function offerRecovery(port: chrome.runtime.Port) {
+  const source = host
+  const valid = () =>
+    preferences.has(port) &&
+    dashboard.has(port) &&
+    !tasks.busy &&
+    !disconnecting &&
+    connection === 'connected' &&
+    source === host
+  if (preparing || !valid()) return
+  const recover = await planWindowRecovery()
+  if (!recover || preparing || !valid()) return
+  const token = random(12)
+  confirmations.set(port, {
+    op: 'recoverWindow',
+    token,
+    async execute() {
+      if (preparing || !valid()) throw Error('stale')
+      await prepareWindow(() => recover(valid))
+    },
+  })
+  return { type: 'windowRecovery', token }
+}
 
 function ownershipStamp() {
   return JSON.stringify(tasks.list.map((t) => [t.id, t.round, t.phase, t.page?.tab, t.page?.group]))
@@ -906,6 +963,7 @@ async function planDisconnect(port: chrome.runtime.Port) {
   validate()
   const token = random(12)
   confirmations.set(port, {
+    op: 'disconnect',
     token,
     async execute(close) {
       let ending: Promise<unknown> | undefined
@@ -944,18 +1002,13 @@ async function planDisconnect(port: chrome.runtime.Port) {
 }
 
 async function change(port: chrome.runtime.Port, msg: Record<string, unknown>) {
-  if (msg.op === 'save') return applyPreferences(msg)
-  if (msg.op === 'prepare' || msg.op === 'release') return configureWindow(msg.op)
   const plan = confirmations.get(port)
   confirmations.delete(port)
-  if (
-    msg.op !== 'disconnect' ||
-    !plan ||
-    msg.token !== plan.token ||
-    typeof msg.closeWindows !== 'boolean'
-  )
-    throw Error('stale')
-  await plan.execute(msg.closeWindows)
+  if (msg.op === 'save') return applyPreferences(msg)
+  if (msg.op === 'prepare' || msg.op === 'release') return configureWindow(msg.op)
+  if (!plan || msg.op !== plan.op || msg.token !== plan.token) throw Error('stale')
+  if (plan.op === 'disconnect' && typeof msg.closeWindows !== 'boolean') throw Error('stale')
+  await plan.execute(msg.closeWindows === true)
 }
 
 async function control(port: chrome.runtime.Port, msg: Record<string, unknown>) {
@@ -1051,7 +1104,9 @@ chrome.runtime.onConnect.addListener((port) => {
     sender?.tab &&
     !sender.tab.incognito &&
     sender.frameId === 0 &&
-    sender.url === chrome.runtime.getURL('options.html')
+    // Chrome can report the original navigation even after replaceState.
+    (sender.url === chrome.runtime.getURL('options.html') ||
+      sender.url === chrome.runtime.getURL('options.html#settings'))
   if (sender?.id !== chrome.runtime.id || (!popup && !options)) {
     port.disconnect()
     return
@@ -1153,6 +1208,8 @@ chrome.runtime.onConnect.addListener((port) => {
           else await change(port, msg)
         } catch (e) {
           reply.code = e instanceof Error ? e.message : 'error'
+          if (msg.op === 'prepare' && reply.code === 'window')
+            reply = (await offerRecovery(port).catch(() => undefined)) ?? reply
         } finally {
           lastSettings = ''
           broadcast()
@@ -1190,7 +1247,8 @@ chrome.runtime.onConnect.addListener((port) => {
     if (!current || current.round !== round || !feeds.get(port)?.includes(task, round)) return fail()
     if (op !== 'stop') {
       if (connection !== 'connected') return fail('offline')
-      const action = primaryAction({
+      const permitted = msg.alternate === true ? popupAlternate : primaryAction
+      const action = permitted({
         phase: current.phase,
         reason: current.reason,
         hasPage: !!current.page,

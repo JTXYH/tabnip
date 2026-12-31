@@ -29,6 +29,11 @@ interface Hooks {
 
 const priority: Phase[] = ['human', 'manual', 'approval', 'paused', 'returned', 'verify', 'running']
 
+// X and its legacy host share a signed-in account. This lock only restricts
+// concurrent writers. It never widens either task's exact origin grant.
+const accountSession = (origin: string) =>
+  /^https?:\/\/(?:[a-z0-9-]+\.)*(?:x|twitter)\.com\.?(?::\d+)?$/.test(origin)
+
 export class Tasks {
   private drivers = new Map<string, Driver>()
   private requests = new Map<string, Driver>()
@@ -80,6 +85,14 @@ export class Tasks {
         limits: () => this.limits,
         minimizeOnReturn: this.hooks.minimizeOnReturn,
         access: (url) => this.hooks.access(url),
+        sessionBusy: (origin) =>
+          accountSession(origin) &&
+          this.list.some(
+            (t) =>
+              t.id !== id &&
+              (t.interact || t.phase === 'human' || this.taking.has(t.id)) &&
+              accountSession(t.origin),
+          ),
         record: (task, step) => this.hooks.record?.(task, step),
         finished: (task) => this.hooks.finished?.(task),
         returnReceipt: this.hooks.returnReceipt,

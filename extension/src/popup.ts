@@ -32,7 +32,8 @@ const overview = createOverview(async (task, op, b) => {
       }
     }
     viewing = op === 'watch' ? { id: task.id, round: task.round } : undefined
-    port.postMessage({ op, task: task.id, round: task.round })
+    const alternate = !!b.closest('.task-menu') && op !== 'stop'
+    port.postMessage({ op, task: task.id, round: task.round, ...(alternate && { alternate }) })
     if (op === 'stop') stopping.set(task.id, b)
   } catch {
     if (b.isConnected) error.textContent = words.error
@@ -106,7 +107,9 @@ function render(s: PopupState) {
     byId('connection').dataset.live = String(online)
     byId('prefs').title = words.preferences
     byId('prefs').setAttribute('aria-label', words.preferences)
-    byId('prefsLabel').textContent = words.preferences
+    byId('manage').title = words.manage
+    byId('manage').setAttribute('aria-label', words.manage)
+    byId('empty').textContent = words.prepared
     error.textContent = ''
   }
   // A completed task is no longer actionable. Keep its final frame in place
@@ -128,9 +131,10 @@ function render(s: PopupState) {
   overview({ ...panel, tasks: rows, focusTask: previous ? undefined : focusTask }, words)
   for (const [id, b] of stopping) if (!b.isConnected) stopping.delete(id)
   byId('connection').hidden = online && rows.length > 0
-  byId('panel').hidden = online && rows.length > 0
-  if (byId('panel').hidden) {
-    document.body.dataset.phase = 'tasks'
+  byId('empty').hidden = !online || rows.length > 0
+  byId('panel').hidden = online
+  if (online) {
+    document.body.dataset.phase = rows.length ? 'tasks' : 'idle'
     if (!lastPanel) return
     lastPanel = ''
     main.replaceChildren()
@@ -142,63 +146,52 @@ function render(s: PopupState) {
   const key = JSON.stringify([
     s.connection,
     s.language,
-    online ? s.automatic : s.profile,
+    s.profile,
     s.connection === 'pair' && s.pairRequest,
+    s.connection === 'pair' && s.automatic,
   ])
   if (key === lastPanel) return
   lastPanel = key
   const w = words
   const c = s.connection
   const heading = byId('heading')
-  document.body.dataset.phase = online ? 'idle' : c
-  byId('art').hidden = c !== 'offline'
+  document.body.dataset.phase = c
+  byId('art').hidden = c !== 'offline' && c !== 'pair'
   main.replaceChildren()
   actions.replaceChildren()
   hint.textContent = ''
   error.textContent = ''
-  if (!online) {
-    heading.textContent = c === 'offline' ? w.welcome : w[c]
-    if (c === 'pair' && s.pairRequest) {
-      main.append(element('p', w.pairHint))
-      if (s.profile) main.append(element('p', w.profile + ' · ' + s.profile, 'note'))
-      hint.textContent = w.pairExpiry
-      for (const op of ['cancelPair', 'confirmPair'] as const) {
-        const b = element('button', op === 'confirmPair' ? w.confirmPair : w.cancelStop)
-        b.id = op
-        b.addEventListener('click', (event) => {
-          if (
-            !event.isTrusted ||
-            !b.isConnected ||
-            b.disabled ||
-            current?.connection !== 'pair' ||
-            !s.pairRequest ||
-            current.pairRequest !== s.pairRequest
-          )
-            return
-          for (const button of actions.querySelectorAll('button')) button.disabled = true
-          port.postMessage({ op, request: s.pairRequest })
-        })
-        actions.append(b)
-      }
-    } else if (c === 'mismatch' || c === 'version') {
-      main.append(element('p', c === 'mismatch' ? w.reset : w.update))
-      if (c === 'mismatch' && s.profile) identifier(w.profile + ' ID', s.profile)
-      connectButton(w.refresh)
-    } else if (c === 'offline') {
-      main.append(element('p', w.setup))
-      identifier(w.extensionId, chrome.runtime.id)
-      connectButton(w.connect)
+  heading.textContent = c === 'offline' ? w.welcome : w[c]
+  if (c === 'pair' && s.pairRequest) {
+    main.append(element('p', s.automatic ? w.pairAuto : w.pairHint))
+    if (s.profile) main.append(element('p', w.profile + ' · ' + s.profile, 'note'))
+    hint.textContent = w.pairExpiry
+    for (const op of ['cancelPair', 'confirmPair'] as const) {
+      const b = element('button', op === 'confirmPair' ? w.confirmPair : w.cancelStop)
+      b.id = op
+      b.addEventListener('click', (event) => {
+        if (
+          !event.isTrusted ||
+          !b.isConnected ||
+          b.disabled ||
+          current?.connection !== 'pair' ||
+          !s.pairRequest ||
+          current.pairRequest !== s.pairRequest
+        )
+          return
+        for (const button of actions.querySelectorAll('button')) button.disabled = true
+        port.postMessage({ op, request: s.pairRequest })
+      })
+      actions.append(b)
     }
-  } else {
-    heading.textContent = w.prepared
-    main.append(element('p', w.connected))
-    const setup = element('button', s.automatic ? w.manageAutomatic : w.setupAutomatic)
-    setup.id = 'setupAutomatic'
-    const arrow = element('i', '', 'icon')
-    arrow.setAttribute('aria-hidden', 'true')
-    setup.append(arrow)
-    setup.addEventListener('click', showSettings)
-    actions.append(setup)
+  } else if (c === 'mismatch' || c === 'version') {
+    main.append(element('p', c === 'mismatch' ? w.reset : w.update))
+    if (c === 'mismatch' && s.profile) identifier(w.profile + ' ID', s.profile)
+    connectButton(w.refresh)
+  } else if (c === 'offline') {
+    main.append(element('p', w.setup))
+    identifier(w.extensionId, chrome.runtime.id)
+    connectButton(w.connect)
   }
 }
 
@@ -207,7 +200,7 @@ async function showSettings(e: MouseEvent) {
   if (!e.isTrusted || !current || openingSettings) return
   openingSettings = true
   try {
-    await openSettings(current.reserved)
+    await openSettings(current.reserved, e.currentTarget === byId('prefs'))
     window.close()
   } catch {
     error.textContent = words.openSettingsManually
@@ -217,6 +210,7 @@ async function showSettings(e: MouseEvent) {
   }
 }
 byId('prefs').addEventListener('click', showSettings)
+byId('manage').addEventListener('click', showSettings)
 
 port.onMessage.addListener((msg) => {
   if (msg.type === 'state' || msg.type === 'update') {
@@ -271,6 +265,7 @@ port.onDisconnect.addListener(() => {
   finished.clear()
   overview(undefined, words)
   byId('panel').hidden = true
+  byId('empty').hidden = true
   byId('connection').hidden = false
   byId('connection').textContent = words.offline
   byId('connection').dataset.live = 'false'

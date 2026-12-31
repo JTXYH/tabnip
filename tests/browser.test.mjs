@@ -10,6 +10,7 @@ import {
   preparedFor,
   minimizeStandby,
   planWindowClosure,
+  planWindowRecovery,
   prepareSlot,
   prepared,
   standby,
@@ -251,6 +252,47 @@ test('a lost anchor after reload blocks another window but never grants access',
   chrome.windows.getAll = async () => []
   await reloaded.prepareSlot(true)
   assert.equal(f.calls.filter(([op]) => op === 'create').length, 1)
+})
+test('recovery keeps every old tab intact, rechecks the reservation and refuses a returning standby', async (t) => {
+  const f = fakeBrowser(t)
+  const original = { id: 99, focused: true, type: 'normal', incognito: false }
+  chrome.windows.getAll = async () => [original]
+  await chrome.storage.local.set({ taskWindowId: original.id })
+  assert.equal(await planWindowRecovery(), undefined)
+  f.context.documentUrl = 'chrome-extension://fixture/idle.html'
+  assert.equal(await planWindowRecovery(), undefined)
+  const contexts = chrome.runtime.getContexts
+  chrome.runtime.getContexts = (query) => (query.contextTypes ? [] : contexts(query))
+  const missing = await planWindowRecovery()
+  await assert.rejects(
+    missing(() => false),
+    /stale/,
+  )
+  await chrome.storage.local.set({ taskWindowId: 98 })
+  await assert.rejects(
+    missing(() => true),
+    /stale/,
+  )
+  await chrome.storage.local.set({ taskWindowId: original.id })
+  chrome.runtime.getContexts = contexts
+  await assert.rejects(
+    missing(() => true),
+    /stale/,
+  )
+  assert.deepEqual(f.calls, [])
+  chrome.runtime.getContexts = (query) => (query.contextTypes ? [] : contexts(query))
+  const replace = await planWindowRecovery()
+  await replace(() => true)
+  assert.equal(prepared().win, f.live.id)
+  assert.deepEqual(
+    f.calls.map(([op]) => op),
+    ['create'],
+  )
+  assert.deepEqual(await chrome.storage.local.get('taskWindowId'), { taskWindowId: f.live.id })
+  await assert.rejects(
+    replace(() => true),
+    /stale/,
+  )
 })
 test('a moved standby cannot replace the reservation of a still-open task window', async (t) => {
   const f = fakeBrowser(t)
@@ -671,63 +713,192 @@ test('a slow background script cannot stall or redirect another task', async (t)
   const result = await slow
   await browser.execute(a, { mode: 'click', origin, view: 'v' }, guard, result.documentId)
   assert.deepEqual(calls, [
-    ['update', a.tab, { active: true }],
     ['script', { tabId: a.tab, frameIds: [0] }],
-    ['update', b.tab, { active: true }],
     ['script', { tabId: b.tab, frameIds: [0] }],
-    ['update', a.tab, { active: true }],
     ['script', { tabId: a.tab, documentIds: ['doc'] }],
   ])
-  assert.equal(lookup(a.tab).active, true)
+  assert.equal(lookup(b.tab).active, true)
 })
 
-test('each operation selects its own group without raising the task window', async (t) => {
+test('ordinary observations and document-bound writes never select another group', async (t) => {
   const { a, b, lookup, calls, live } = await startPair(t)
   const inject = chrome.scripting.executeScript
   chrome.scripting.executeScript = async (opts) => {
-    assert.equal(lookup(opts.target.tabId).active, true)
+    assert.equal(opts.target.tabId, a.tab)
+    assert.equal(lookup(a.tab).active, false)
     return inject(opts)
   }
   calls.length = 0
-  for (const mode of ['read', 'check', 'fill', 'select', 'click', 'scroll', 'upload', 'open']) {
-    const page = lookup(a.tab).active ? b : a
+  for (const mode of [
+    'read',
+    'check',
+    'receipt',
+    'fill',
+    'select',
+    'click',
+    'scroll',
+    'upload',
+    'open',
+  ]) {
     const input = { mode, origin, view: 'v' }
     await browser.execute(
-      page,
+      a,
       input,
       guard,
       mode === 'read' || mode === 'check' ? undefined : 'doc',
       mode === 'open' ? url + '?next=1' : undefined,
     )
-    assert.equal(lookup(page.tab).active, true)
+    assert.equal(lookup(b.tab).active, true)
   }
-  assert.equal(calls.filter(([op]) => op === 'window').length, 0)
-  assert.equal(lookup(b.tab).url, url + '?next=1')
+  assert.deepEqual(
+    calls.filter(([op]) => op !== 'script'),
+    [['update', a.tab, { url: url + '?next=1' }]],
+  )
+  assert.equal(lookup(a.tab).url, url + '?next=1')
   assert.equal(live.state, 'minimized')
   assert.equal(live.focused, false)
 })
 
-test('a redirect or stop during activation cancels dispatch before the page is touched', async (t) => {
-  const { a, b, lookup, activate, calls } = await startPair(t)
+test('only an empty background page can borrow selection and it restores the original tab', async (t) => {
+  const { a, b, lookup, calls, live } = await startPair(t)
+  calls.length = 0
+  const started = Promise.withResolvers()
+  const end = Promise.withResolvers()
+  const warm = browser.render(a, origin, guard, async () => {
+    assert.equal(lookup(a.tab).active, true)
+    started.resolve()
+    await end.promise
+  })
+  await started.promise
+  try {
+    assert.equal(await browser.render(b, origin, guard, assert.fail), 'foreground_busy')
+    const other = await browser.execute(b, { mode: 'read', origin, view: 'v' }, guard)
+    assert.equal(other.ok, true)
+    assert.equal(lookup(a.tab).active, true)
+  } finally {
+    end.resolve()
+  }
+  assert.equal(await warm, 'needs_preview')
+  assert.equal(lookup(b.tab).active, true)
+  assert.equal(live.state, 'minimized')
+  assert.deepEqual(calls, [
+    ['update', a.tab, { active: true }],
+    ['script', { tabId: b.tab, frameIds: [0] }],
+    ['update', b.tab, { active: true }],
+  ])
+  calls.length = 0
+  assert.equal(await browser.render(b, origin, guard, assert.fail), 'needs_preview')
+  live.state = 'normal'
+  assert.equal(await browser.render(a, origin, guard, assert.fail), 'preview_in_use')
+  assert.deepEqual(calls, [])
+  await browser.show(b, guard)
+  live.state = 'minimized'
+  live.focused = false
+  calls.length = 0
+  assert.equal(await browser.render(a, origin, guard, assert.fail), 'handoff_in_use')
+  assert.deepEqual(calls, [])
+})
+
+test('human selection and handoff win over a pending restore', async (t) => {
+  const { a, b, lookup, activate, slot, live, calls } = await startPair(t)
+  lookup(b.tab).pendingUrl = url + '?next=1'
+  assert.equal(await browser.render(a, origin, guard, assert.fail), 'foreground_busy')
+  delete lookup(b.tab).pendingUrl
+  await browser.render(a, origin, guard, async () => {
+    lookup(b.tab).url = url + '?redirected=1'
+  })
+  assert.equal(lookup(a.tab).active, true)
+  activate(b.tab)
+  await browser.render(a, origin, guard, async () => activate(slot.anchor))
+  assert.equal(lookup(slot.anchor).active, true)
+  activate(b.tab)
+  await browser.render(a, origin, guard, async () => {
+    live.state = 'normal'
+  })
+  assert.equal(lookup(a.tab).active, true)
+  live.state = 'minimized'
+  activate(b.tab)
+  await browser.render(a, origin, guard, async () => browser.show(a, guard))
+  assert.equal(lookup(a.tab).active, true)
+  assert.equal(calls.at(-1)[0], 'window')
+  await assert.rejects(browser.check(a, origin), { reason: 'window' })
+  await browser.check(b, origin)
+})
+
+test('a redirect or stop during temporary activation cancels dispatch and restores selection', async (t) => {
+  const { a, b, lookup, calls } = await startPair(t)
   const update = chrome.tabs.update
   let stopped = false
   chrome.tabs.update = async (id, opts) => {
     const result = await update(id, opts)
-    if (!stopped) lookup(id).url = 'https://elsewhere.test/'
+    if (!stopped && id === a.tab) lookup(id).url = 'https://elsewhere.test/'
     return result
   }
-  const click = (guard) => browser.execute(a, { mode: 'click', origin, view: 'v' }, guard, 'doc')
-  await assert.rejects(click(guard), { reason: 'scope' })
+  const render = (guard) => browser.render(a, origin, guard, assert.fail)
+  await assert.rejects(render(guard), { reason: 'scope' })
+  assert.equal(lookup(b.tab).active, true)
   lookup(a.tab).url = url
-  activate(b.tab)
   stopped = true
   await assert.rejects(
-    click(() => {
+    render(() => {
       if (lookup(a.tab).active) throw Error('stopped')
     }),
     /stopped/,
   )
+  assert.equal(lookup(b.tab).active, true)
   assert.equal(calls.filter(([op]) => op === 'script').length, 0)
+})
+
+test('mouse movement never becomes a second click after a user switches tabs', async (t) => {
+  const { a, b, lookup, activate, live, calls, slot } = await startPair(t)
+  const mouse = []
+  chrome.debugger = {
+    onDetach: { addListener() {}, removeListener() {} },
+    async attach({ tabId }) {
+      assert.equal(tabId, a.tab)
+      assert.ok(lookup(a.tab).active)
+      mouse.push('attach')
+    },
+    async sendCommand({ tabId }, method, event) {
+      assert.equal(tabId, a.tab)
+      mouse.push(event.type)
+      if (event.type === 'mouseMoved') activate(slot.anchor)
+    },
+    async detach() {
+      mouse.push('detach')
+    },
+  }
+  chrome.scripting.executeScript = async ({ target, args }) => {
+    assert.deepEqual(target, { tabId: a.tab, documentIds: ['doc'] })
+    return [
+      {
+        frameId: 0,
+        documentId: 'doc',
+        result: args[0].pointerPhase
+          ? { ok: true, point: { x: 100, y: 150 } }
+          : { ok: true, pointer: true },
+      },
+    ]
+  }
+  const click = () =>
+    browser.execute(a, { mode: 'click', origin, view: 'v', ref: 'button' }, guard, 'doc')
+  calls.length = 0
+  live.state = 'normal'
+  const preview = await click()
+  assert.equal(preview.code, 'blocked')
+  assert.deepEqual(preview.issues, ['preview_in_use'])
+  assert.deepEqual(mouse, [])
+  assert.deepEqual(calls, [])
+  live.state = 'minimized'
+  const result = await click()
+  assert.equal(result.code, 'unknown')
+  assert.equal(result.pointerPhase, 'move')
+  assert.deepEqual(mouse, ['attach', 'mouseMoved', 'detach'])
+  assert.deepEqual(calls, [['update', a.tab, { active: true }]])
+  assert.equal(lookup(slot.anchor).active, true)
+  await browser.show(b, guard)
+  assert.deepEqual((await click()).issues, ['handoff_in_use'])
+  assert.deepEqual(mouse, ['attach', 'mouseMoved', 'detach'])
 })
 
 test('a visible standby can show a new task but an existing preview keeps its tab', async (t) => {

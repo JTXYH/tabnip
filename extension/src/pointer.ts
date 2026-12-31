@@ -61,7 +61,15 @@ export async function drivePointer(
     for (const phase of phases) {
       if (cancelled || Date.now() >= deadline) return failure()
       guard()
-      const verified = await inspect(phase, deadline)
+      let verified: PageOutput
+      try {
+        verified = await inspect(phase, deadline)
+      } catch (error) {
+        // A navigation between move and press cannot erase the fact
+        // that the first event may already have reached this document.
+        if (sent) return failure()
+        throw error
+      }
       guard()
       if (cancelled || Date.now() >= deadline || !attached) return failure()
       if (!verified.ok) return sent ? failure() : verified

@@ -8,216 +8,286 @@
     <style>
       :root {
         color-scheme: light dark;
-        --paper: #fff;
-        --ink: #182236;
-        --muted: #607089;
-        --line: #dfe5ef;
-        --track: #e6edf9;
-        --blue: #185cec;
-        --attention: #c67409;
-        --sky: #daefff;
-        --cloud: #fff;
-        --distant: #e7f4ff;
-        --hill: #e2f9db;
-        --grass-top: #e0f8d8;
-        --grass: #c7efcf;
-        --grass-shadow: #9bdaae;
-        --leaf: #42aa76;
-        --petals: #fff;
-        --shade: #164e5021;
+        --paper: light-dark(#fff, #252629);
+        --ink: light-dark(#1b1d22, #f7f7f7);
+        --muted: light-dark(#5c626c, #b5b9c1);
+        --wash: light-dark(#f4f5f6, #36373a);
+        --line: light-dark(#e9e9eb, #38393d);
+        --solid: light-dark(#202125, #f9f9fa);
+        --on: light-dark(#fff, #202125);
+        --focus: light-dark(#205ede, #9cbfff);
+        --sky: light-dark(#edf5ff, #253149);
+        --haze: light-dark(#b9d5ff, #526d9b);
+        --green: light-dark(#0d9864, #56d29c);
+        --warm: light-dark(#a85a0c, #ffbf77);
+        --red: light-dark(#bd3638, #ff9b94);
+        color: var(--ink);
+        background: var(--paper);
         font:
-          14px/1.42 -apple-system,
+          400 14px/1.45 -apple-system,
           BlinkMacSystemFont,
           'PingFang SC',
           system-ui,
           sans-serif;
-        color: var(--ink);
-      }
-      .night {
-        display: none;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --paper: #20242c;
-          --ink: #f3f6fb;
-          --muted: #b3bdcc;
-          --line: #393f4b;
-          --track: #3e4a61;
-          --blue: #83adff;
-          --attention: #ffbc54;
-          --sky: #24385a;
-          --cloud: #455877;
-          --distant: #324c73;
-          --hill: #31555b;
-          --grass-top: #32595a;
-          --grass: #254b48;
-          --grass-shadow: #122e35;
-          --leaf: #50b398;
-          --petals: #afcfff;
-          --shade: #030e2147;
-        }
-        .night {
-          display: block;
-        }
-        .day {
-          display: none;
-        }
+        -webkit-font-smoothing: antialiased;
+        font-variant-numeric: tabular-nums;
       }
       * {
         box-sizing: border-box;
       }
-      [hidden] {
+      [hidden],
+      .status:empty {
         display: none !important;
       }
       body {
         margin: 0;
-        padding-block: 1px;
         container-type: inline-size;
-        background: transparent;
-      }
-      main {
-        --size: clamp(57px, 18.5cqw, 77px);
-        --inset: 21px;
-        --room: calc(79% - var(--size) / 2 - 12px);
-        position: relative;
-        isolation: isolate;
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        align-items: center;
-        grid-template-rows: minmax(104px, auto);
-        border: 1px solid var(--line);
-        border-radius: 19px;
         background: var(--paper);
-        overflow: hidden;
       }
-      #scene,
-      #mark,
-      header {
-        grid-area: 1 / 1 / 2 / 2;
+      /* The host measures this row. Its intrinsic height must not depend on
+         the iframe height or an expand/collapse can create a resize loop. */
+      main {
+        --inset: 16px;
+        --size: 54px;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+        background: radial-gradient(ellipse 120px 90px at 36px 34px, var(--sky), transparent);
+        overflow: clip;
+      }
+      #mark {
+        position: relative;
+        width: var(--size);
+        aspect-ratio: 160/144;
+        margin: 0 12px 0 var(--inset);
+        pointer-events: none;
+      }
+      #sky {
+        width: 140%;
+        position: absolute;
+        left: -20%;
+        bottom: -5%;
+        color: var(--haze);
+        overflow: visible;
+      }
+      .heading button svg {
+        width: 15px;
+        height: 15px;
+      }
+      #tasks button svg {
+        display: none;
       }
       header {
-        width: var(--room);
-        padding-left: var(--inset);
-        padding-block: 10px;
-        overflow-wrap: anywhere;
+        min-width: 0;
+        min-height: 76px;
+        display: grid;
+        align-items: center;
+        padding: 11px var(--inset) 11px 0;
+      }
+      section {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        column-gap: 12px;
+        align-items: center;
+        position: relative;
       }
       .heading {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        min-height: 32px;
+        display: contents;
+      }
+      h1,
+      .title {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 20px;
+        overflow-wrap: anywhere;
       }
       h1 {
-        min-width: 0;
-        font-size: 18px;
-        line-height: 1.32;
-        font-weight: 600;
-        margin: 0;
-        letter-spacing: -0.3px;
-        text-wrap: balance;
+        font-size: 15px;
+      }
+      p,
+      .status {
+        margin: 3px 0 0;
+        font-size: 12.5px;
+        line-height: 17px;
+        color: var(--muted);
+        overflow-wrap: anywhere;
       }
       p {
-        display: flex;
-        align-items: baseline;
-        flex-wrap: wrap;
-        color: var(--muted);
-        font-size: 13.5px;
-        margin: 1px 0 0;
-        font-variant-numeric: tabular-nums;
+        grid-column: 1;
       }
-      #source {
-        font-weight: 500;
-      }
-      #count:not(:empty)::before {
+      #source:not([hidden]) + #count:not(:empty)::before {
         content: '·';
-        margin: 0 7px;
+        margin-inline: 7px;
       }
       #track {
-        margin-top: 10px;
-        max-width: 172px;
-        height: 5px;
-        background: var(--track);
-        border-radius: 10px;
+        grid-column: 1;
+        max-width: 160px;
+        height: 3px;
+        background: var(--line);
+        margin-top: 6px;
+        border-radius: 2px;
         overflow: hidden;
       }
       #fill {
-        width: 0;
         height: 100%;
-        background: var(--blue);
+        background: var(--focus);
         border-radius: inherit;
-        transition: width 0.32s ease-out;
       }
       button {
         display: inline-flex;
-        flex: none;
         align-items: center;
         justify-content: center;
-        gap: 5px;
-        min-height: 32px;
-        padding: 0 4px;
+        min-height: 30px;
+        min-width: 54px;
+        padding: 5px 13px;
         border: 0;
-        border-radius: 6px;
+        border-radius: 8px;
         font: inherit;
-        font-weight: 600;
-        background: transparent;
-        color: var(--blue);
+        font-size: 13px;
+        font-weight: 520;
+        color: var(--ink);
+        background: var(--wash);
         cursor: pointer;
-        transition:
-          background-color 0.15s,
-          transform 0.14s;
+        white-space: nowrap;
       }
       button:hover {
-        background: color-mix(in srgb, var(--blue) 9%, transparent);
+        background: color-mix(in srgb, var(--ink) 11%, var(--paper));
       }
       button:active {
-        transform: scale(0.96);
+        filter: brightness(0.93);
       }
-      button:focus-visible {
-        outline: 3px solid var(--blue);
-        outline-offset: 3px;
+      button:disabled {
+        opacity: 0.6;
+        cursor: wait;
       }
-      button svg {
-        width: 18px;
-        height: 18px;
+      @media (forced-colors: none) {
+        :focus {
+          outline: none;
+        }
+        button:focus-visible {
+          box-shadow: inset 0 -2px currentColor;
+        }
+        #tasks:focus-visible {
+          box-shadow: inset 2px 0 var(--focus);
+        }
       }
-      #toggle {
+      .heading > button {
+        grid-area: 1/2/4/3;
+        gap: 6px;
+        min-height: 32px;
+      }
+      #preview {
+        color: var(--focus);
+        background: var(--sky);
+      }
+      #preview:hover {
+        background: color-mix(in srgb, var(--focus) 14%, var(--paper));
+      }
+      #details {
+        background: none;
         color: inherit;
         font: inherit;
-        text-align: start;
-        background: none;
+        white-space: normal;
+        text-align: left;
+        min-width: 0;
+        min-height: 22px;
         padding: 0;
+        gap: 9px;
+      }
+      #details::after {
+        content: '';
+        width: 6px;
+        height: 6px;
+        flex: none;
+        margin: -3px 2px 0 0;
+        border: solid var(--muted);
+        border-width: 0 1.5px 1.5px 0;
+        rotate: 45deg;
+      }
+      #details[aria-expanded='true']::after {
+        margin-top: 3px;
+        rotate: -135deg;
+      }
+      #details:hover {
+        color: var(--focus);
+      }
+      #take,
+      .take {
+        background: var(--solid);
+        color: var(--on);
+      }
+      #take:hover,
+      .take:hover {
+        background: color-mix(in srgb, var(--solid) 86%, var(--paper));
+      }
+      /* The expanded list carries the detail. The heading stays short on narrow hosts. */
+      main:has(#toggle) header {
+        min-height: 68px;
+      }
+      section:has(#toggle) {
+        grid-template-columns: auto minmax(0, 1fr);
+        padding-right: 26px;
+      }
+      #toggle {
+        font: inherit;
+        letter-spacing: -0.4px;
         gap: 11px;
+        padding: 0;
+        background: none;
+        color: inherit;
       }
       #toggle:hover {
-        color: var(--blue);
+        color: var(--muted);
+      }
+      #toggle::before {
+        content: '';
+        position: absolute;
+        inset: 0;
       }
       #toggle::after {
         content: '';
-        flex: none;
+        position: absolute;
+        right: 4px;
         width: 7px;
         height: 7px;
-        border: solid currentColor;
-        border-width: 0 2px 2px 0;
+        border: solid var(--muted);
+        border-width: 0 1.6px 1.6px 0;
         rotate: 45deg;
-        margin: 0 3px 4px 0;
+        margin-top: -4px;
       }
       #toggle[aria-expanded='true']::after {
         rotate: -135deg;
-        margin-block: 4px 0;
+        margin-top: 4px;
       }
-      #source[hidden] + #count {
+      .total {
+        font-size: 13px;
+        font-weight: 450;
+        line-height: 15px;
+        color: var(--muted);
+        border-left: 1px solid var(--line);
+        padding-left: 11px;
+        letter-spacing: normal;
+      }
+      section:has(#toggle) p {
+        grid-column: 2;
+        margin: 0;
+        pointer-events: none;
+      }
+      #count:has([data-kind]) {
         display: flex;
         flex-wrap: wrap;
-        gap: 4px 14px;
-      }
-      #source[hidden] + #count::before {
-        content: none;
+        gap: 3px 14px;
+        justify-content: flex-end;
       }
       [data-kind] {
-        --dot: var(--blue);
+        --dot: var(--green);
       }
-      :is([data-kind='approval'], [data-kind='take'], [data-kind='paused'], [data-kind='error']) {
-        --dot: var(--attention);
+      :is([data-kind='approval'], [data-kind='take'], [data-kind='paused']) {
+        --dot: var(--warm);
+      }
+      [data-kind='error'] {
+        --dot: var(--red);
       }
       :is([data-kind='ended'], [data-kind='reconnecting']) {
         --dot: var(--muted);
@@ -225,19 +295,20 @@
       #count [data-kind],
       .number {
         display: flex;
-        gap: 6px;
         align-items: center;
+        gap: 6px;
       }
       #count [data-kind]::before,
       .number::before {
         content: '';
-        width: 7px;
-        height: 7px;
-        flex: none;
+        width: 6px;
+        height: 6px;
         border-radius: 50%;
         background: var(--dot);
+        flex: none;
       }
       #tasks {
+        grid-column: 1/-1;
         position: relative;
         max-height: 18rem;
         margin: 0;
@@ -245,11 +316,8 @@
         border-top: 1px solid var(--line);
         list-style: none;
         overflow: auto;
-        font-variant-numeric: tabular-nums;
-      }
-      #tasks:focus-visible {
-        outline: 2px solid var(--blue);
-        outline-offset: -3px;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
       }
       #earlier {
         color: var(--muted);
@@ -258,88 +326,230 @@
       }
       #tasks [data-index] {
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-columns: minmax(60px, auto) minmax(0, 1fr) auto;
         align-items: center;
-        gap: 12px;
+        position: relative;
+        gap: 14px;
+        min-height: 64px;
         padding: 11px 0;
-        min-height: 60px;
-        overflow-wrap: anywhere;
       }
-      #tasks li + li {
-        border-top: 1px solid var(--line);
+      #tasks li + li::before {
+        content: '';
+        position: absolute;
+        top: 0;
+        left: 74px;
+        right: 0;
+        height: 1px;
+        background: var(--line);
       }
-      .number,
-      .status {
-        color: var(--muted);
+      .number {
         font-size: 12.5px;
+        color: var(--muted);
       }
-      .title {
+      [data-kind='take'] .status,
+      main:has(#take:not([hidden])) p {
+        color: var(--warm);
+      }
+      [data-kind='ended'] .title {
         font-weight: 500;
+        color: var(--muted);
       }
-      #tasks button {
-        font-size: 13px;
+      @container (max-width:540px) {
+        main {
+          --inset: 13px;
+          --size: 48px;
+        }
+        #mark {
+          margin-right: 10px;
+        }
+        section:has(#toggle) {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        section:has(#toggle) p {
+          grid-column: 1;
+        }
+        #count:has([data-kind]) {
+          justify-content: flex-start;
+          gap: 2px 10px;
+        }
+        section:has(#toggle[aria-expanded='true'])
+          p:not(:has([data-kind='take'], [data-kind='approval'], [data-kind='error'])),
+        section:has(#toggle[aria-expanded='true'])
+          #count
+          [data-kind]:not([data-kind='take'], [data-kind='approval'], [data-kind='error']) {
+          display: none;
+        }
       }
-      #tasks button:disabled {
-        opacity: 0.6;
-        cursor: wait;
-      }
-      @container (max-width: 340px) {
+      @container (max-width:375px) {
+        section {
+          column-gap: 8px;
+        }
+        h1 {
+          font-size: 14px;
+        }
+        button {
+          padding-inline: 10px;
+        }
+        #source:has(+ #count:not(:empty)),
+        #count::before {
+          display: none;
+        }
         #tasks [data-index] {
           grid-template-columns: minmax(0, 1fr) auto;
-          gap: 3px 8px;
+          gap: 4px 10px;
         }
         #tasks .detail {
           grid-column: 1;
         }
         #tasks button {
-          grid-area: 1 / 2 / 3 / 3;
+          grid-area: 1/2/3/3;
+        }
+        #tasks li + li::before {
+          left: 0;
         }
       }
-      /* The landscape and the cat stay anchored when the controls change. */
-      #scene,
-      #mark {
-        position: absolute;
-        pointer-events: none;
-        z-index: -1;
+      @container (max-width:270px) {
+        main {
+          --inset: 10px;
+          --size: 34px;
+        }
+        .heading > button {
+          grid-area: 4/1/5/-1;
+          justify-self: start;
+          margin-top: 6px;
+        }
+        section {
+          grid-template-columns: minmax(0, 1fr);
+        }
       }
-      #scene {
+      /* A finished group folds into a single line. The same toggle still
+         opens its numbered rows, and a single task keeps its recent log. */
+      [data-ended] main {
+        --size: 32px;
+        background: var(--paper);
+      }
+      [data-ended] #sky,
+      [data-ended] section:has(#toggle) p {
+        display: none;
+      }
+      [data-ended] main:has(#toggle) header,
+      [data-ended] main header {
+        min-height: 46px;
+        padding-block: 6px;
+      }
+      [data-ended] section:not(:has(#toggle)) {
+        grid-template-columns: auto minmax(0, 1fr);
+      }
+      [data-ended] section:has(#details) {
+        padding-right: 22px;
+      }
+      [data-ended] #details::after {
+        position: absolute;
+        right: 4px;
+      }
+      [data-ended] #details::before {
+        position: absolute;
+        content: '';
         inset: 0;
-        mask-image: linear-gradient(to right, transparent 36%, #0001 45%, black 63%);
       }
-      main:has(#toggle) #scene {
-        mask-image: linear-gradient(to right, transparent 41%, #0002 58%, black 72%);
+      [data-ended] section:not(:has(#toggle)) p {
+        grid-column: 2;
+        margin: 0;
       }
-      #meadow {
-        width: 100%;
-        height: 100%;
-        display: block;
+      [data-ended] #source {
+        display: none;
       }
-      #weather {
+      [data-ended] #count::before {
+        display: none;
+      }
+      [data-ended] h1 {
+        font-size: 14px;
+      }
+      @container (max-width: 375px) {
+        .heading button svg,
+        [data-ended] section:not(:has(#toggle)) p {
+          display: none;
+        }
+      }
+      #recent {
+        grid-column: 1/-1;
+        margin: 0 var(--inset);
+        padding: 12px 0;
+        border-top: 1px solid var(--line);
+      }
+      #log-title {
+        font-size: 13px;
+        font-weight: 600;
+        margin: 0;
+      }
+      #log {
+        list-style: none;
+        padding: 0;
+        margin: 9px 0 0;
+      }
+      #log li {
+        position: relative;
+        display: grid;
+        grid-template-columns: 28px minmax(0, 1fr) auto;
+        gap: 11px;
+        align-items: center;
+        min-height: 36px;
+        font-size: 13px;
+        overflow-wrap: anywhere;
+      }
+      #log li + li::before {
+        content: '';
         position: absolute;
-        width: clamp(19px, 5cqw, 27px);
-        top: 17%;
-        left: 91.6%;
-        translate: -50% -50%;
+        height: calc(100% - 28px);
+        bottom: calc(50% + 14px);
+        left: 13.5px;
+        width: 1px;
+        background: var(--line);
       }
-      #mark {
-        width: var(--size);
-        aspect-ratio: 160 / 144;
-        left: 79%;
-        top: calc(50% + 32px);
-        translate: -46.875% -97.22%;
+      #log span {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      #log svg {
+        width: 28px;
+        height: 28px;
+        padding: 6px;
+        border-radius: 50%;
+        background: var(--wash);
+        fill: none;
+        stroke: var(--muted);
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      #log li:first-child svg {
+        stroke: var(--focus);
+        background: var(--sky);
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        #fill {
+          transition: width 0.2s ease-out;
+        }
+        button {
+          transition: background-color 0.12s ease;
+        }
+      }
+      @media (forced-colors: active) {
+        main,
+        button,
+        #track {
+          border: 1px solid CanvasText;
+        }
+        #fill {
+          background: Highlight;
+          forced-color-adjust: none;
+        }
+        #mark {
+          visibility: hidden;
+        }
       }
       #mark:not([data-motion]) {
         visibility: hidden;
-      }
-      #mark::before {
-        content: '';
-        position: absolute;
-        left: 14.375%;
-        width: 65%;
-        height: 9.45%;
-        top: 93%;
-        border-radius: 50%;
-        background: var(--shade);
       }
       #feet,
       #mark .tn-cat {
@@ -442,201 +652,19 @@
           transform: translateY(-4px);
         }
       }
-      @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-        #scene .blossom {
-          /* The stem ends at (1, 11) in the flower's local coordinates. */
-          transform-origin: 1px 11px;
-          animation: sway 3.7s ease-in-out infinite alternate;
-        }
-        #scene .night use {
-          animation: twinkle 2.8s ease-in-out infinite;
-        }
-        #scene .night use:nth-child(2) {
-          animation-delay: -1.4s;
-        }
-        main:has(#mark:is([data-motion='done'], [data-motion='error'])) #scene *,
-        [data-paused] #scene * {
-          animation-play-state: paused;
-        }
-      }
-      @keyframes sway {
-        from {
-          transform: rotate(-4deg);
-        }
-        to {
-          transform: rotate(5deg);
-        }
-      }
-      @container (max-width: 525px) {
-        main {
-          --inset: 15px;
-        }
-        h1 {
-          font-size: 17px;
-        }
-        p {
-          font-size: 12.5px;
-        }
-        #track {
-          max-width: min(153px, 43cqw);
-        }
-        #mark[data-motion='human'] + header #source {
-          display: none;
-        }
-        #mark[data-motion='human'] + header #count::before {
-          content: none;
-        }
-      }
-      @container (max-width: 420px) {
-        .heading {
-          gap: 6px;
-        }
-        button {
-          font-size: 13px;
-          gap: 3px;
-          padding-inline: 2px;
-        }
-      }
-      @container (max-width: 365px) {
-        main {
-          --inset: 12px;
-        }
-        h1 {
-          font-size: 16px;
-        }
-        #source:has(+ #count:not(:empty)),
-        #count::before {
-          display: none;
-        }
-      }
-      @container (max-width: 280px) {
-        main {
-          --size: 46px;
-          --inset: 10px;
-        }
-        .heading {
-          flex-wrap: wrap;
-          gap: 0 6px;
-        }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        #fill,
-        button {
-          transition: none;
-        }
-        button:active {
-          transform: none;
-        }
-      }
-      @media (forced-colors: active) {
-        #mark,
-        #scene {
-          display: none;
-        }
-        main,
-        button,
-        #track {
-          border: 1px solid CanvasText;
-        }
-        #fill {
-          background: Highlight;
-          forced-color-adjust: none;
-        }
-      }
     </style>
   </head>
-  <body>
+  <body hidden>
     <main>
-      <div id="scene" aria-hidden="true">
-        <svg id="meadow" viewBox="0 0 560 106" preserveAspectRatio="none">
-          <defs>
-            <linearGradient id="sky" x2="0" y2="1">
-              <stop stop-color="var(--sky)" />
-              <stop offset=".92" stop-color="var(--paper)" />
-            </linearGradient>
-            <linearGradient id="grass" x2="0" y2="1">
-              <stop stop-color="var(--grass-top)" />
-              <stop offset="1" stop-color="var(--grass)" />
-            </linearGradient>
-            <path
-              id="cloud"
-              d="M-18 5Q-20 1-15-2Q-12-4-8-3C-5-13 8-13 10-3Q19-4 20 4Q20 7 15 7H-14Q-17 7-18 5Z"
-              fill="var(--cloud)"
-            />
-            <path id="leaf" d="M0 0Q-1-8-9-10Q-8-2 0 0M0 0Q2-13 11-12Q8-2 0 0Z" fill="var(--leaf)" />
-            <g id="flower">
-              <path d="M0-1Q0 4 1 11M1 9Q-2 6-5 6" fill="none" stroke="var(--leaf)" stroke-width="1.7" />
-              <path
-                d="M0-1v-4M1 0l4-1M0 1l3 3M0 1l-3 3M-1 0l-4-1"
-                stroke="var(--petals)"
-                stroke-width="5.4"
-                stroke-linecap="round"
-              />
-              <circle r="2.6" fill="#ffbd3f" />
-            </g>
-            <path id="star" d="M0-4Q.4-.4 4 0Q.4.4 0 4Q-.4.4-4 0Q-.4-.4 0-4Z" fill="#d6ebff" />
-          </defs>
-          <path fill="url(#sky)" d="M0 0H560V106H0Z" />
-          <use href="#cloud" transform="translate(290 28) scale(1.08)" opacity=".93" />
-          <use href="#cloud" transform="translate(495 40) scale(.78)" opacity=".89" />
-          <use href="#cloud" transform="translate(388 18) scale(.56)" opacity=".66" />
-          <g class="night">
-            <use href="#star" x="369" y="19" />
-            <use href="#star" x="476" y="13" />
-            <use href="#star" x="538" y="13" />
-          </g>
-          <path
-            fill="var(--distant)"
-            d="M201 97Q271 48 329 55C377 60 398 87 472 59Q526 36 577 47L577 119H201Z"
-          />
-          <path
-            fill="var(--hill)"
-            d="M198 102C250 70 299 52 346 65S420 87 476 68Q526 52 574 54L574 116H198Z"
-          />
-          <path
-            fill="url(#grass)"
-            d="M181 110C222 98 252 80 314 73C383 65 446 86 511 72Q545 65 578 74V120H181Z"
-          />
-          <path fill="var(--grass-shadow)" opacity=".23" d="M295 110 Q377 87 433 92T568 82V116Z" />
-          <use href="#leaf" transform="translate(305 90) scale(.76)" />
-          <use href="#leaf" transform="translate(532 81) scale(.78)" />
-          <use href="#leaf" transform="translate(397 98) rotate(10) scale(.48)" />
-          <g transform="translate(322 81) scale(.8)"><use class="blossom" href="#flower" /></g>
-          <g transform="translate(518 86) scale(.73)"><use class="blossom" href="#flower" /></g>
-          <g transform="translate(542 78) scale(.6)"><use class="blossom" href="#flower" /></g>
-          <path
-            d="M342 95l3 1M371 82l4 1M483 95l5-1M460 78l3 1M310 97l4-1M401 97l3-1"
-            fill="none"
-            stroke="var(--leaf)"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            opacity=".44"
-          />
-          <circle cx="278" cy="83" r="2.3" fill="#fff" opacity=".66" />
-          <circle cx="488" cy="91" r="2.4" fill="#ffcc55" />
-          <circle cx="337" cy="92" r="1.8" fill="#fff" opacity=".73" />
-        </svg>
-        <svg id="weather" viewBox="-18 -18 36 36">
-          <g class="day">
-            <path
-              d="M0-13v-3M0 13v3M13 0h3M-13 0h-3M9 9l2.5 2.5M-9-9l-2.5-2.5M-9 9l-2.5 2.5M9-9l2.5-2.5"
-              stroke="#ffca58"
-              stroke-width="2.2"
-              stroke-linecap="round"
-            />
-            <circle r="9.5" fill="#ffda69" />
-            <path
-              d="M-6-2Q-5-6-2-6"
-              fill="none"
-              stroke="#ffedaf"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
-          </g>
-          <path class="night" d="M6-9A11 11 0 1 0 10 8Q-3 9-2-3Q0-7 6-9Z" fill="#ffe09c" />
-        </svg>
-      </div>
       <div id="mark" aria-hidden="true">
+        <svg id="sky" viewBox="0 0 104 77" fill="currentColor">
+          <ellipse cx="50" cy="72" rx="30" ry="3.4" opacity=".55" />
+          <path
+            d="m12 19 1.6 5.3L19 26l-5.4 1.6L12 33l-1.6-5.4L5 26l5.4-1.7ZM91 38l1.2 3.8L96 43l-3.8 1.2L91 48l-1.2-3.8L86 43l3.8-1.2Z"
+          />
+          <circle cx="15" cy="50" r="2" />
+          <circle cx="85" cy="12" r="2.8" />
+        </svg>
         <svg id="feet" viewBox="0 0 160 144" fill="white" stroke="#0641c7" stroke-width="4.6">
           <ellipse cx="75" cy="111" rx="38" ry="20" />
           <ellipse cx="53" cy="128" rx="14" ry="10" />
@@ -648,34 +676,32 @@
           <div class="heading">
             <h1 id="step">Tabnip</h1>
             <button id="take" type="button" hidden>
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path
-                  d="M3 13L13 3M4 3H13V12"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
               <span>接管</span>
-            </button>
-            <button id="preview" type="button" hidden>
               <svg
-                viewBox="0 0 24 24"
-                aria-hidden="true"
+                viewBox="0 0 20 20"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="2"
+                stroke-width="1.8"
                 stroke-linecap="round"
                 stroke-linejoin="round"
+                aria-hidden="true"
               >
-                <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
-                <path
-                  d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"
-                />
+                <path d="M3 10h14m-6-6 6 6-6 6" />
               </svg>
+            </button>
+            <button id="preview" type="button" hidden>
               <span>预览</span>
+              <svg
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 3h5v5M17 3l-8 8M8 4H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-3" />
+              </svg>
             </button>
           </div>
           <p><span id="source">Chrome</span><span id="count"></span></p>
@@ -684,6 +710,10 @@
           </div>
         </section>
       </header>
+      <aside id="recent" aria-labelledby="log-title" hidden>
+        <h2 id="log-title"></h2>
+        <ol id="log"></ol>
+      </aside>
       <ol id="tasks" tabindex="0" hidden></ol>
     </main>
     <template id="row">

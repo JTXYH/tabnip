@@ -61,3 +61,12 @@ export function primaryAction(task: Pick<LiveRow, 'phase' | 'hasPage' | 'reason'
   if (task.phase === 'manual' || task.phase === 'paused') return 'take'
   return 'watch'
 }
+
+// Only the popup's explicit More menu offers an alternate action. A stale
+// primary click must not turn into a secondary one after an ownership change.
+export function popupAlternate(task: Pick<LiveRow, 'phase' | 'hasPage' | 'reason'>) {
+  const primary = primaryAction(task)
+  if (primary === 'watch' && (task.phase === 'running' || task.phase === 'verify')) return 'take'
+  if ((primary === 'take' || primary === 'give') && task.reason !== 'permission') return 'watch'
+  return undefined
+}

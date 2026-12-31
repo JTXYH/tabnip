@@ -27,11 +27,12 @@ const human = { ...second, phase: 'human', motion: 'human' }
 const message = (op, t) => ({ op, task: t.id, round: t.round })
 const buttons = (row) => [...row.querySelectorAll('button')].map((b) => b.dataset.op)
 
-function assertStatus(get, kind, label) {
-  const status = get('taskStatus')
-  assert.equal(status.dataset.kind, kind)
-  assert.equal(status.textContent, label)
-  assert.equal(get('counts').getAttribute('aria-label'), get('counts').title)
+function assertStatus(get, label) {
+  const counts = get('counts')
+  assert.equal(counts.textContent.trim(), get('taskCount').textContent)
+  assert.equal(get('taskStatus'), null)
+  assert.ok(counts.title.split(' · ').includes(label), counts.title)
+  assert.equal(counts.getAttribute('aria-label'), counts.title)
 }
 
 test('one or more tasks share the same list, summary and direct actions', async (t) => {
@@ -43,10 +44,10 @@ test('one or more tasks share the same list, summary and direct actions', async 
   assert.ok(document.body.classList.contains('list-view'))
   assert.equal(get('counts').hidden, false)
   assert.equal(get('taskCount').textContent, '1 个任务')
-  assertStatus(get, 'running', '运行中')
+  assertStatus(get, '1 个运行中')
   assert.equal(get('panel').hidden, true)
   assert.equal(get('overview').childElementCount, 1)
-  assert.deepEqual(buttons(running), ['watch', 'stop'])
+  assert.deepEqual(buttons(running), ['watch', 'more', 'take', 'stop'])
   assert.equal(running.querySelector('.summary').textContent, first.summary)
   assert.equal(running.querySelector('.site bdi').textContent, 'catalog.test')
   assert.equal(running.querySelector('.activity').textContent, '正在读取页面')
@@ -59,8 +60,8 @@ test('one or more tasks share the same list, summary and direct actions', async 
   assert.ok(document.body.classList.contains('list-view'))
   assert.equal(get('counts').hidden, false)
   assert.equal(get('taskCount').textContent, '2 个任务')
-  assertStatus(get, 'pending', '1 个待接管')
-  assert.deepEqual(buttons(row(second)), ['take', 'stop'])
+  assertStatus(get, '1 个待接管')
+  assert.deepEqual(buttons(row(second)), ['take', 'more', 'watch', 'stop'])
   assert.equal(get('counts').title, '2 个任务 · 1 个待接管 · 1 个运行中')
   action(manual, 'take').click()
   assert.deepEqual(sent, [])
@@ -69,20 +70,20 @@ test('one or more tasks share the same list, summary and direct actions', async 
   state([human], {}, 'update')
   const owned = row(human)
   const give = action(human, 'give')
-  assertStatus(get, 'human', '1 个已接管')
+  assertStatus(get, '1 个已接管')
   assert.equal(get('counts').title, '2 个任务 · 1 个已接管 · 1 个运行中')
   assert.equal(action(human, 'give').textContent, '交还')
-  assert.deepEqual(buttons(row(human)), ['give', 'stop'])
+  assert.deepEqual(buttons(row(human)), ['give', 'more', 'watch', 'stop'])
   state([human])
   assert.equal(row(human), owned)
   assert.ok(document.body.classList.contains('list-view'))
   assert.equal(get('counts').hidden, false)
   assert.equal(get('taskCount').textContent, '1 个任务')
-  assertStatus(get, 'human', '已接管')
+  assertStatus(get, '1 个已接管')
   assert.equal(action(human, 'give'), give)
   assert.equal(give.textContent, '交还')
   assert.equal(get('overview').childElementCount, 1)
-  assert.deepEqual(buttons(row(human)), ['give', 'stop'])
+  assert.deepEqual(buttons(row(human)), ['give', 'more', 'watch', 'stop'])
   await fire(give)
   assert.deepEqual(sent, [message('watch', first), message('take', manual), message('give', human)])
 })
@@ -94,15 +95,15 @@ test('the summary prioritizes requests, then human control, and keeps all counts
     const zh = language === 'zh'
     state([first], { language })
     assert.equal(get('taskCount').textContent, zh ? '1 个任务' : '1 task')
-    assertStatus(get, 'running', zh ? '运行中' : 'Running')
+    assertStatus(get, zh ? '1 个运行中' : '1 running')
     assert.equal(get('counts').title, zh ? '1 个任务 · 1 个运行中' : '1 task · 1 running')
     state([first, second], { language })
     assert.equal(get('taskCount').textContent, zh ? '2 个任务' : '2 tasks')
-    assertStatus(get, 'running', zh ? '全部运行中' : 'All running')
+    assertStatus(get, zh ? '2 个运行中' : '2 running')
     assert.equal(get('counts').title, zh ? '2 个任务 · 2 个运行中' : '2 tasks · 2 running')
     state([first, third, manual], { language })
     assert.equal(get('taskCount').textContent, zh ? '3 个任务' : '3 tasks')
-    assertStatus(get, 'pending', zh ? '1 个待接管' : '1 needs help')
+    assertStatus(get, zh ? '1 个待接管' : '1 needs help')
     assert.equal(
       get('counts').title,
       zh
@@ -113,7 +114,7 @@ test('the summary prioritizes requests, then human control, and keeps all counts
     assert.equal(give.textContent, zh ? '交还' : 'Return')
     const owned = row(third)
     state([approval], { language }, 'update')
-    assertStatus(get, 'pending', zh ? '1 个待处理' : '1 pending')
+    assertStatus(get, zh ? '1 个待处理' : '1 pending')
     assert.equal(
       get('counts').title,
       zh
@@ -122,20 +123,20 @@ test('the summary prioritizes requests, then human control, and keeps all counts
     )
     state([third], { language })
     assert.equal(row(third), owned)
-    assertStatus(get, 'human', zh ? '已接管' : 'With you')
+    assertStatus(get, zh ? '1 个已接管' : '1 with you')
     assert.equal(action(third, 'give'), give)
     assert.equal(give.textContent, zh ? '交还' : 'Return')
-    assert.equal(owned.querySelector('.agent').hidden, false)
-    assert.equal(owned.querySelector('.agent bdi').textContent, 'Codex')
+    assert.equal(owned.querySelector('.agent'), null)
+    assert.doesNotMatch(owned.outerHTML, /Codex/)
     state([{ ...third, agent: 'Helper' }], { language }, 'update')
-    assert.equal(owned.querySelector('.agent bdi').textContent, 'Helper')
+    assert.doesNotMatch(owned.outerHTML, /Codex|Helper/)
     assert.equal(action(third, 'give').textContent, zh ? '交还' : 'Return')
     state([manual], { language })
     assert.equal(get('counts').hidden, false)
-    assertStatus(get, 'pending', zh ? '待接管' : 'Needs help')
+    assertStatus(get, zh ? '1 个待接管' : '1 needs help')
     assert.equal(get('counts').title, zh ? '1 个任务 · 1 个待接管' : '1 task · 1 needs help')
     assert.equal(row(manual).querySelector('.activity').textContent, motionLabel('login', language))
-    assert.deepEqual(buttons(row(manual)), ['take', 'stop'])
+    assert.deepEqual(buttons(row(manual)), ['take', 'more', 'watch', 'stop'])
   }
 })
 
@@ -146,15 +147,15 @@ test('the summary distinguishes a returned task and never offers takeover for a 
   for (const language of ['zh', 'en']) {
     const zh = language === 'zh'
     state([returned], { language })
-    assertStatus(get, 'returned', zh ? '等待助手确认' : 'Waiting for assistant')
+    assertStatus(get, zh ? '等待助手确认' : 'Waiting for assistant')
     assert.equal(action(returned, 'take'), null)
     state([manual, other], { language })
-    assertStatus(get, 'pending', zh ? '2 个待处理' : '2 pending')
+    assertStatus(get, zh ? '2 个待处理' : '2 pending')
     assert.ok(action(manual, 'take'))
     assert.equal(action(other, 'take'), null)
     state([{ ...manual, hasPage: false }], { language })
     assert.equal(action(manual, 'take'), null)
-    assertStatus(get, 'pending', zh ? '1 个待处理' : '1 pending')
+    assertStatus(get, zh ? '1 个待处理' : '1 pending')
   }
 })
 
@@ -225,17 +226,16 @@ test('group names label tasks independently of descriptions, page titles and age
   const heading = item.querySelector('.summary')
   assert.equal(heading.textContent, named.name)
   assert.ok(heading.title.includes(named.summary))
-  assert.equal(item.querySelector('.agent bdi').textContent, named.agent)
-  assert.equal(item.querySelector('.agent').hidden, false)
+  assert.doesNotMatch(item.outerHTML, /Codex/)
+  assert.equal(item.querySelector('.agent'), null)
   state([named, sibling])
   assert.equal(row(named).querySelector('.summary').textContent, named.name)
   assert.equal(row(sibling).querySelector('.summary').textContent, sibling.name)
-  assert.equal(row(sibling).querySelector('.agent').hidden, true)
-  assert.equal(row(sibling).querySelector('.agent bdi').textContent, '')
+  assert.equal(row(sibling).querySelector('.agent'), null)
   state([{ ...named, name: '比对价格' }], {}, 'update')
   assert.equal(heading.textContent, '比对价格')
   assert.ok(heading.title.includes(named.summary))
-  assert.equal(item.querySelector('.agent bdi').textContent, named.agent)
+  assert.doesNotMatch(item.outerHTML, /Codex/)
   assert.equal(row(sibling).querySelector('.summary').textContent, sibling.name)
   state([{ ...named, name: undefined }], {}, 'update')
   assert.equal(heading.textContent, named.summary)
@@ -267,20 +267,27 @@ test('approval always shows the full request alongside a distinct group name', a
   assert.ok(notice.textContent.includes(task.summary))
 })
 
-test('text-only site identity and progress remain scoped to each task', async (t) => {
+test('website icons, site identity and progress remain scoped to each task', async (t) => {
   const { state, row, get } = await fixture(t)
   const one = { ...first, title: 'Products page', agent: '调研助手', color: 'green', motion: 'down' }
   const two = { ...second, motion: 'fill', progress: { step: 3, total: 5, op: 'fill' } }
   state([one, two])
-  assert.equal(get('overview').querySelector('.scene, .favicon, img, svg'), null)
+  assert.equal(get('overview').querySelectorAll('.favicon img').length, 2)
+  for (const task of [first, second]) {
+    const url = new URL(row(task).querySelector('.favicon img').src)
+    assert.equal(url.protocol, 'chrome-extension:')
+    assert.equal(url.pathname, '/_favicon/')
+    assert.equal(url.searchParams.get('pageUrl'), task.origin + '/')
+  }
   assert.equal(row(first).querySelector('.site bdi').textContent, 'catalog.test')
   assert.equal(row(second).querySelector('.site bdi').textContent, 'mirror.test')
-  assert.equal(row(first).querySelector('.agent bdi').textContent, '调研助手')
+  assert.doesNotMatch(row(first).outerHTML, /调研助手/)
   assert.match(row(first).querySelector('.summary').title, /Products page/)
   assert.equal(row(first).querySelector('.activity').textContent, '正在向下滚动')
-  assert.equal(row(second).querySelector('.progress').textContent, '本批 3/5')
+  assert.equal(row(second).querySelector('.progress').textContent, '3/5')
+  assert.equal(row(second).querySelector('.progress').title, '本批 3/5')
   assert.equal(row(second).querySelector('.activity').textContent, '正在输入文字')
-  assert.equal(row(second).querySelector('.agent').hidden, true)
+  assert.equal(row(second).querySelector('.agent'), null)
   state([{ ...one, phase: 'manual', motion: 'login', reason: 'login' }, manual])
   assert.doesNotMatch(row(first).outerHTML, /Products page/)
   assert.equal(row(second).querySelector('.progress').textContent, '')
@@ -317,16 +324,16 @@ test('Stop requires a separate trusted confirmation, with safe cancel and Escape
   action(first, 'confirm').click()
   assert.deepEqual(sent, [])
   fire(action(first, 'cancel'))
-  assert.equal(document.activeElement, action(first, 'stop'))
+  assert.equal(document.activeElement, action(first, 'more'))
   fire(action(first, 'stop'))
   const escape = new window.KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
   document.dispatchEvent(escape)
   assert.equal(escape.defaultPrevented, true)
-  assert.equal(document.activeElement, action(first, 'stop'))
+  assert.equal(document.activeElement, action(first, 'more'))
   fire(action(first, 'stop'))
   const stale = action(first, 'confirm')
   fire(action(manual, 'stop'))
-  assert.deepEqual(buttons(row(first)), ['watch', 'stop'])
+  assert.deepEqual(buttons(row(first)), ['watch', 'more', 'take', 'stop'])
   fire(stale)
   assert.deepEqual(sent, [])
   await fire(action(manual, 'confirm'))
@@ -367,7 +374,11 @@ test('approval is inline with the untruncated request and checks exact-origin Ch
   assert.equal(item.querySelector('.site bdi').textContent, 'http://localhost:8080/shop')
   assert.match(item.querySelector('.notice').textContent, /HTTP.*不加密/)
   assert.match(item.querySelector('.scope').textContent, /点击.*填写/)
-  assert.equal(item.querySelector('[src]'), null)
+  assert.equal(item.querySelectorAll('[src]').length, 1)
+  const icon = new URL(item.querySelector('.favicon img').src)
+  assert.equal(icon.protocol, 'chrome-extension:')
+  assert.equal(icon.searchParams.get('pageUrl'), approval.origin + '/')
+  assert.doesNotMatch(icon.href, /shop/)
   assert.deepEqual(buttons(item), ['approve', 'stop'])
   await fire(action(approval, 'approve'))
   assert.deepEqual(requests, [['http://localhost:8080/*']])
@@ -412,6 +423,18 @@ test('Chrome denial, stale grants, canceled prompts and sibling activity are han
     await pending
   }
   assert.deepEqual(sent, [])
+})
+
+test('a lost task window under automatic access never asks the user to approve the site again', async (t) => {
+  const { state, row, action, sent, fire } = await fixture(t)
+  const task = { ...approval, needsWindow: true }
+  state([task], { automatic: true, prepared: false })
+  assert.deepEqual(buttons(row(task)), ['prepare', 'stop'])
+  assert.match(row(task).textContent, /等待任务窗口/)
+  assert.match(row(task).textContent, /恢复待命页/)
+  assert.doesNotMatch(row(task).textContent, /允许这次任务/)
+  await fire(action(task, 'prepare'))
+  assert.deepEqual(sent, [message('prepare', task)])
 })
 
 test('unprepared, occupied and inaccessible tabs never expose an invalid primary control', async (t) => {
@@ -481,47 +504,48 @@ test('explicit focus scrolls directly to the chosen task once without stealing l
   assert.deepEqual(sent, [message('watch', last)])
 })
 
-test('offscreen rows pause their waveform, keep current activity and disconnect on removal', async (t) => {
-  let visible
-  const observed = new Set()
-  globalThis.IntersectionObserver = class {
-    constructor(fn) {
-      visible = fn
-    }
-    observe(el) {
-      observed.add(el)
-    }
-    unobserve(el) {
-      observed.delete(el)
-    }
-  }
-  t.after(() => {
-    delete globalThis.IntersectionObserver
-  })
+test('activity reuses each icon, navigation changes it and unknown sites have local initials', async (t) => {
   const { state, row, get, window } = await fixture(t)
   state([first, second])
-  assert.equal(observed.size, 2)
-  const item = row(first)
-  visible([
-    { target: item, isIntersecting: false },
-    { target: row(second), isIntersecting: true },
-  ])
+  const icon = row(first).querySelector('.favicon img')
+  const other = row(second).querySelector('.favicon img')
   state([{ ...first, motion: 'click' }], {}, 'update')
-  assert.equal(item.dataset.motion, 'click')
-  assert.equal(item.querySelector('.activity').textContent, motionLabel('click', 'zh'))
-  assert.ok(item.hasAttribute('data-paused'))
-  assert.equal(row(second).hasAttribute('data-paused'), false)
-  visible([{ target: item, isIntersecting: true }])
-  assert.equal(item.hasAttribute('data-paused'), false)
-  for (const hidden of [true, false]) {
-    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
-    document.dispatchEvent(new window.Event('visibilitychange'))
-    assert.equal(get('overview').hasAttribute('data-paused'), hidden)
-  }
+  assert.equal(row(first).querySelector('.favicon img'), icon)
+  assert.equal(row(first).querySelector('.activity').textContent, motionLabel('click', 'zh'))
+  icon.dispatchEvent(new window.Event('error'))
+  assert.equal(row(first).querySelector('.favicon').textContent, 'C')
+  state([{ ...first, origin: 'http://www.new.test:8080' }], {}, 'update')
+  const next = row(first).querySelector('.favicon img')
+  assert.equal(new URL(next.src).searchParams.get('pageUrl'), 'http://www.new.test:8080/')
+  next.dispatchEvent(new window.Event('error'))
+  assert.equal(row(first).querySelector('.favicon').textContent, 'N')
+  assert.equal(row(second).querySelector('.favicon img'), other)
   state([], { automatic: true })
-  assert.equal(observed.size, 0)
+  assert.equal(get('overview').childElementCount, 0)
   assert.ok(get('overview').hidden)
   assert.ok(get('counts').hidden)
+})
+
+test('the More menu exposes only the secondary action for the current task and round', async (t) => {
+  const { state, row, action, fire, sent } = await fixture(t)
+  state([first, manual])
+  const menu = row(first).querySelector('.task-menu')
+  assert.equal(menu.popover, 'auto')
+  assert.equal(action(first, 'more').popoverTargetElement, menu)
+  assert.ok(menu.contains(action(first, 'stop')))
+  assert.ok(!menu.contains(action(first, 'watch')))
+  const take = action(first, 'take')
+  assert.ok(menu.contains(take))
+  take.click()
+  assert.deepEqual(sent, [])
+  await fire(take)
+  await fire(action(manual, 'watch'))
+  state([{ ...first, round: first.round + 1 }], {}, 'update')
+  await fire(take)
+  assert.deepEqual(sent, [
+    { ...message('take', first), alternate: true },
+    { ...message('watch', manual), alternate: true },
+  ])
 })
 
 test('idle popup shows the connection and preserves focus across window changes', async (t) => {
@@ -531,15 +555,10 @@ test('idle popup shows the connection and preserves focus across window changes'
     state([first], { language })
     for (const automatic of [false, true]) {
       state([], { language, automatic, prepared: false })
-      const settings = get('setupAutomatic')
-      const label = automatic
-        ? zh
-          ? '管理自动执行'
-          : 'Manage automatic tasks'
-        : zh
-          ? '设置自动执行'
-          : 'Set up automatic tasks'
-      assert.equal(settings.textContent, label)
+      const settings = get('prefs')
+      assert.equal(settings.getAttribute('aria-label'), zh ? '设置' : 'Settings')
+      assert.equal(get('manage').getAttribute('aria-label'), zh ? '任务管理' : 'Manage tasks')
+      assert.equal(get('setupAutomatic'), null)
       settings.focus()
       for (const windowState of [
         { prepared: false },
@@ -552,13 +571,14 @@ test('idle popup shows the connection and preserves focus across window changes'
         assert.equal(document.body.dataset.phase, 'idle')
         assert.ok(!document.body.classList.contains('list-view'))
         assert.ok(get('counts').hidden && get('overview').hidden)
-        assert.ok(!get('panel').hidden)
-        assert.equal(get('heading').textContent, zh ? '暂无后台任务' : 'No background tasks')
-        assert.equal(get('body').textContent, zh ? '已连接' : 'Connected')
+        assert.ok(get('panel').hidden)
+        assert.ok(!get('empty').hidden && !get('connection').hidden)
+        assert.equal(get('empty').textContent, zh ? '暂无后台任务' : 'No background tasks')
+        assert.equal(get('connection').textContent, zh ? '已连接' : 'Connected')
         assert.equal(get('hint').childNodes.length, 0)
         assert.equal(get('prepare'), null)
-        assert.equal(get('actions').childElementCount, 1)
-        assert.equal(get('setupAutomatic'), settings)
+        assert.equal(get('actions').childElementCount, 0)
+        assert.equal(get('prefs'), settings)
         assert.equal(document.activeElement, settings)
       }
     }
@@ -577,7 +597,7 @@ test('only an actual completion shows a brief inert row and leaves siblings acti
   receive({ type: 'finished', task: first.id, round: first.round })
   state([second])
   assert.equal(row(first).dataset.motion, 'done')
-  assertStatus(get, 'running', '1 个运行中')
+  assertStatus(get, '1 个运行中')
   assert.equal(row(first).querySelector('.activity').textContent, '任务已完成')
   assert.deepEqual(buttons(row(first)), [])
   fire(stale)
@@ -588,9 +608,9 @@ test('only an actual completion shows a brief inert row and leaves siblings acti
   assert.ok(action(second, 'watch'))
   receive({ type: 'finished', task: second.id, round: second.round })
   state([])
-  assertStatus(get, 'done', '任务已完成')
+  assertStatus(get, '任务已完成')
   state([], { language: 'en' })
-  assertStatus(get, 'done', 'Task complete')
+  assertStatus(get, 'Task complete')
   assert.deepEqual(buttons(row(second)), [])
   t.mock.timers.tick(1601)
   assert.equal(document.body.dataset.phase, 'idle')
@@ -735,10 +755,10 @@ test('idle setup, pairing, reconnect and port teardown preserve their own contro
   assert.match(get('body').textContent, /0123456789ab/)
   state([], { prepared: false })
   assert.equal(get('confirmPair'), null)
-  assert.equal(get('body').textContent, '已连接')
+  assert.equal(get('connection').textContent, '已连接')
   state([], { windowVisible: true })
   assert.equal(get('prepare'), null)
-  assert.ok(get('setupAutomatic'))
+  assert.equal(get('setupAutomatic'), null)
   state([first])
   const watch = action(first, 'watch')
   disconnect()

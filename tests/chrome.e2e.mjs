@@ -1,13 +1,20 @@
-import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import { environment } from './native.mjs'
 import { popup } from './popup.mjs'
 import { pointerChecks } from './pointer.mjs'
+import { frameDialogChecks } from './frame-dialog.mjs'
 import { widgetChecks } from './widgets.mjs'
 import { stabilityChecks } from './stability.mjs'
 import { publishingChecks } from './publishing.mjs'
 import { xAccountChecks } from './x-accounts.mjs'
-import { inspectSettings, muteNotifications, checkStandby, checkReload } from './settings.mjs'
+import {
+  inspectSettings,
+  muteNotifications,
+  checkStandby,
+  checkReload,
+  reloadUnpacked,
+  waitForConnection,
+} from './settings.mjs'
 import { cp, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -27,7 +34,6 @@ assert.ok(!smoke || !idleSeconds, 'The idle check needs an approved fixture task
 const e = await environment()
 let ctx
 try {
-  const chromeDir = join(e.dir, 'Library/Application Support/Google/Chrome')
   // Use the exact unpacked distribution for registration in the smoke test.
   const extensionPath = smoke ? resolve('dist/extension') : join(e.dir, 'extension')
   if (!smoke) await cp(resolve('dist/extension'), extensionPath, { recursive: true })
@@ -40,41 +46,49 @@ try {
   const env = { ...e.env }
   delete env.TABNIP_LANG
   if (['en', 'zh'].includes(process.env.TABNIP_LANGUAGE)) env.TABNIP_LANG = process.env.TABNIP_LANGUAGE
-  const cft = chromium.executablePath()
-  ctx = await chromium.launchPersistentContext(chromeDir, {
+  ctx = await e.browser(extensionPath, {
     env,
-    headless: true,
-    executablePath: cft,
     colorScheme: process.env.TABNIP_DARK ? 'dark' : 'light',
-    viewport: null,
-    timeout: 20000,
-    args: [
-      ...(process.env.TABNIP_DARK ? ['--force-dark-mode'] : []),
-      '--disable-extensions-except=' + extensionPath,
-      '--load-extension=' + extensionPath,
-      '--no-first-run',
-      '--disable-background-networking',
-      '--disable-sync',
-      '--disable-component-update',
-      '--host-resolver-rules=MAP * ~NOTFOUND',
-      '--no-default-browser-check',
-      '--window-size=1024,740',
-    ],
+    forceDark: !!process.env.TABNIP_DARK,
   })
   ctx.setDefaultTimeout(4000)
   const errors = []
   ctx.on('weberror', (err) => errors.push(err.error().message))
   const daily = ctx.pages()[0]
-  const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker', { timeout: 8000 }))
+  let worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker', { timeout: 8000 }))
   const id = new URL(worker.url()).host
   await muteNotifications(worker)
   assert.match(id, /^[a-p]{32}$/)
-  if (smoke) await writeFile(join(out, 'unpacked-id.txt'), id + '\n')
+  if (smoke) {
+    await writeFile(join(out, 'unpacked-id.txt'), id + '\n')
+    // First run may span multiple service worker lifetimes before the user pairs.
+    const grants = () =>
+      worker.evaluate(() =>
+        chrome.storage.local.get(['profile', 'automaticFor', 'automaticScope', 'firstPairing']),
+      )
+    let before = await grants()
+    for (let retry = 0; !before.profile && retry < 20; retry++) {
+      await sleep(50)
+      before = await grants()
+    }
+    assert.ok(before.profile && before.firstPairing)
+    assert.equal(before.automaticFor, before.profile)
+    assert.equal(before.automaticScope, 'both')
+    worker = await reloadUnpacked(ctx, worker)
+    assert.deepEqual(await grants(), before)
+  }
   console.log('chrome', ctx.browser()?.version(), 'worker loaded', !!id)
   const installed = await e.cli(['install', id])
   assert.equal(installed.code, 'installed')
+  // Give the fixture sites distinct local icons, like two real task tabs.
+  const logo = (color, path) =>
+    '<link rel="icon" href="data:image/svg+xml,' +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32"><rect width="32" height="32" rx="8" fill="${color}"/><path d="${path}" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    ) +
+    '">'
   const fixture = `<!doctype html><html><head><meta charset="utf-8"><title>Catalog · 7</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E"></head>
+    ${logo('#3662e5', 'M9 9h14M9 16h14M9 23h8')}</head>
     <style>body {margin:7vh 8vw;font:16px system-ui} h1{margin-bottom:6vh} input,select,button {padding:10px 14px;height:7vh;margin:0 1vw 2vh 0;border-radius:6px;box-sizing:border-box;} input{width:34vw} select{width:15vw} #find{width:15vw} #lock{position:absolute;top:52vh;left:55vw;width:20vw}p{margin:3vh 0}</style>
     <body><h1>Sample catalog</h1><input id="search" type="search" placeholder="Search">
     <select id="filter" aria-label="Filter"><option>Recent</option><option>Popular</option></select>
@@ -131,7 +145,7 @@ try {
     if (route.request().url().startsWith('https://mirror.test/fields?'))
       return route.fulfill({
         contentType: 'text/html',
-        body: `<!DOCTYPE html><p>Field sample</p>
+        body: `<!DOCTYPE html>${logo('#12875c', 'm8 16 5 5 11-11')}<p>Field sample</p>
         <input aria-label="Category"><textarea aria-label="Notes"></textarea>
         <label><input type="checkbox">In stock</label>
         <label><input name="size" type="radio">Large</label>`,
@@ -160,6 +174,16 @@ try {
   assert.equal(doctor.prepared, false)
   for (const key of ['cliVersion', 'hostVersion', 'extensionVersion'])
     assert.equal(doctor[key], manifest.version)
+  assert.equal(doctor.automatic, true)
+  assert.equal(doctor.automaticScope, 'both')
+  for (const url of ['https://catalog.test/first', 'http://mirror.test:8080/first']) {
+    const fresh = await e.cli(['start', url, 'First task'])
+    assert.equal(fresh.state, 'running')
+    assert.ok((await e.cli(['finish', fresh.task])).ok)
+  }
+  assert.equal((await e.cli(['doctor'])).prepared, false)
+  console.log('Fresh HTTP and HTTPS tasks ran without per-task approval')
+  await popupOpen(undefined, true)
   await checkStandby({ ctx, worker, daily, e, popupOpen, click, read, until, buttons, shot })
   // Close just the fixture's standby. Status must leave it closed until start.
   const closeStandby = async () => {
@@ -227,7 +251,11 @@ try {
     assert.ok(!ctx.pages().some((p) => p.url().includes('/query')))
     await inspectSettings({ ctx, worker, popupOpen, click, out, daily, e, automatic, smoke })
     assert.equal(ctx.pages().length, 1)
-    console.log('Unmodified extension smoke test passed')
+    await reloadUnpacked(ctx, worker)
+    const optedOut = await waitForConnection(e)
+    assert.equal(optedOut.profile, doctor.profile)
+    assert.equal(optedOut.automatic, false)
+    console.log('Unmodified extension, first-pairing defaults and explicit opt-out after reload passed')
   } else {
     // Closing the local window during review must not add a second click.
     await closeStandby()
@@ -267,17 +295,24 @@ try {
       await read('document.querySelector("#taskCount").innerText'),
       english ? '1 task' : '1 个任务',
     )
-    async function checkTaskStatus(kind, label) {
-      assert.deepEqual(
-        await read(
-          '(() => { const s = document.querySelector("#taskStatus"); return [s.dataset.kind, s.innerText] })()',
-        ),
-        [kind, label],
+    async function checkTaskStatus(label) {
+      assert.equal(
+        await read('document.querySelector("#counts").title'),
+        (english ? '1 task · ' : '1 个任务 · ') + label,
       )
     }
-    await checkTaskStatus('running', english ? 'Running' : '运行中')
+    await checkTaskStatus(english ? '1 running' : '1 个运行中')
     await sleep(280)
     await shot('preview')
+    await click('more')
+    await until('!!document.querySelector(".task-menu:popover-open [data-op=take]")')
+    await until('document.querySelector(".task-menu").getAnimations().length === 0')
+    await shot('more')
+    await click('stop')
+    await until('!!document.querySelector("[data-op=cancel]")')
+    await click('cancel')
+    await until('document.activeElement.dataset.op === "more"')
+    assert.equal((await cli('status')).state, 'running')
     assert.ok(await read('document.body.scrollWidth<=innerWidth && document.body.offsetHeight<=580'))
     assert.ok(await read('!!document.querySelector(".tile [data-op=watch]")'))
     assert.equal(await read('document.querySelector(".tile").innerText.includes("Alpha")'), false)
@@ -297,16 +332,16 @@ try {
     assert.equal((await notices()).length, 1)
     assert.doesNotMatch((await notices())[0], /catalog|https:|Alpha|Manual result|\.test/i)
     assert.equal(await active.evaluate(() => window.attempts), 2)
-    await checkTaskStatus('pending', english ? 'Needs help' : '待接管')
+    await checkTaskStatus(english ? '1 needs help' : '1 个待接管')
     await shot('takeover')
-    assert.equal(await read('document.querySelector(".tile [data-op=watch]") === null'), true)
+    assert.equal(await read('document.querySelector(".controls > [data-op=watch]") === null'), true)
     await click('take')
     await sleep(800)
     assert.equal((await cli('read')).code, 'manual')
     await active.getByRole('button', { name: 'Search details' }).click()
     await popupOpen()
     await until('!!document.querySelector("[data-op=give]")')
-    await checkTaskStatus('human', english ? 'With you' : '已接管')
+    await checkTaskStatus(english ? '1 with you' : '1 个已接管')
     assert.equal(
       await read('document.querySelector("[data-op=give]").innerText'),
       english ? 'Return' : '交还',
@@ -395,15 +430,16 @@ try {
     assert.ok(rendered.page.controls.some((c) => c.role === 'file'))
     const preview = rendered.page.controls.find((c) => c.label === 'Preview')
     assert.ok(preview)
-    // Switch tasks between observation and dispatch. The editor must become
-    // visible again for the click without replaying it or affecting the catalog.
+    // Interleave a background read between observation and dispatch. It must
+    // not select the catalog, steal the editor's reference or repeat input.
     assert.ok((await cli('read')).page.text.includes('Posted'))
-    assert.equal(await selectedTab(), catalogTab)
+    assert.equal(await selectedTab(), editorTab)
     assert.equal((await editor('click', preview.ref, 'preview1')).code, 'dispatched')
     assert.equal(await selectedTab(), editorTab)
     assert.match((await editor('read')).page.text, /Preview 1 visible/)
     assert.equal((await editor('finish')).kept, false)
     await pointerChecks({ ctx, worker, e, click, until, popupOpen })
+    await frameDialogChecks({ ctx, e, click, until, popupOpen })
     await widgetChecks({ ctx, e, click, until, popupOpen })
     await publishingChecks({ ctx, e, click, until, popupOpen })
     await xAccountChecks({ ctx, e, click, until, popupOpen })
@@ -589,6 +625,7 @@ try {
       automatic,
       smoke,
       until,
+      read,
       shot,
     })
     assert.equal((await brief()).list.length, 1)

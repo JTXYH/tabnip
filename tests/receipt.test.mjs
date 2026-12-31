@@ -17,7 +17,8 @@ test('X receipts use the current permalink and visible same-origin candidates on
   const read = run(undefined, { mode: 'read' })
   const view = window.__tabnipView
   assert.match(read.page.text, /Mirror soles · Final post/)
-  assert.doesNotMatch(JSON.stringify(read.page), /https:|1234567890123456789|share-secret/)
+  assert.ok(read.page.text.includes('https://x.com/me/status/3'))
+  assert.doesNotMatch(JSON.stringify(read.page), /1234567890123456789|share-secret/)
   assert.deepEqual(structuredClone(run('links')), {
     ok: true,
     currentUrl: 'https://x.com/my_account/status/1234567890123456789',
@@ -187,7 +188,7 @@ test('A collapsed or partially hidden Pin description cannot confirm the full te
   })
 })
 
-test('Pin receipts never expose sensitive text, contact details or the destination URL', (t) => {
+test('Pin receipts preserve form values while native password controls stay unsupported', (t) => {
   const { run, document } = pinFixture(t)
   document.querySelector('#TitleField').value = 'writer@example.invalid'
   document.querySelector('[role="dialog"] [contenteditable]').innerHTML = draftBlocks('token=private')
@@ -195,14 +196,18 @@ test('Pin receipts never expose sensitive text, contact details or the destinati
   document.querySelector('[data-test-id="edit-board"] [role="button"]').textContent = 'secret=hidden'
   document.querySelector('#WebsiteField').value = 'https://example.invalid/?key=private'
   const result = structuredClone(run('pin'))
-  assert.doesNotMatch(JSON.stringify(result), /writer|example|private|123456|hidden/)
-  for (const key of ['title', 'description', 'altText', 'board'])
-    assert.deepEqual(result.pin[key], { status: 'unavailable', reason: 'redacted' })
-  assert.deepEqual(result.pin.destination, { status: 'present' })
+  for (const [key, value] of Object.entries({
+    title: 'writer@example.invalid',
+    description: 'token=private',
+    altText: '验证码：123456',
+    board: 'secret=hidden',
+    destination: 'https://example.invalid/?key=private',
+  }))
+    assert.deepEqual(result.pin[key], { status: 'value', value })
   const title = document.getElementById('TitleField')
   title.value = 'not for display'
   title.name = 'password'
-  assert.equal(run('pin').pin.title.reason, 'redacted')
+  assert.equal(run('pin').pin.title.value, title.value)
   title.removeAttribute('name')
   title.type = 'password'
   assert.equal(run('pin').pin.title.reason, 'unsupported')
@@ -540,10 +545,11 @@ test('Pin description and board fallbacks reject ambiguous, incomplete or unrela
   const fields = document.createElement('section')
   area.append(fields)
   const read = () => structuredClone(run('pin').pin)
+  fields.innerHTML = '<span>Description:</span><p>Example user@example.invalid</p>'
+  assert.equal(read().description.value, 'Example user@example.invalid')
   for (const [html, reason] of [
     ['<div hidden>Hidden words</div>', 'not_visible'],
     ['<div>Visible <span style="opacity:0">secret note</span></div>', 'not_visible'],
-    ['<p>Example user@example.invalid</p>', 'redacted'],
     ['<p aria-busy="true">Loading</p>', 'loading'],
     ['<p>A partial paragraph…</p>', 'collapsed'],
     ['<div aria-expanded="false">Unfinished</div>', 'collapsed'],

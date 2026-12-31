@@ -2,8 +2,8 @@ import { createInterface } from 'node:readline'
 import { readFileSync } from 'node:fs'
 import { progressCards, refresh } from './progress.mjs'
 
-const uri = 'ui://tabnip/progress-v6.html'
-const previous = [2, 3, 4, 5].map((version) => `ui://tabnip/progress-v${version}.html`)
+const uri = 'ui://tabnip/progress-v8.html'
+const previous = [2, 3, 4, 5, 6, 7].map((version) => `ui://tabnip/progress-v${version}.html`)
 const resource = { uri, name: 'Tabnip', mimeType: 'text/html;profile=mcp-app' }
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8')
 
@@ -27,7 +27,7 @@ const invoke = progressCards()
 const instructions =
   'Call tabnip_card_show once per group in this chat, before the first wait or page read, even for approval. ' +
   'Pass only progressCard.arguments from a successful Tabnip start, including group when present. ' +
-  'Later starts with the same group appear automatically. Never call show again for them. ' +
+  'Reuse the inline progress card for later starts in the group. Never call show again for them. ' +
   'If group is absent, show once per task. Keep the card through retries, handoff and return. ' +
   'If the user opts out or cards are unavailable, give text updates and continue the same task.'
 function tool(name, description, properties, required = Object.keys(properties)) {
@@ -81,7 +81,11 @@ async function handle(method, p) {
             ...resource,
             uri: p.uri,
             text: await component(),
-            _meta: { ui: { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } } },
+            _meta: {
+              ui: { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } },
+              // Declare inline placement before the host loads the resource.
+              'openai/ui': { availableDisplayModes: ['inline'], preferredDisplayMode: 'inline' },
+            },
           },
         ],
       }

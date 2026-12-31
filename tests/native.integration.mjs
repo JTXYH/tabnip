@@ -36,7 +36,7 @@ test('automatic fallback and both CLI locales', () => {
   }
 })
 
-test('only an explicit terminal read receives masked output and a raw frame never reaches the CLI', async (t) => {
+test('only an explicit terminal read receives original output and a raw frame never reaches the CLI', async (t) => {
   const e = await paired(t)
   const start = e.cli(['start', 'https://example.test/', 'Inspect widget', '--interact'])
   const initial = await e.receive()
@@ -51,7 +51,8 @@ test('only an explicit terminal read receives masked output and a raw frame neve
     assert.equal(sent.op, op)
     e.reply(sent, { ...ready, ...reply })
     const result = await response
-    assert.doesNotMatch(JSON.stringify(result), /unsolicited|synthetic|terminalFrame|privateBits/)
+    assert.doesNotMatch(JSON.stringify(result), /unsolicited|terminalFrame|privateBits/)
+    if (op !== 'terminal' || !result.ok) assert.doesNotMatch(JSON.stringify(result), /synthetic/)
     return result
   }
   const read = await ask('read', {
@@ -61,7 +62,7 @@ test('only an explicit terminal read receives masked output and a raw frame neve
   })
   assert.equal(read.terminal, undefined)
   const value = await ask('terminal', { terminalFrame: frame }, 'r')
-  assert.deepEqual(value.terminal, { ...frame, text: 'HELLO WORLD\n[redacted]\nDONE 42' })
+  assert.deepEqual(value.terminal, frame)
   for (const invalid of [
     { terminalFrame: { source: 'canvas', width: 2, height: 1, bits: 'privateBits', truncated: false } },
     { terminalFrame: frame, state: 'human' },
@@ -1050,6 +1051,9 @@ test('pin inspects only the authorized task and rejects incomplete or unsafe rec
   assert.deepEqual(folded.pin, pin)
   const receipt = { ok: true, currentUrl, pin: { ...pin, altText: { status: 'empty' } } }
   assert.deepEqual(await inspect(receipt), receipt)
+  const destination = { status: 'value', value: 'https://demo.test/x?q=123456&user=tab@example.org#pin' }
+  const current = { ...receipt, pin: { ...receipt.pin, destination } }
+  assert.deepEqual(await inspect(current), current)
   for (const invalid of [
     { view: 'profile' },
     { description: undefined },

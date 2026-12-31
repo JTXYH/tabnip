@@ -1,8 +1,9 @@
 // A toolbar popup can hold focus independently of its browser window.
 // Prefer the window containing this click. Never restore a minimized
 // window or insert a settings tab into the agent's window.
-export async function openSettings(reserved?: number | number[]) {
+export async function openSettings(reserved?: number | number[], preferences = false) {
   const url = chrome.runtime.getURL('options.html')
+  const destination = preferences ? url + '#settings' : url
   const excluded = new Set(Array.isArray(reserved) ? reserved : [reserved])
   const usable = (win?: chrome.windows.Window) =>
     win?.id !== undefined &&
@@ -28,11 +29,14 @@ export async function openSettings(reserved?: number | number[]) {
   )
   if (existing) {
     try {
-      await chrome.tabs.update(existing.tabId, { active: true })
+      await chrome.tabs.update(existing.tabId, {
+        active: true,
+        ...(preferences && { url: destination }),
+      })
       return
     } catch {
       // The settings tab may have been closed during the lookup.
     }
   }
-  await chrome.tabs.create({ windowId, url, active: true })
+  await chrome.tabs.create({ windowId, url: destination, active: true })
 }

@@ -109,7 +109,7 @@ test('removal, replacement and reordering reset the list', () => {
   }
 })
 
-test('popup titles trim ordinary text and reject sensitive, misleading or overlong strings', () => {
+test('popup titles keep identifiers and links while rejecting formatting controls and overlong strings', () => {
   assert.equal(pageTitle('  商品列表 · 第 2 页  '), '商品列表 · 第 2 页')
   assert.equal(pageTitle('文'.repeat(96)), '文'.repeat(96))
   for (const title of [
@@ -117,6 +117,12 @@ test('popup titles trim ordinary text and reject sensitive, misleading or overlo
     '',
     '   ',
     '文'.repeat(97),
+    'left\nright',
+    'untrusted\u202etitle',
+    'soft\u00adhyphen',
+  ])
+    assert.equal(pageTitle(title), undefined, title)
+  for (const title of [
     'https://catalog.test/private',
     'www.catalog.test',
     'test@example.org',
@@ -128,10 +134,7 @@ test('popup titles trim ordinary text and reject sensitive, misleading or overlo
     'search?q',
     'item#details',
     'key=value',
-    'left\nright',
-    'untrusted\u202etitle',
-    'soft\u00adhyphen',
   ]) {
-    assert.equal(pageTitle(title), undefined, title)
+    assert.equal(pageTitle(title), title)
   }
 })

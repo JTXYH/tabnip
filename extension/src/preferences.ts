@@ -36,11 +36,7 @@ export class Preferences {
   constructor(private send: (msg: Record<string, unknown>) => void) {
     input('automatic').addEventListener('change', () => this.controls())
     select('automaticScope').addEventListener('change', () => this.controls())
-    click('settings', () => {
-      if (!this.value || this.waiting || this.loading || this.dialog.open) return
-      this.loading = true
-      this.send({ op: 'sites' })
-    })
+    click('settings', () => this.show())
     this.dialog.addEventListener('cancel', (e) => {
       if (this.waiting) e.preventDefault()
     })
@@ -63,6 +59,12 @@ export class Preferences {
       el('custom').hidden = select('days').value !== 'custom'
       if (!el('custom').hidden) input('customDays').focus()
     })
+  }
+
+  show() {
+    if (!this.value || this.closed || this.waiting || this.loading || this.dialog.open) return
+    this.loading = true
+    this.send({ op: 'sites' })
   }
 
   update(value: SettingsState, waiting: boolean, closed: boolean) {

@@ -107,6 +107,16 @@ for (const file of inventory) {
   const content = readFileSync(file)
   if (homedir().length > 2) assert.ok(!content.includes(homedir()), 'Home directory in ' + path)
   assert.ok(!content.includes('-----BEGIN ' + 'PRIVATE KEY-----'), 'Private key in ' + path)
+  if (path === 'tests/native.mjs') {
+    for (const flag of ['--use-mock-keychain', '--password-store=basic'])
+      assert.ok(content.includes(flag), 'Missing isolated Chrome argument ' + flag)
+  } else if (path.endsWith('.mjs') && /^(tests|perf|scripts)\//.test(path)) {
+    assert.doesNotMatch(
+      content.toString(),
+      /\bchromium\.(?:launch(?:PersistentContext|Server)?|executablePath)\s*\(|(?:Chrome for Testing|Chromium)\.app\/Contents\/MacOS\//,
+      'Use the isolated browser helper in tests/native.mjs: ' + path,
+    )
+  }
   if (path.startsWith('scripts/tabnip-card/')) {
     // Progress and a pending handoff use stdio. Keep network listeners,
     // screen access and remote page controls out of the shipped card.

@@ -1,7 +1,6 @@
 // Opt-in macOS test. Only the test browser's temporary profile, local synthetic
 // tasks and a fixture MCP host participate. Never read or write the system clipboard.
 import assert from 'node:assert/strict'
-import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { createServer } from 'node:http'
@@ -10,7 +9,7 @@ import { cp, readFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { cardServer, environment, hex } from './native.mjs'
-import { muteNotifications } from './settings.mjs'
+import { muteNotifications, usePerTaskApproval } from './settings.mjs'
 import { popup } from './popup.mjs'
 import { windowLifecycle } from './window-lifecycle.mjs'
 
@@ -56,30 +55,12 @@ try {
   const manifest = JSON.parse(await readFile('dist/extension/manifest.json'))
   assert.deepEqual(manifest.host_permissions, ['https://*/*', 'http://*/*'])
   await cp('dist/extension', ext, { recursive: true })
-  ctx = await chromium.launchPersistentContext(
-    join(e.dir, 'Library/Application Support/Google/Chrome'),
-    {
-      env: e.env,
-      headless: true,
-      locale: zh ? 'zh-CN' : 'en-US',
-      colorScheme: zh ? 'light' : 'dark',
-      executablePath: chromium.executablePath(),
-      viewport: null,
-      timeout: 20000,
-      args: [
-        '--disable-extensions-except=' + ext,
-        '--load-extension=' + ext,
-        '--no-first-run',
-        '--disable-background-networking',
-        '--disable-sync',
-        '--disable-component-update',
-        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-        '--no-default-browser-check',
-        '--window-size=1024,740',
-        '--force-device-scale-factor=2',
-      ],
-    },
-  )
+  ctx = await e.browser(ext, {
+    locale: zh ? 'zh-CN' : 'en-US',
+    colorScheme: zh ? 'light' : 'dark',
+    loopback: true,
+    scale: 2,
+  })
   ctx.setDefaultTimeout(8500)
   const client = ctx.pages()[0]
   const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'))
@@ -100,6 +81,14 @@ try {
   await ui.click('confirmPair')
   await ui.until('document.body.dataset.phase==="idle"')
   console.log('Isolated Chrome', ctx.browser().version(), 'paired')
+  assert.equal((await e.cli(['doctor'])).automatic, true)
+  if (zh) {
+    // Keep the approval-to-running transition covered for profiles that opt out.
+    const [settings] = await Promise.all([ctx.waitForEvent('page'), ui.click('prefs')])
+    await usePerTaskApproval(settings)
+    await settings.close()
+    await ui.open(undefined, true)
+  }
   const windowFor = (target) =>
     worker.evaluate(
       async (url) => (await chrome.tabs.query({})).find((t) => t.url === url)?.windowId,
@@ -109,8 +98,7 @@ try {
   if (!zh) {
     const url = new URL('/ordinary', address).href
     const started = await e.cli(['start', url, 'Ordinary task'])
-    await ui.until('!!document.querySelector("[data-op=approve]:not(:disabled)")')
-    await ui.click('approve', started.task)
+    assert.equal(started.state, 'running')
     await untilTrue(
       async () => (await e.cli(['status', started.task])).state === 'running',
       'Ordinary task not ready',
@@ -136,7 +124,7 @@ try {
     'Private label',
     '--interact',
   ])
-  assert.equal(created.state, 'approval')
+  assert.equal(created.state, zh ? 'approval' : 'running')
   task = created.task
   assert.equal(created.progressCard.name, 'tabnip_card_show')
   assert.equal(created.progressCard.arguments.task, task)
@@ -163,6 +151,10 @@ try {
   await call('initialize', {})
   const { resources } = await call('resources/list', {})
   const { contents } = await call('resources/read', { uri: resources[0].uri })
+  assert.deepEqual(contents[0]._meta['openai/ui'], {
+    availableDisplayModes: ['inline'],
+    preferredDisplayMode: 'inline',
+  })
   const result = await call('tools/call', {
     name: 'tabnip_card_show',
     arguments: created.progressCard.arguments,
@@ -170,7 +162,7 @@ try {
   const initial = result._meta.state
   assert.equal(initial.phase, 'group')
   assert.equal(initial.tasks.length, 1)
-  assert.equal(initial.tasks[0].phase, 'approval')
+  assert.equal(initial.tasks[0].phase, created.state)
   // Give the fixture host its own local secure context, separate from the task.
   await client.goto('http://127.0.0.1:' + server.address().port + '/host')
   await client.exposeFunction('fixtureCall', async (method, p) => {
@@ -188,15 +180,24 @@ try {
     ({ html, result }) => {
       document.body.replaceChildren()
       const frame = document.createElement('iframe')
-      frame.style = 'width:720px;height:180px;border:0;color-scheme:light dark'
+      frame.style = 'width:420px;height:620px;border:0;color-scheme:light dark'
       window.addEventListener('message', async (e) => {
         if (e.source !== frame.contentWindow) return
         const { method, params, id } = e.data
         const reply = (message) => frame.contentWindow.postMessage({ jsonrpc: '2.0', ...message }, '*')
-        if (method === 'ui/initialize') reply({ id, result: {} })
+        if (method === 'ui/initialize') {
+          if (JSON.stringify(params.appCapabilities.availableDisplayModes) !== '["inline"]')
+            throw Error('Unexpected placement')
+          reply({ id, result: { hostContext: { displayMode: 'inline' } } })
+        }
         if (method === 'ui/notifications/initialized')
           reply({ method: 'ui/notifications/tool-result', params: result })
-        if (method === 'ui/notifications/size-changed') frame.style.height = params.height + 'px'
+        if (method === 'ui/notifications/size-changed') {
+          if (!Number.isSafeInteger(params.height) || params.height < 1 || params.height > 600)
+            throw Error('Invalid inline height')
+          frame.style.height = params.height + 'px'
+        }
+        if (method === 'ui/request-display-mode') throw Error('Unexpected display mode request')
         if (method === 'tools/call') reply({ id, result: await window.fixtureCall(method, params) })
       })
       frame.srcdoc = html
@@ -208,13 +209,13 @@ try {
   const element = (id) => card.locator('#' + id)
   const mascot = element('mark')
   await mascot.locator('.tn-cat').waitFor()
-  await element('step')
-    .filter({ hasText: zh ? '等待在 Chrome 中批准' : 'Awaiting approval in Chrome' })
-    .waitFor()
-  assert.ok(await element('take').isHidden())
-  assert.ok(await element('preview').isHidden())
-  await ui.until('!!document.querySelector("[data-op=approve]:not(:disabled)")')
-  await ui.click('approve', task)
+  if (zh) {
+    await element('step').filter({ hasText: '等待在 Chrome 中批准' }).waitFor()
+    assert.ok(await element('take').isHidden())
+    assert.ok(await element('preview').isHidden())
+    await ui.until('!!document.querySelector("[data-op=approve]:not(:disabled)")')
+    await ui.click('approve', task)
+  }
   const status = async () => (await e.cli(['status', task])).state
   await untilTrue(async () => (await status()) === 'running', 'Task not ready')
   await untilTrue(() => ctx.pages().some((p) => p.url() === address), 'Page not ready')
@@ -222,34 +223,26 @@ try {
     async () => (await mascot.getAttribute('data-motion')) !== 'confirm',
     'Card did not follow approval',
   )
-  console.log('One card bound before approval and followed the same task without a CLI shortcut')
+  console.log('One inline card followed the same task from', created.state)
   const anchor = await mascot.boundingBox()
   assert.ok(anchor)
-  const drift = await card
-    .locator('#scene .blossom')
-    .last()
-    .evaluate((flower) => {
-      if (matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)').matches) return 0
-      const sway = flower.getAnimations().find((animation) => animation.animationName === 'sway')
-      const time = sway.currentTime
-      const stem = new DOMPoint(1, 11)
-      const at = (ms) => {
-        sway.currentTime = ms
-        return stem.matrixTransform(flower.getScreenCTM())
-      }
-      const a = at(0)
-      const b = at(sway.effect.getTiming().duration)
-      sway.currentTime = time
-      return Math.hypot(a.x - b.x, a.y - b.y)
-    })
-  assert.ok(drift < 0.1, 'Flower stem moved by ' + drift + ' pixels')
+  assert.equal(await card.locator('#scene').count(), 0)
+  assert.ok(await card.locator('body').isVisible())
   const win = await windowFor(address)
   assert.ok(win)
   if (ordinary) assert.equal(win, ordinary.win)
   const snap = async (name) => {
     await client.mouse.move(0, 0)
     const main = card.locator('main')
-    assert.deepEqual(await mascot.boundingBox(), anchor, 'Mascot moved during ' + name)
+    const position = await mascot.boundingBox()
+    if (name !== 'ended' && name !== 'collapsed') {
+      assert.equal(position.x, anchor.x, 'Mascot drifted during ' + name)
+      assert.equal(position.width, anchor.width)
+    }
+    await untilTrue(
+      () => main.evaluate((el) => Math.ceil(el.getBoundingClientRect().height) === window.innerHeight),
+      'Host did not resize for ' + name,
+    )
     assert.ok(
       await main.evaluate((el) => {
         const mark = el.querySelector('#mark').getBoundingClientRect()
@@ -259,15 +252,16 @@ try {
         const title = el.querySelector('#step').getBoundingClientRect()
         return (
           box.width === window.innerWidth &&
-          (!el.querySelector('#tasks').hidden || box.height === 106) &&
-          mark.left > box.left + box.width / 2 &&
-          mark.right <= box.right &&
+          box.height <= window.innerHeight &&
+          getComputedStyle(el).borderRadius === '0px' &&
+          mark.left >= box.left &&
+          mark.right < text.left &&
           mark.bottom <= box.bottom &&
-          text.right < mark.left &&
+          text.right <= box.right &&
           (!action ||
-            (action.left >= title.right &&
-              action.right < mark.left &&
-              Math.abs(action.top + action.height / 2 - title.top - title.height / 2) < 1))
+            (action.left > title.right &&
+              action.right <= box.right &&
+              Math.abs(action.top + action.height / 2 - text.top - text.height / 2) < 1))
         )
       }),
     )
@@ -296,7 +290,7 @@ try {
   const preview = element('preview')
   await preview.waitFor()
   const checkWidth = async (button) => {
-    for (const width of [320, 500, 960, 720]) {
+    for (const width of [280, 320, 375, 500, 960, 420]) {
       await client.locator('iframe').evaluate((el, w) => (el.style.width = w + 'px'), width)
       const fits = await button.evaluate((el, w) => {
         const card = el.closest('main')
@@ -306,11 +300,12 @@ try {
         const action = el.getBoundingClientRect()
         return (
           box.width === w &&
-          box.height === 106 &&
+          box.height <= 130 &&
           card.scrollWidth === card.clientWidth &&
           action.width > 0 &&
           action.left > title.right &&
-          action.right < icon.left
+          action.right <= box.right &&
+          icon.right < title.left
         )
       }, width)
       assert.ok(fits, 'Card layout at ' + width + 'px')
@@ -318,11 +313,14 @@ try {
   }
   await checkWidth(preview)
   await preview.evaluate((btn) => btn.click())
+  for (let i = 0; i < 4; i++) assert.ok((await e.cli(['read', task])).ok)
+  await element('details').waitFor()
+  assert.ok(await element('recent').isHidden())
   const batch = e.cli(
     ['batch', task, 'progress'],
     JSON.stringify([['click', 'Next'], ['expect', 'Updated label', 10], ['read']]),
   )
-  await element('track').waitFor()
+  await card.locator('#track[aria-valuenow="2"]').waitFor()
   assert.equal(await element('track').getAttribute('aria-valuenow'), '2')
   assert.equal(await element('track').getAttribute('aria-valuemax'), '3')
   assert.equal(await mascot.getAttribute('data-motion'), 'loading')
@@ -330,6 +328,15 @@ try {
   await snap('progress')
   assert.ok((await batch).ok)
   await element('track').waitFor({ state: 'hidden' })
+  await element('details').click()
+  await element('recent').waitFor()
+  await untilTrue(
+    async () => (await element('log').locator('li').count()) === 5,
+    'Missing action groups',
+  )
+  assert.ok(await element('count').isVisible())
+  await snap('activity')
+  await element('details').click()
   await element('step').hover()
   await client.mouse.wheel(0, 360)
   assert.equal(await status(), 'running')
@@ -382,13 +389,18 @@ try {
   const check = await e.cli(['find', task, 'Updated label'])
   assert.ok(check.ok && check.text.includes('Updated label'))
   console.log('Preview raised the task in Chrome without interrupting the next read')
+  await element('details').click()
+  await element('recent').waitFor()
   assert.ok((await e.cli(['finish', task])).ok)
   await element('step')
     .filter({ hasText: zh ? '任务已结束' : 'Task ended' })
     .waitFor()
   assert.equal(await mascot.getAttribute('data-motion'), 'done')
   assert.ok(await preview.isHidden())
+  assert.ok(await element('recent').isHidden())
   await snap('ended')
+  await element('details').click()
+  assert.ok(await element('recent').isVisible())
   if (ordinary) {
     assert.equal((await e.cli(['status', ordinary.task])).state, 'running')
     assert.ok((await e.cli(['finish', ordinary.task])).ok)
@@ -403,12 +415,14 @@ try {
     e.env.TABNIP_CARD_CHAT = scope
     const url = new URL(path, address).href
     const { task: id, state, progressCard } = await e.cli(['start', url, 'Private sample'])
-    assert.equal(state, 'approval')
-    await ui.open(await windowFor(client.url()), true)
-    await ui.until(
-      `!!document.querySelector('.tile[data-task="${id}"] [data-op=approve]:not(:disabled)')`,
-    )
-    await ui.click('approve', id)
+    assert.equal(state, zh ? 'approval' : 'running')
+    if (zh) {
+      await ui.open(await windowFor(client.url()), true)
+      await ui.until(
+        `!!document.querySelector('.tile[data-task="${id}"] [data-op=approve]:not(:disabled)')`,
+      )
+      await ui.click('approve', id)
+    }
     const status = async () => (await e.cli(['status', id])).state
     await untilTrue(async () => (await status()) === 'running', path + ' did not start')
     await untilTrue(() => windowFor(url), path + ' tab missing')
@@ -464,6 +478,23 @@ try {
     () => card.locator('main').evaluate((el) => el.offsetHeight <= window.innerHeight),
     'Expanded card clipped by host',
   )
+  for (const width of [280, 320, 540, 720, 420]) {
+    await client.locator('iframe').evaluate((el, w) => (el.style.width = w + 'px'), width)
+    assert.ok(
+      await element('tasks').evaluate((list) => {
+        const area = list.getBoundingClientRect()
+        return (
+          list.scrollWidth <= list.clientWidth &&
+          [...list.querySelectorAll('button:not([hidden])')].every((button) => {
+            const box = button.getBoundingClientRect()
+            const label = button.closest('li').querySelector('.detail').getBoundingClientRect()
+            return label.right < box.left && box.right <= area.right && box.height >= 28
+          })
+        )
+      }),
+      'Group layout at ' + width + 'px',
+    )
+  }
   await snap('group')
   await toggle.click()
   assert.ok(await element('tasks').isHidden())
@@ -500,15 +531,15 @@ try {
   assert.equal((await waiting).state, 'running')
   await element('tasks').locator('[data-index="2"][data-kind="running"]').waitFor()
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
-  await toggle.click()
-  assert.ok(await element('tasks').isHidden())
   for (const { id } of [second, third, foreign]) assert.ok((await e.cli(['finish', id])).ok)
-  await element('count')
-    .filter({ hasText: zh ? '已结束 3' : '3 ended' })
-    .waitFor()
+  await toggle.filter({ hasText: zh ? '3 个任务已结束' : '3 tasks ended' }).waitFor()
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
   assert.ok(await element('tasks').isHidden())
   assert.equal(await rows.count(), 3)
+  await snap('collapsed')
+  await toggle.click()
+  await element('tasks').waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
   assert.equal((await e.cli(['doctor'])).prepared, false)
   console.log('One card followed three tasks, took over only the second and excluded a different chat')
   await client.locator('iframe').evaluate((frame) => frame.remove())

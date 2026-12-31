@@ -59,6 +59,163 @@ test('visibility describes only empty observations, never a filtered-out control
   assert.equal(run().page.controls.length, 1)
 })
 
+test('only the foreground modal owns refs, including when it opens or closes without a read', (t) => {
+  const { run, d, point } = fixture(
+    t,
+    '<textarea aria-label="Background"></textarea><input type="file" hidden>' +
+      '<div role="dialog" aria-modal="true"></div>' +
+      '<div role="dialog" aria-modal="true" hidden><button>Old</button></div>' +
+      '<div id="panel" role="dialog" aria-modal="true" hidden>' +
+      '<h2>Markup</h2><textarea aria-label="Source"></textarea><button>Insert</button></div>',
+  )
+  const panel = d.querySelector('#panel')
+  const background = run().page.controls[0].ref
+  panel.hidden = false
+  point('#panel textarea')
+  const field = (ref) => run('receipt', { detail: 'field', ref })
+  assert.equal(field(background).code, 'stale')
+  assert.equal(run('fill', { ref: background, value: 'wrong' }).code, 'stale')
+  const read = run('read', { refs: true }).page
+  assert.deepEqual(
+    Array.from(read.controls, (c) => [c.label, c.inDialog]),
+    [
+      ['Source', true],
+      ['Insert', true],
+    ],
+  )
+  assert.equal(read.text, 'Markup\nInsert')
+  assert.equal(run('read', { filter: 'missing' }).filteredOut, true)
+  const { ref } = run().page.controls[0]
+  panel.hidden = true
+  point('textarea')
+  assert.equal(field(ref).code, 'stale')
+  assert.equal(run('fill', { ref, value: 'wrong' }).code, 'stale')
+  assert.equal(run().page.controls[0].label, 'Background')
+  assert.equal(d.querySelector('textarea').value, '')
+})
+
+test('a picker and unnamed button cannot mask an inaccessible or loading editor', (t) => {
+  const { run, d, point } = fixture(
+    t,
+    '<div role="dialog" aria-modal="true"><input type="file" hidden><button></button></div>',
+  )
+  point('button')
+  const panel = d.querySelector('div')
+  for (const args of [
+    {},
+    { controlsOnly: true, refs: true, filter: 'textbox' },
+    { textOnly: true, filter: 'markup' },
+  ])
+    assert.equal(run('read', args).unreadable, 'unreadable_dialog')
+  assert.equal(run('read', { refs: true, filter: 'file' }).page.controls[0].role, 'file')
+  const frame = surface(d.createElement('iframe'))
+  frame.setAttribute('sandbox', 'allow-same-origin')
+  panel.append(frame)
+  point('iframe')
+  assert.equal(run().unreadable, 'restricted_frame')
+  frame.remove()
+  point('button')
+  panel.setAttribute('aria-hidden', 'true')
+  panel.append(d.createElement('textarea'))
+  assert.equal(run().unreadable, 'hidden_content')
+  panel.removeAttribute('aria-hidden')
+  assert.equal(run().unreadable, undefined)
+})
+
+test('visibility diagnostics do not return labels, identifiers, or the obscured draft', (t) => {
+  const { run, d, point } = fixture(
+    t,
+    '<div aria-hidden="true"><div role="dialog"><textarea id="private-name" aria-label="Private label">Private value</textarea></div></div>',
+  )
+  point('textarea')
+  d.querySelector('textarea').focus()
+  const result = run('read', { refs: true })
+  assert.equal(result.unreadable, 'hidden_content')
+  for (const flag of ['hidden_focus', 'dialog_parent_hidden', 'editor_focused', 'editor_exposed'])
+    assert.ok(result.issues.includes(flag), flag)
+  assert.doesNotMatch(JSON.stringify(result), /private/i)
+  assert.equal(result.page.controls.length, 0)
+})
+
+test('a misplaced ARIA flag requires live editor focus, geometry, and a distinct blocking layer', (t) => {
+  const { d, run, w } = fixture(
+    t,
+    '<h1>Main text</h1><button id="prior">Background</button>' +
+      '<div id="shade" style="position:fixed"></div>' +
+      '<section style="position:absolute" aria-hidden="true"><label>Source<textarea></textarea></label>' +
+      '<button>Insert</button><select aria-label="Format"><option>Plain</option></select>' +
+      '<p>Preview</p><div aria-hidden="true"><button>Hidden</button></div>' +
+      '<input type="password" aria-label="Password"></section>',
+  )
+  const root = d.querySelector('section')
+  const editor = d.querySelector('textarea')
+  const shade = d.querySelector('#shade')
+  const page = () => run('read', { refs: true }).page
+  const labels = () => Array.from(page().controls, (c) => c.label)
+  const background = page().controls[0].ref
+  const field = (ref) => run('receipt', { detail: 'field', ref })
+  const full = () => ({ left: 0, top: 0, right: w.innerWidth, bottom: w.innerHeight })
+  let outside = shade,
+    target = editor
+  d.elementFromPoint = (_x, y) => (y === w.innerHeight / 2 ? outside : target)
+  shade.getBoundingClientRect = full
+  assert.deepEqual(labels(), ['Background'])
+  editor.focus()
+  target = shade
+  assert.deepEqual(labels(), ['Background'])
+  target = editor
+  shade.getBoundingClientRect = () => ({ left: 0, top: 0, right: 80, bottom: 60 })
+  assert.deepEqual(labels(), ['Background'])
+  shade.getBoundingClientRect = full
+  assert.equal(field(background).code, 'stale')
+  const dialog = page()
+  assert.deepEqual(
+    Array.from(dialog.controls, (c) => [c.label, c.inDialog]),
+    [
+      ['Source', true],
+      ['Insert', true],
+      ['Format', true],
+    ],
+  )
+  assert.doesNotMatch(JSON.stringify(dialog), /Background|Hidden|Password|Main text/)
+  const ref = dialog.controls[0].ref
+  editor.blur()
+  assert.equal(field(ref).field.status, 'empty')
+  outside = shade.cloneNode()
+  outside.getBoundingClientRect = full
+  d.body.append(outside)
+  assert.equal(field(ref).code, 'stale')
+  assert.deepEqual(labels(), ['Background'])
+  editor.focus()
+  assert.equal(page().controls[0].label, 'Source')
+  d.querySelector('#prior').focus()
+  assert.deepEqual(labels(), ['Background'])
+  for (const attr of ['hidden', 'inert']) {
+    root.setAttribute(attr, '')
+    editor.focus()
+    assert.deepEqual(labels(), ['Background'])
+    root.removeAttribute(attr)
+  }
+  editor.setAttribute('aria-hidden', 'true')
+  assert.deepEqual(labels(), ['Background'])
+})
+
+test('fill reports the specific obstruction without retrying or replacing protected content', (t) => {
+  const { run, d, point } = fixture(
+    t,
+    '<div contenteditable="true" aria-label="Body"><span contenteditable="false">Reserved</span></div><textarea></textarea>',
+  )
+  const fill = () => run('fill', { ref: run().page.controls[0].ref, value: 'New text' })
+  point('div')
+  const blocked = fill()
+  assert.equal(blocked.code, 'blocked')
+  assert.ok(blocked.issues.includes('protected_region'))
+  assert.doesNotMatch(JSON.stringify(blocked), /Reserved|New text/)
+  point('textarea')
+  assert.ok(fill().issues.includes('covered'))
+  assert.equal(d.querySelector('div').textContent, 'Reserved')
+})
+
 function surface(el, height = 540) {
   Object.defineProperties(el, {
     clientWidth: { value: 900 },
@@ -114,7 +271,7 @@ test('scroll targets a visible reading pane, ignores editors, and never guesses 
   assert.equal(second.scrollTop, 0)
 })
 
-test('same-origin embedded layout can scroll without collecting frame text, labels or references', (t) => {
+test('scroll geometry alone cannot qualify an unrelated document for reading', (t) => {
   const top = fixture(t, '<iframe></iframe>')
   const frame = surface(top.d.querySelector('iframe'))
   top.point('iframe')
@@ -198,7 +355,7 @@ test('a delayed injection rechecks the tab with Chrome before reading or writing
   assert.equal((await run('read', { checkOwnership: true })).ok, true)
 })
 
-test('snapshot exposes action labels without input values, secrets, hidden fields or query URLs', (t) => {
+test('snapshot preserves visible contact details and addresses without disclosing form values or hidden fields', (t) => {
   const { d, run } = fixture(
     t,
     `
@@ -227,18 +384,15 @@ test('snapshot exposes action labels without input values, secrets, hidden field
   const out = run()
   assert.equal(out.ok, true)
   const body = JSON.stringify(out.page)
-  for (const v of [
-    'hiddenStuff',
-    'privateDraft',
-    'privValue',
-    'existingText',
-    'unsafePass',
-    'special',
-    '12345678901',
-    'contact@example.org',
-  ]) {
+  for (const v of ['hiddenStuff', 'privateDraft', 'privValue', 'existingText', 'unsafePass']) {
     assert.ok(!body.includes(v), v)
   }
+  for (const value of [
+    'https://intranet.test/account?secret=special',
+    '12345678901',
+    'contact@example.org',
+  ])
+    assert.ok(out.page.text.includes(value), value)
   const labels = Array.from(out.page.controls, (c) => c.label)
   for (const text of [
     'Search Login',
@@ -253,6 +407,30 @@ test('snapshot exposes action labels without input values, secrets, hidden field
   for (const text of ['Next', 'View', 'Unsafe']) assert.ok(!labels.includes(text))
   assert.equal(d.head.outerHTML, head)
   assert.equal(run('read', { origin: 'https://elsewhere.test' }).code, 'scope')
+})
+
+test('find, refs, options and field keep readable identifiers, filenames and URL parameters', (t) => {
+  const id = '0123456789abcdef0123456789abcdef'
+  const email = 'tab+123456@example.org'
+  const filename = 'demo-12345678901.png'
+  const url = `https://demo.test/go?q=${id}&user=${email}#part`
+  const { run } = fixture(
+    t,
+    `<p>${id} ${email} ${filename}</p><button>${email}</button>` +
+      `<select aria-label="File"><option>${filename}</option></select>` +
+      `<input type="url" aria-label="Address" value="${url}">`,
+  )
+  const found = run('read', { textOnly: true, filter: id })
+  assert.equal(found.page.text, `${id} ${email} ${filename}`)
+  const matches = run('read', { refs: true, controlsOnly: true, filter: email }).page.controls
+  assert.deepEqual(
+    Array.from(matches, (c) => c.label),
+    [email],
+  )
+  const { controls } = run().page
+  assert.equal(controls.find((c) => c.label === 'File').options[0], filename)
+  const ref = controls.find((c) => c.label === 'Address').ref
+  assert.equal(run('receipt', { detail: 'field', ref }).field.value, url)
 })
 
 test('pointer checks bind the document, reference, phase, hit target and menu child', (t) => {
@@ -327,6 +505,28 @@ test('icon-only, expanding and delegated menu items retain pointer targeting', (
     const { ref } = run().page.controls[0]
     point(hit)
     assert.ok(run('click', { ref }).pointer, attrs || body)
+  }
+})
+
+test('a named icon button can open its own menu once through the DOM', (t) => {
+  for (const tag of ['button type="button"', 'div role="button" tabindex="0"']) {
+    const { run, point, d } = fixture(
+      t,
+      '<' +
+        tag +
+        ' aria-label="Create a board" aria-haspopup="menu"><span><svg><path/></svg></span></' +
+        tag.split(' ')[0] +
+        '>',
+    )
+    const el = d.querySelector('[aria-label]')
+    const events = []
+    el.addEventListener('click', (e) => events.push(e.isTrusted))
+    point('path')
+    const { ref } = run().page.controls[0]
+    assert.equal(run('click', { ref }).inputMode, 'dom')
+    assert.deepEqual(events, [false])
+    assert.ok(run('click', { ref: run().page.controls[0].ref, forcePointer: true }).pointer)
+    assert.deepEqual(events, [false])
   }
 })
 
@@ -869,10 +1069,11 @@ test('ignored keys, hidden chips, suggestions and counters never prove a committ
   assert.deepEqual(Array.from(result.unconfirmed), ['second'])
   assert.deepEqual(Array.from(result.uncommitted), ['third'])
   assert.deepEqual(keys, ['second'])
-  for (const secret of ['token=private', 'https://example.test/?secret=private', '123456']) {
-    const rejected = await fill(secret)
-    assert.equal(rejected.code, 'blocked')
-    assert.ok(!JSON.stringify(rejected).includes(secret))
+  for (const text of ['token=private', 'https://example.test/?secret=private', '123456']) {
+    const result = await fill(text)
+    assert.equal(result.code, 'unconfirmed')
+    assert.equal(keys.at(-1), text)
+    assert.deepEqual(Array.from(result.unconfirmed), [text])
   }
   field.onkeydown = null
   assert.equal((await fill('only input')).code, 'unconfirmed')
@@ -1607,7 +1808,7 @@ test('a pending parser yields loading, and layout is checked only for relevant v
   assert.equal(probes, 1)
 })
 
-test('control-only reads keep the preview and checks still compare sanitized visible text', (t) => {
+test('control-only reads keep the preview and checks still compare visible text', (t) => {
   const { run } = fixture(t, '<h1>Catalog</h1><p>Old</p><button>Query</button><p>New</p><p>Later</p>')
   const controls = run('read', { controlsOnly: true, viewport: true })
   const all = run('read', { viewport: true })
@@ -1658,7 +1859,7 @@ test('filtered snapshots and document refs search before paging and keep exact i
   assert.equal(count, 1)
 })
 
-test('focused text searches sanitized paragraphs, across the text limit and outside the viewport', (t) => {
+test('focused text searches literal paragraphs, across the text limit and outside the viewport', (t) => {
   const { run, d } = fixture(
     t,
     '<p>Unrelated heading</p>'.repeat(500) +
@@ -1678,20 +1879,20 @@ test('focused text searches sanitized paragraphs, across the text limit and outs
   })
   const read = (filter, viewport = false) => run('read', { filter, textOnly: true, viewport })
   const doc = read('taRget')
-  assert.match(doc.page.text, /Target receipt \[email\] \[redacted\]/)
+  assert.ok(doc.page.text.includes('Target receipt tester@example.org 密码：SampleOnly!'))
   assert.match(doc.page.text, /target beyond viewport/)
   assert.ok(doc.page.text.isWellFormed())
   assert.ok(doc.page.text.length < 270)
   assert.equal(doc.page.truncated, true)
   assert.equal(doc.page.controls.length, 0)
-  assert.doesNotMatch(JSON.stringify(doc), /tester|SampleOnly|private|draft|hidden|Unrelated/)
+  assert.doesNotMatch(JSON.stringify(doc), /private|draft|hidden|Unrelated/)
   assert.doesNotMatch(read('target', true).page.text, /beyond viewport/)
-  assert.equal(read('SampleOnly').page.text, '')
-  assert.equal(read('tester').filteredOut, true)
+  assert.ok(read('SampleOnly').page.text.includes('密码：SampleOnly!'))
+  assert.ok(read('tester').page.text.includes('tester@example.org'))
   assert.equal(read('missing').page.truncated, false)
 })
 
-test('long text never clips through an address, and a direct read flags partial evidence', (t) => {
+test('long text flags partial evidence while exact checks match beyond the excerpt', (t) => {
   const { run } = fixture(
     t,
     '<p>' + '中'.repeat(1018) + ' sample@example.org ' + '记录 '.repeat(500) + '已确认</p>',
@@ -1702,7 +1903,7 @@ test('long text never clips through an address, and a direct read flags partial 
   assert.doesNotMatch(read.page.text, /sample|example/)
   assert.equal(run('check', { expected: '已确认' }).page.text, '已确认')
   assert.equal(run('read', { expected: '已确认', forAction: true }).code, 'stale')
-  assert.equal(run('check', { expected: 'sample' }).page.text, '')
+  assert.equal(run('check', { expected: 'sample@example.org' }).page.text, 'sample@example.org')
 })
 
 test('batch refuses an existing receipt deep in a single paragraph and can verify a new one', async (t) => {

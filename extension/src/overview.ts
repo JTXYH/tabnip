@@ -1,4 +1,5 @@
-import { primaryAction } from './dashboard-feed.js'
+import { favicon } from './favicon.js'
+import { popupAlternate, primaryAction } from './dashboard-feed.js'
 import { motionLabel } from './motion-label.js'
 import type { PopupState, PopupTask } from './protocol.js'
 import { siteLabel } from './web.js'
@@ -13,7 +14,8 @@ function rowAction(task: ShownTask, state: PopupState, occupied: boolean) {
   if (task.finished || state.connection !== 'connected') return
   const primary = primaryAction(task)
   if (primary !== 'review') return primary
-  if (!occupied) return !state.prepared && state.windowVisible ? 'prepare' : 'approve'
+  if (!occupied)
+    return !state.prepared && (task.needsWindow || state.windowVisible) ? 'prepare' : 'approve'
   return undefined
 }
 
@@ -28,7 +30,7 @@ function text(el: Element, value: string) {
   if (el.textContent !== value) el.textContent = value
 }
 
-// The toolbar shows one status. Keep the full breakdown on hover and for assistive technology.
+// Only the total is shown next to the wordmark. Keep the full breakdown on hover and for assistive technology.
 function summarize(counts: HTMLElement, active: ShownTask[], state: View, w: Words) {
   const total = state.tasks.length
   const human = active.filter((t) => t.phase === 'human').length
@@ -54,17 +56,6 @@ function summarize(counts: HTMLElement, active: ShownTask[], state: View, w: Wor
     counts.setAttribute('aria-label', summary)
   }
   text(document.getElementById('taskCount')!, heading)
-  const status = document.getElementById('taskStatus')!
-  function show(kind: string, label: string) {
-    if (status.dataset.kind !== kind) status.dataset.kind = kind
-    text(status, label)
-  }
-  if (returned) return show('returned', request)
-  if (pending.length) return show('pending', total === 1 && takeover ? w.oneTakeover : request)
-  if (human) return show('human', total === 1 ? w.oneHuman : w.humanCount(human))
-  if (!running) return show('done', w.finished)
-  if (total === 1) return show('running', w.oneRunning)
-  show('running', running === total ? w.allRunning : w.runningCount(running))
 }
 
 function review(task: PopupTask, state: PopupState, occupied: boolean, w: Words, notice: HTMLElement) {
@@ -81,9 +72,9 @@ function review(task: PopupTask, state: PopupState, occupied: boolean, w: Words,
   icon.className = 'icon'
   scope.prepend(icon)
   notice.append(scope, task.origin.startsWith('http:') ? w.httpHint : w.about)
-  if (!state.prepared && (occupied || state.windowVisible)) {
+  if (!state.prepared && (occupied || state.windowVisible || task.needsWindow)) {
     const help = document.createElement('p')
-    help.textContent = occupied ? w.window : w.minimizeHint
+    help.textContent = occupied ? w.window : state.windowVisible ? w.minimizeHint : w.restoreWindow
     notice.append(help)
   }
 }
@@ -94,6 +85,10 @@ export function createOverview(send: Send) {
   const tiles = new Map<string, ReturnType<typeof tile>>()
   let shared = ''
   let cancel: (() => void) | undefined
+  // A menu in the top layer must never float over a different task on scroll.
+  board.addEventListener('scroll', () =>
+    board.querySelector<HTMLElement>('.task-menu:popover-open')?.hidePopover(),
+  )
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !cancel) return
     e.preventDefault()
@@ -112,24 +107,27 @@ export function createOverview(send: Send) {
     let task: ShownTask
     let words: Words
     let action: ReturnType<typeof rowAction>
+    let icon: HTMLElement | undefined
     let controlKey = ''
     let noticeKey = ''
     let status = ''
+    let statusHint = ''
     let preparing = false
 
     function button(
-      op: Action | 'confirm' | 'cancel',
+      op: Action | 'confirm' | 'cancel' | 'more',
       label: string,
       press: (b: HTMLButtonElement) => void,
+      parent = controls,
     ) {
       const b = document.createElement('button')
       b.type = 'button'
       b.dataset.op = op
-      b.textContent = label
+      if (op !== 'more') b.textContent = label
       if (op === 'watch') b.title = words.watchHint
       if (op === 'approve') b.title = words.approve
       if (op === 'prepare' || op === 'approve') b.disabled = preparing
-      if (op !== 'confirm' && op !== 'cancel' && op !== 'stop') {
+      if (parent !== controls) {
         const glyph = document.createElement('i')
         glyph.className = 'icon'
         glyph.setAttribute('aria-hidden', 'true')
@@ -142,16 +140,19 @@ export function createOverview(send: Send) {
       b.addEventListener('click', (e) => {
         if (!e.isTrusted || !b.isConnected || b.disabled) return
         if (e.detail > 1 && op !== 'cancel') return
+        if (parent !== controls) parent.hidePopover?.()
         return press(b)
       })
-      controls.append(b)
+      parent.append(b)
       return b
     }
 
     function dismiss() {
       cancel = undefined
       buttons()
-      controls.querySelector<HTMLButtonElement>('[data-op="stop"]')?.focus({ preventScroll: true })
+      controls
+        .querySelector<HTMLButtonElement>('[data-op="more"], [data-op="stop"]')
+        ?.focus({ preventScroll: true })
     }
 
     function buttons() {
@@ -164,11 +165,12 @@ export function createOverview(send: Send) {
         button('confirm', approval ? words.confirmDecline : words.confirmStop, (b) =>
           send(task, 'stop', b),
         )
-        // Keep Cancel in the exact footprint of Stop, including on double clicks.
+        // Default focus stays on the safe action.
         button('cancel', words.cancelStop, dismiss).focus({ preventScroll: true })
         return
       }
-      activity.title = activity.textContent = status
+      activity.title = statusHint
+      activity.textContent = status
       if (task.finished) return
       if (action) {
         const labels = {
@@ -184,20 +186,49 @@ export function createOverview(send: Send) {
           return send(task, op, b)
         })
       }
-      button('stop', approval ? words.cancel : words.stop, () => {
+      const stop = () => {
         cancel?.()
         cancel = dismiss
         buttons()
-      })
+      }
+      if (approval || !action) {
+        button('stop', approval ? words.cancel : words.stop, stop)
+        return
+      }
+      const menu = document.createElement('div')
+      menu.className = 'task-menu'
+      menu.popover = 'auto'
+      menu.setAttribute('role', 'group')
+      menu.setAttribute('aria-label', words.moreActions)
+      const more = button('more', words.moreActions, () => cancel?.())
+      more.title = words.moreActions
+      more.popoverTargetElement = menu
+      const alternate = popupAlternate(task)
+      if (alternate) {
+        button(
+          alternate,
+          alternate === 'watch' ? words.viewPage : words.takePage,
+          (b) => send(task, alternate, b),
+          menu,
+        )
+      }
+      button('stop', words.stopTask, stop, menu)
+      controls.append(menu)
     }
 
     function update(next: ShownTask, state: PopupState, w: Words, occupied: boolean, redraw: boolean) {
       if (!redraw && next === task) return
-      const { phase, reason, name, agent, summary, motion, origin, hasPage } = next
+      const { phase, reason, name, summary, motion, origin, hasPage } = next
       const live = phase === 'running' || phase === 'verify'
       const online = state.connection === 'connected'
       const approval = phase === 'approval'
       const done = !!next.finished
+      if (!icon || task.origin !== origin) {
+        const replacement = favicon(siteLabel(origin))
+        if (icon) icon.replaceWith(replacement)
+        else el.prepend(replacement)
+        icon = replacement
+      }
       task = next
       words = w
       el.dataset.phase = phase
@@ -208,33 +239,36 @@ export function createOverview(send: Send) {
       const site = siteLabel(origin) + (approval && task.path && task.path !== '/' ? task.path : '')
       text(find('.site bdi'), site)
       find('.site').title = site
-      find('.agent').hidden = !agent
-      text(find('.agent bdi'), agent ?? '')
       const heading = find('.summary')
       text(heading, name ?? summary)
       heading.title = [summary, online && live && !done && task.title].filter(Boolean).join(' · ')
-      el.setAttribute('aria-label', [name, site, agent, summary].filter(Boolean).join(' · '))
+      el.setAttribute('aria-label', [name, site, summary].filter(Boolean).join(' · '))
       status = done
         ? w.finished
         : !online
           ? w.offline
           : approval
-            ? w.approval
+            ? task.needsWindow
+              ? w.needsWindow
+              : w.approval
             : phase === 'human'
               ? w.human
               : motionLabel(motion, state.language)
-      if (cancel !== dismiss) text(activity, status)
-      if (cancel !== dismiss)
-        activity.title =
-          phase === 'human'
-            ? w.humanHint
-            : phase === 'returned'
-              ? w.returnedHint
-              : phase === 'verify'
-                ? w.verifying
-                : status
+      statusHint =
+        phase === 'human'
+          ? w.humanHint
+          : phase === 'returned'
+            ? w.returnedHint
+            : phase === 'verify'
+              ? w.verifying
+              : status
+      if (cancel !== dismiss) {
+        text(activity, status)
+        activity.title = statusHint
+      }
       const batch = live && !done && task.progress
-      text(progress, batch ? w.batch(batch.step, batch.total) : '')
+      text(progress, batch ? `${batch.step}/${batch.total}` : '')
+      progress.title = batch ? w.batch(batch.step, batch.total) : ''
       const handoff = online && !live && !approval && !done && hasPage
       wait.hidden = !handoff || !task.waiting
       wait.title = w.listening
@@ -254,11 +288,20 @@ export function createOverview(send: Send) {
         online,
         done,
         action,
+        action && popupAlternate(task),
         state.language,
         origin,
         name,
         summary,
-        approval && [task.path, task.interact, occupied, state.prepared, preparing, state.windowVisible],
+        approval && [
+          task.path,
+          task.interact,
+          task.needsWindow,
+          occupied,
+          state.prepared,
+          preparing,
+          state.windowVisible,
+        ],
       ])
       if (controlKey !== key) {
         controlKey = key
@@ -303,19 +346,6 @@ export function createOverview(send: Send) {
     }
   }
 
-  const observer =
-    typeof IntersectionObserver === 'undefined'
-      ? undefined
-      : new IntersectionObserver((entries) => {
-          for (const { target, isIntersecting } of entries) {
-            const row = tiles.get((target as HTMLElement).dataset.task!)
-            if (row?.el === target) row.el.toggleAttribute('data-paused', !isIntersecting)
-          }
-        })
-  document.addEventListener('visibilitychange', () => {
-    board.toggleAttribute('data-paused', document.hidden)
-  })
-
   return function overview(state: View | undefined, w: Words) {
     const tasks = state?.tasks ?? []
     board.hidden = tasks.length === 0
@@ -326,7 +356,6 @@ export function createOverview(send: Send) {
     const ids = new Set(tasks.map((t) => t.id))
     for (const [id, item] of tiles) {
       if (!ids.has(id)) {
-        observer?.unobserve(item.el)
         item.remove()
         tiles.delete(id)
       }
@@ -350,7 +379,6 @@ export function createOverview(send: Send) {
       if (!item) {
         item = tile(t.id)
         tiles.set(t.id, item)
-        observer?.observe(item.el)
       }
       if (board.children[i] !== item.el) board.insertBefore(item.el, board.children[i] ?? null)
       item.update(t, state, w, occupied, shared !== key)

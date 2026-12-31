@@ -16,6 +16,23 @@ async function commitSettings(page, confirm = false) {
   await page.locator('#preferences').waitFor({ state: 'hidden' })
 }
 
+// Only the isolated approval scenarios opt out. This also guards the real
+// first-run switch, keyboard focus and explicit per-task preference.
+export async function usePerTaskApproval(page, keepWindow = false) {
+  await page.locator('#preferences').waitFor()
+  assert.ok(await page.locator('#automatic').isChecked())
+  assert.equal(await page.locator('#automaticScope').inputValue(), 'both')
+  assert.equal(await page.locator('#title').evaluate((el) => el === document.activeElement), true)
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  const tab = page.locator('#generalTab')
+  assert.ok(await tab.evaluate((el) => el === document.activeElement))
+  assert.equal(await tab.evaluate((el) => getComputedStyle(el).outlineStyle), 'none')
+  if (keepWindow) await page.locator('#autoCloseWindow').uncheck()
+  await page.locator('#automatic').uncheck()
+  await commitSettings(page, true)
+}
+
 // Never deliver test notifications to the desktop.
 export async function muteNotifications(worker) {
   await worker.evaluate(() => {
@@ -28,12 +45,43 @@ export async function muteNotifications(worker) {
   })
 }
 
+export async function reloadUnpacked(ctx, worker) {
+  // In a disposable profile only, reproduce the operator's actual reload
+  // click. Without Developer mode Chrome disables an unpacked extension.
+  const manager = await ctx.newPage()
+  await manager.goto('chrome://extensions/')
+  const developer = manager.locator('extensions-toolbar #devMode')
+  await developer.waitFor()
+  if (!(await developer.evaluate((el) => el.checked))) await developer.click()
+  const reload = manager
+    .locator('extensions-item')
+    .filter({ hasText: 'Tabnip' })
+    .locator('#dev-reload-button')
+  const [next] = await Promise.all([
+    ctx.waitForEvent('serviceworker', { timeout: 12000 }),
+    reload.click(),
+  ])
+  await manager.close()
+  await muteNotifications(next)
+  assert.equal(next.url(), worker.url())
+  return next
+}
+
+export async function waitForConnection(e) {
+  for (let i = 0; i < 30; i++) {
+    await wait(150)
+    const doctor = await e.cli(['doctor'])
+    if (doctor.ok) return doctor
+  }
+  assert.fail('Missing native connection after reloading the unpacked extension')
+}
+
 // Reproduce a local unpacked-extension update. Do not create a replacement
 // window to make a lost standby look like a successful recovery.
 export async function checkReload({ ctx, worker, e, click }) {
   const [page] = await Promise.all([ctx.waitForEvent('page'), click('prefs')])
   await page.locator('main').waitFor()
-  await preferences(page)
+  await page.locator('#preferences').waitFor()
   await page.locator('#automatic').check()
   await page.locator('#notify').uncheck()
   await page.locator('#taskMinutes').selectOption('0')
@@ -53,31 +101,9 @@ export async function checkReload({ ctx, worker, e, click }) {
       ]),
     )
   const original = await windows(worker)
-  // In a disposable profile only, reproduce the operator's actual reload
-  // click. Without Developer mode Chrome disables an unpacked extension.
-  const manager = await ctx.newPage()
-  await manager.goto('chrome://extensions/')
-  const developer = manager.locator('extensions-toolbar #devMode')
-  await developer.waitFor()
-  if (!(await developer.evaluate((el) => el.checked))) await developer.click()
-  const reload = manager
-    .locator('extensions-item')
-    .filter({ hasText: 'Tabnip' })
-    .locator('#dev-reload-button')
-  const [next] = await Promise.all([
-    ctx.waitForEvent('serviceworker', { timeout: 12000 }),
-    reload.click(),
-  ])
-  await manager.close()
-  await muteNotifications(next)
-  assert.equal(next.url(), worker.url())
-  let doctor
-  for (let i = 0; i < 30; i++) {
-    await wait(150)
-    doctor = await e.cli(['doctor'])
-    if (doctor.ok) break
-  }
-  assert.equal(doctor.ok, true)
+  const next = await reloadUnpacked(ctx, worker)
+  let doctor = await waitForConnection(e)
+  assert.equal(doctor.automaticScope, 'both')
   assert.equal(doctor.automatic, true)
   assert.equal(doctor.notifications, false)
   assert.equal(doctor.taskMinutes, 0)
@@ -111,10 +137,61 @@ export async function checkReload({ ctx, worker, e, click }) {
     (await e.cli(['start', 'https://internal.example/', 'Blocked after restart'])).code,
     'site_blocked',
   )
+  const task = await e.cli(['start', 'http://catalog.test:8080/reload', 'Read after reload'])
+  assert.equal(task.state, 'running')
+  assert.ok((await e.cli(['finish', task.task])).ok)
+  assert.deepEqual(await windows(next), original)
   assert.deepEqual(await next.evaluate(() => globalThis.notices), [])
   console.log(
     'Extension reload retained permission, mute and blocklist. Surviving standby:',
     doctor.prepared,
+  )
+
+  // In the isolated profile only, replace the old standby with a personal
+  // fixture page. Recovery must not inspect or navigate it, or run an old task.
+  const old = ctx
+    .pages()
+    .find((p) => p.url().startsWith(next.url().replace('worker.js', 'idle.html?slot=')))
+  assert.ok(old)
+  const personal = 'https://catalog.test/keep-me'
+  await old.goto(personal)
+  await old.evaluate(() => {
+    document.title = 'Keep this tab'
+  })
+  const failed = await e.cli(['start', 'https://mirror.test/before', 'No window'])
+  assert.equal(failed.state, 'approval')
+  assert.ok(!ctx.pages().some((p) => p.url().endsWith('/before')))
+  assert.ok((await e.cli(['stop', failed.task])).ok)
+  assert.equal((await e.cli(['doctor'])).automatic, true)
+  const settings = await ctx.newPage()
+  await settings.goto(next.url().replace('worker.js', 'options.html'))
+  const prepare = settings.locator('#window:enabled')
+  await prepare.click()
+  const dialog = settings.locator('#confirmation')
+  await dialog.waitFor()
+  assert.match(await dialog.innerText(), /保留原窗口和所有标签|all its tabs untouched/)
+  await settings.locator('#reject').click()
+  assert.equal((await e.cli(['doctor'])).prepared, false)
+  await prepare.click()
+  await dialog.waitFor()
+  await settings.locator('#continue').click()
+  await prepare.filter({ hasText: /^(关闭窗口|Close window)$/ }).waitFor()
+  await settings.close()
+  assert.equal((await e.cli(['doctor'])).prepared, true)
+  const afterRecovery = await windows(next)
+  assert.equal(afterRecovery.length, original.length + 1)
+  assert.deepEqual(
+    afterRecovery.filter(([id]) => original.some(([win]) => win === id)),
+    original,
+  )
+  const resumed = await e.cli(['start', 'https://mirror.test/after', 'After recovery'])
+  assert.equal(resumed.state, 'running')
+  assert.ok((await e.cli(['finish', resumed.task])).ok)
+  assert.equal(old.url(), personal)
+  assert.equal(await old.title(), 'Keep this tab')
+  assert.deepEqual(await windows(next), afterRecovery)
+  console.log(
+    'Missing standby: cancelled, safely recovered, kept the old window and auto-started without approval',
   )
 }
 
@@ -136,12 +213,15 @@ export async function checkStandby({
     await until('document.body.dataset.phase==="idle"')
     const zh = (await read('document.documentElement.lang')) === 'zh'
     assert.equal(
-      await read('document.querySelector("#heading").innerText'),
+      await read('document.querySelector("#empty").innerText'),
       zh ? '暂无后台任务' : 'No background tasks',
     )
-    assert.equal(await read('document.querySelector("#body p").innerText'), zh ? '已连接' : 'Connected')
+    assert.equal(
+      await read('document.querySelector("#connection").innerText'),
+      zh ? '已连接' : 'Connected',
+    )
     const actions = (await buttons()).map((b) => b.id).sort()
-    assert.deepEqual(actions, ['prefs', 'setupAutomatic'])
+    assert.deepEqual(actions, ['manage', 'prefs'])
     assert.ok(await read('!document.querySelector("#prepare, #panel details")'))
     if (filename) await shot(filename)
   }
@@ -166,11 +246,11 @@ export async function checkStandby({
     const control = page.locator('#window:enabled')
     // The handoff timing suite deliberately measures reuse of the same
     // window. window-lifecycle.mjs exercises the default auto-close path.
-    if (entry === 'setupAutomatic') {
-      await preferences(page)
+    if (entry === 'prefs') {
+      await page.locator('#preferences').waitFor()
       assert.ok(await page.locator('#autoCloseWindow').isChecked())
-      await page.locator('#autoCloseWindow').uncheck()
-      await commitSettings(page)
+      await usePerTaskApproval(page, true)
+      assert.equal((await e.cli(['doctor'])).automatic, false)
     }
     await control.filter({ hasText: label }).click()
     await control.filter({ hasText: /^(关闭窗口|Close window)$/ }).waitFor()
@@ -178,7 +258,7 @@ export async function checkStandby({
     await daily.bringToFront()
     assert.equal((await e.cli(['doctor'])).prepared, true)
   }
-  await manageWindow('setupAutomatic', /^(提前准备窗口|Prepare window now)$/)
+  await manageWindow('prefs', /^(提前准备窗口|Prepare window now)$/)
   const original = await getWindows()
   const task = original.find((w) => w.state === 'minimized')
   assert.ok(task)
@@ -205,7 +285,7 @@ export async function checkStandby({
   await popupOpen(normal.id, true)
   await idle('restored')
   assert.deepEqual((await getWindows()).find((w) => w.id === task.id).ids, task.ids)
-  await manageWindow('prefs', /^(收起|Minimize)$/)
+  await manageWindow('manage', /^(收起|Minimize)$/)
   assert.deepEqual(await getWindows(), original)
   await setWindow('normal')
   await checkWindow(true)
@@ -240,9 +320,10 @@ export async function inspectSettings({
   automatic,
   smoke,
   until,
+  read,
   shot: popupShot,
 }) {
-  const [page] = await Promise.all([ctx.waitForEvent('page'), click(smoke ? 'setupAutomatic' : 'prefs')])
+  const [page] = await Promise.all([ctx.waitForEvent('page'), click('manage')])
   await page.waitForURL(worker.url().replace('worker.js', 'options.html'))
   await page.locator('main').waitFor()
   assert.equal(
@@ -288,8 +369,9 @@ export async function inspectSettings({
   await popupOpen(optionsWindow)
   await click('prefs')
   await page.waitForFunction(async () => (await chrome.tabs.getCurrent()).active)
+  await page.locator('#preferences').waitFor()
+  assert.equal(page.url(), worker.url().replace('worker.js', 'options.html'))
   assert.equal(ctx.pages().filter((p) => p.url() === page.url()).length, 1)
-  await preferences(page)
   await page.locator('#advancedTab').click()
   for (const id of ['maxActions', 'waitSeconds', 'expectSeconds']) {
     const input = page.locator('#' + id)
@@ -323,6 +405,7 @@ export async function inspectSettings({
       popupOpen,
       click,
       until,
+      read,
       popupShot,
     })
   assert.deepEqual(((await worker.evaluate(() => chrome.permissions.getAll())).origins ?? []).sort(), [
@@ -351,6 +434,7 @@ async function autoChecks({
   popupOpen,
   click,
   until,
+  read,
   popupShot,
 }) {
   await preferences(page, true)
@@ -451,7 +535,20 @@ async function autoChecks({
   await page.locator('#window').click()
   await saved()
   assert.equal((await e.cli(['doctor'])).prepared, false)
-  await groupChecks({ ctx, worker, e, popupOpen, click, until, popupShot, rules, daily, out, page })
+  await groupChecks({
+    ctx,
+    worker,
+    e,
+    popupOpen,
+    click,
+    until,
+    read,
+    popupShot,
+    rules,
+    daily,
+    out,
+    page,
+  })
   await preferences(page, true)
   await page.locator('#blocked button').first().click()
   assert.equal(await page.locator('#blocked li').count(), 1)
@@ -469,6 +566,7 @@ async function groupChecks({
   popupOpen,
   click,
   until,
+  read,
   popupShot,
   rules,
   daily,
@@ -572,14 +670,28 @@ async function groupChecks({
   for (let n = 0; n < 40 && (await e.cli(['status', id])).state !== 'manual'; n++) await wait(30)
   await popupOpen(regular, true)
   async function act(task, op) {
-    const selector = `.tile[data-task="${task}"] [data-op="${op}"]`
+    const selector = `.tile[data-task="${task}"] .controls > [data-op="${op}"]`
     await until(`!!document.querySelector('${selector}:enabled')`)
     await click(op, task)
   }
   await until(
-    'document.querySelectorAll(".tile").length===3 && !!document.querySelector("[data-op=take]")',
+    'document.querySelectorAll(".tile").length===3 && !!document.querySelector(".controls > [data-op=take]")',
   )
   await popupShot('groups')
+  assert.equal(await read('document.querySelectorAll(".tile .favicon").length'), 3)
+  assert.equal(await read('document.querySelector(".tile .agent")'), null)
+  for (const other of others) {
+    await act(other, 'more')
+    await until('!!document.querySelector(".task-menu:popover-open")')
+    assert.ok(
+      await read(`(() => {
+      const m = document.querySelector('.task-menu:popover-open')
+      const r = m.getBoundingClientRect()
+      return m.closest('.tile').dataset.task === "${other}" && r.y >= 0 && r.bottom <= innerHeight
+    })()`),
+    )
+    await act(other, 'more')
+  }
   await act(id, 'take')
   for (let n = 0; n < 50 && (await e.cli(['status', id])).state !== 'human'; n++) await wait(30)
   await wait(250)

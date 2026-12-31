@@ -50,6 +50,15 @@ export async function xAccountChecks({ ctx, e, click, until, popupOpen }) {
   await popupOpen()
   const { task, state } = await e.cli(['start', url, 'Check account choices', '--interact'])
   assert.equal(state, 'approval')
+  const competing = await e.cli([
+    'start',
+    'https://www.twitter.com/account-test',
+    'Other account',
+    '--interact',
+  ])
+  assert.equal(competing.code, 'busy', JSON.stringify(competing))
+  assert.deepEqual(competing.issues, ['shared_session'])
+  assert.equal(competing.task, undefined)
   await until(`!!document.querySelector('.tile[data-task="${task}"] [data-op=approve]:enabled')`)
   await click('approve', task)
   const cli = (op, ...args) => e.cli([op, task, ...args])
@@ -88,6 +97,13 @@ export async function xAccountChecks({ ctx, e, click, until, popupOpen }) {
     ['expect', { control: 'Post text', role: 'textbox' }, 3],
   ])
   assert.equal(compose.outcome, 'ready', JSON.stringify(compose))
+  const field = (await cli('refs', 'Post text')).controls[0].ref
+  await page.locator('#current').evaluate((node) => {
+    node.textContent = '@first'
+  })
+  assert.equal((await cli('field', field)).code, 'stale')
+  assert.equal((await e.cli(['fill', task, field, 'wrongowner'], 'Never write this')).code, 'stale')
+  assert.equal(await page.locator('textarea').inputValue(), '')
   assert.equal((await cli('status')).submission, undefined)
   assert.equal((await cli('finish')).kept, false)
 }

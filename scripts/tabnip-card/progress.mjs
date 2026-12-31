@@ -57,6 +57,22 @@ export function run(args, body) {
   })
 }
 
+// Project only consecutive groups of completed actions. The ordinal is the
+// first step in a group, so missed polls do not invent or lose repetitions.
+function recentSteps(runs, { count, latest }) {
+  if (!positive(count) || !latest || !Array.isArray(runs) || !runs.length || runs.length > 5) return
+  const safe = []
+  for (const run of runs) {
+    if (!Array.isArray(run) || run.length !== 2) return
+    const [first, op] = run
+    const previous = safe.at(-1)
+    if (!positive(first) || first > count || !steps.has(op)) return
+    if (previous && (previous[0] >= first || previous[1] === op)) return
+    safe.push([first, op])
+  }
+  if (safe.at(-1)[1] === latest) return safe
+}
+
 function fields(view, info) {
   const card = info.card
   if (!card || typeof card !== 'object') return { phase: 'upgrade' }
@@ -70,6 +86,8 @@ function fields(view, info) {
     if (motions.has(card.activity)) state.activity = card.activity
     if (steps.has(card.latest)) state.latest = card.latest
     if (positive(card.count)) state.count = card.count
+    const recent = recentSteps(card.recent, state)
+    if (recent) state.recent = recent
     const p = card.progress
     if (positive(p?.step) && positive(p.total) && p.step <= p.total && batch.has(p.op))
       state.progress = { step: p.step, total: p.total, op: p.op }
@@ -201,6 +219,8 @@ export function progressCards(invoke = run) {
       const state = member.terminal ? { phase: member.terminal } : project(member, userInterface, info)
       delete state.session
       delete state.intervalMs
+      // A multi-task view is a compact roster, not a shared activity log.
+      if (total > 1) delete state.recent
       tasks.push({ index, ...state })
     }
     // Bound historical detail while retaining every live task and the true

@@ -24,7 +24,6 @@ import {
 import {
   allowsRole,
   boundedText,
-  displayValue,
   evidence,
   evidenceKind,
   type Expectation,
@@ -56,6 +55,7 @@ import {
   type Reply,
   type Request,
   type Snapshot,
+  type CardRun,
   type Step,
   type Task,
 } from './protocol.js'
@@ -64,6 +64,7 @@ interface Hooks {
   limits?(): Limits
   minimizeOnReturn?(): boolean
   access?(target: URL): 'auto' | 'ask' | 'attention' | 'blocked'
+  sessionBusy?(origin: string): boolean
   save(task: Task | undefined): Promise<void>
   record?(task: Task, step: Step): void
   returnReceipt?(task: Task, ticket: string): void
@@ -183,6 +184,7 @@ export class Driver {
   // Display counters are per driver, never persisted or copied from the page.
   private latest?: Step
   private count = 0
+  private recent: CardRun[] = []
   private deadline?: Timer
   private animation?: Timer
   private fence = 0
@@ -305,8 +307,12 @@ export class Driver {
   private record(t: Task, step: Step) {
     if (t !== this.task) return
     if (!['pause', 'take', 'give', 'resume'].includes(step)) {
-      this.latest = step
       this.count++
+      if (step !== this.latest) {
+        this.latest = step
+        this.recent.push([this.count, step])
+        if (this.recent.length > 5) this.recent.shift()
+      }
     }
     this.hooks.record?.(t, step)
   }
@@ -374,6 +380,7 @@ export class Driver {
                     activity: motionFor(t),
                     latest: this.latest,
                     count: this.count,
+                    recent: this.recent.slice(),
                     progress: this.progress,
                     preview: this.cardPreview(t),
                   }
@@ -712,6 +719,15 @@ export class Driver {
           ? { ...message, op: 'receipt', args: { detail: 'terminal', ref: message.args.ref } }
           : message
     const task = this.task
+    // A recovered session or a takeover in a second tab can also be a
+    // competing writer. Reads, status, return and cleanup remain available.
+    if (
+      task?.interact &&
+      task.grant === raw.grant &&
+      this.hooks.sessionBusy?.(task.origin) &&
+      ['batch', 'click', 'enter', 'hover', 'fill', 'select', 'scroll', 'open', 'upload'].includes(raw.op)
+    )
+      return Promise.resolve({ ...fail('busy'), issues: ['shared_session'] })
     const writes = task?.actions.length
     // Only the first frame reserves an action. Subsequent frames of that
     // same transfer must still record rejection, loss or completion.
@@ -1261,6 +1277,7 @@ export class Driver {
       }
       const page = result.page
       if (!page) return fail('unknown')
+      if (result.unreadable) return { ...fail(result.unreadable), issues: result.issues }
       if (!offset && !result.filteredOut && !page.text && !page.controls.length && !page.truncated)
         return fail(result.visibility === 'hidden' ? 'hidden_page' : 'empty_page')
       // An inspection during verify exports no reusable action references.
@@ -1355,6 +1372,10 @@ export class Driver {
           if (name !== undefined && !safeAgentName(name)) return answer(fail('request'))
           const mode = this.hooks.access?.(dest) ?? 'ask'
           if (mode === 'blocked') return answer(fail('site_blocked'))
+          // There is no await between this check and reserving this.task.
+          // Concurrent starts, including pending approvals, cannot both win.
+          if (interact && this.hooks.sessionBusy?.(dest.origin))
+            return answer({ ...fail('busy'), issues: ['shared_session'] })
           const started = Date.now()
           const options = this.limits
           const t: Task = {
@@ -1374,6 +1395,7 @@ export class Driver {
           }
           this.count = 0
           this.latest = undefined
+          this.recent = []
           this.startUrl = dest.href
           this.task = t
           this.expireAt(t)
@@ -1471,9 +1493,9 @@ export class Driver {
             this.show(t, motion)
             const result = await this.readPage(t, raw, offset, options, guard, latest)
             guard()
-            if (typeof result === 'string') {
+            if ('empty' in result) {
               this.show(t)
-              return answer({ ...this.status(), ...fail(result) })
+              return answer({ ...this.status(), ...fail(result.empty), issues: result.issues })
             }
             if (result.code === 'stale') {
               this.show(t)
@@ -1557,32 +1579,45 @@ export class Driver {
     const end = Math.min(latest, started + this.pageBudget)
     const forAction = raw.id === this.batching && raw.args.forAction === true
     const expected = forAction && isExpectation(raw.args.expected) ? raw.args.expected : undefined
+    const target = t.page
     let controlsOnly = options.controlsOnly
+    let lastHidden: string | undefined
+    let renderIssue: NonNullable<PageOutput['issues']>[number] | undefined
+    let selectedRead: (PageOutput & { documentId: string }) | undefined
     let backoff: number = protocolLimits.readRetryMs
+    const observe = () =>
+      this.pages.execute(
+        target,
+        {
+          mode: 'read',
+          origin: t.origin,
+          view: random(8),
+          offset,
+          viewport: raw.args.viewport === true,
+          expected,
+          ...options,
+          controlsOnly,
+          matchLabel:
+            forAction && typeof raw.args.matchLabel === 'string' ? raw.args.matchLabel : undefined,
+          forAction,
+        },
+        guard,
+      )
     for (;;) {
       const loads = this.loads
-      let empty: 'hidden_page' | 'empty_page' | undefined
+      let empty: 'hidden_page' | 'empty_page' | PageOutput['unreadable']
+      let issues: PageOutput['issues']
       try {
-        const result = await this.pages.execute(
-          t.page,
-          {
-            mode: 'read',
-            origin: t.origin,
-            view: random(8),
-            offset,
-            viewport: raw.args.viewport === true,
-            expected,
-            ...options,
-            controlsOnly,
-            matchLabel:
-              forAction && typeof raw.args.matchLabel === 'string' ? raw.args.matchLabel : undefined,
-            forAction,
-          },
-          guard,
-        )
+        const result = selectedRead ?? (await observe())
+        selectedRead = undefined
         guard()
         const page = result.page
-        if (
+        if (result.unreadable) {
+          // A modal or its frame can be replaced while loading. Give it the
+          // same retry budget as an empty page, even with a hidden picker.
+          empty = result.unreadable
+          issues = result.issues
+        } else if (
           !result.ok ||
           !page ||
           offset ||
@@ -1595,15 +1630,39 @@ export class Driver {
           return result
         // A successful observation means the main document is ready. Do
         // not confuse a hidden or empty document with a pending navigation.
-        if (!forAction || (!controlsOnly && result.visibility))
+        if (!empty && (!forAction || (!controlsOnly && result.visibility)))
           empty = result.visibility === 'hidden' ? 'hidden_page' : 'empty_page'
         if (forAction) controlsOnly = false
+        // Only a repeatedly empty, hidden document gets one short opportunity
+        // to paint. Never select for missing filters, dialogs or write retries.
+        if (empty === 'hidden_page') {
+          if (
+            lastHidden === result.documentId &&
+            !renderIssue &&
+            this.pages.render &&
+            !t.pendingSubmission &&
+            !t.pendingUpload &&
+            end - Date.now() > protocolLimits.readRetryMs
+          ) {
+            renderIssue = 'needs_preview'
+            renderIssue = await this.pages.render(target, t.origin, guard, async () => {
+              await this.delay(protocolLimits.readRetryMs, loads, generation)
+              guard()
+              if (Date.now() < end) selectedRead = await observe()
+            })
+            guard()
+            if (selectedRead) continue
+          }
+          lastHidden = result.documentId
+          if (renderIssue) issues = ['background', renderIssue]
+        } else lastHidden = undefined
       } catch (e) {
         if (why(e) !== 'loading') throw e
+        lastHidden = undefined
       }
       const left = end - Date.now()
       if (left <= 0) {
-        if (empty) return empty
+        if (empty) return { empty, issues } as const
         throw new Unsafe('loading')
       }
       if (motionFor(t) !== 'loading') this.show(t, 'loading')
@@ -1930,7 +1989,13 @@ export class Driver {
     }
     if (!result.ok || (receipt && !receipt.confirmed)) {
       this.show(t)
-      return { ...this.status(), ...tags, ...mouse, ...fail(result.code ?? 'unconfirmed') }
+      return {
+        ...this.status(),
+        ...tags,
+        ...mouse,
+        ...(result.issues ? { issues: result.issues } : {}),
+        ...fail(result.code ?? 'unconfirmed'),
+      }
     }
     if (op === 'scroll' && result.scroll && !scrolled(result.scroll)) {
       this.show(t)
@@ -2058,17 +2123,13 @@ export class Driver {
     const checkSubmission =
       submission && (resume || (batch && evidence(expected) && 'submitted' in expected))
     if (!validLimit('expectSeconds', seconds)) return fail('request')
-    const label =
-      typeof expected === 'string' ? expected : expected && 'control' in expected ? expected.control : ''
     const unmatched = checkSubmission
       ? 'submitted'
       : upload
         ? 'uploaded'
         : evidence(expected)
           ? evidenceKind(expected)
-          : displayValue(label) && !/(?:https?:\/\/|www\.|@|[?#]\S*=)/iu.test(label)
-            ? expected
-            : '[redacted]'
+          : expected
     // A standalone check did not know what to look for before dispatch.
     // A truncated baseline cannot establish that the text is new.
     if (!batch && !resume) {

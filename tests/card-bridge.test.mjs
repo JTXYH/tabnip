@@ -37,7 +37,7 @@ const accept = ({ session, round, button }) => ({ session, round, button })
 const tasks = [
   ['tools/list', {}],
   ['resources/list', {}],
-  ['resources/read', { uri: 'ui://tabnip/progress-v6.html' }],
+  ['resources/read', { uri: 'ui://tabnip/progress-v8.html' }],
 ]
 const rpc = (calls, server = 'scripts/tabnip-card/mcp.mjs') =>
   execFileSync(process.execPath, [server], {
@@ -82,6 +82,11 @@ test('only progress is model visible, with no browser command or network access'
   )
   assert.equal(resources.result.resources[0].uri, show._meta.ui.resourceUri)
   assert.equal(resource.result.contents[0].uri, show._meta.ui.resourceUri)
+  assert.deepEqual(resource.result.contents[0]._meta['openai/ui'], {
+    availableDisplayModes: ['inline'],
+    preferredDisplayMode: 'inline',
+  })
+  assert.doesNotMatch(resource.result.contents[0].text, /request-display-mode|requestDisplayMode/)
   assert.match(resource.result.contents[0].text, /tn-bookpaws/)
   assert.match(resource.result.contents[0].text, /prefers-reduced-motion/)
   assert.deepEqual(resource.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] })
@@ -115,7 +120,7 @@ test('an already running v2 server can render the packaged cat without an extens
 })
 
 test('restored progress cards can still load, other resource paths stay closed', () => {
-  const legacy = [2, 3, 4, 5].map((version) => `ui://tabnip/progress-v${version}.html`)
+  const legacy = [2, 3, 4, 5, 6, 7].map((version) => `ui://tabnip/progress-v${version}.html`)
   const results = rpc([
     ...legacy.map((uri) => ['resources/read', { uri }]),
     ['resources/read', { uri: 'file:///bad' }],
@@ -123,6 +128,7 @@ test('restored progress cards can still load, other resource paths stay closed',
   for (const [i, uri] of legacy.entries()) {
     const card = results[i].result.contents[0]
     assert.equal(card.uri, uri)
+    assert.deepEqual(card._meta['openai/ui'].availableDisplayModes, ['inline'])
     assert.match(card.text, /tn-cat/)
   }
   assert.equal(results.at(-1).error.code, -32602)
@@ -154,6 +160,59 @@ test('only allowlisted activity and real batch progress are returned', async () 
   })
   const next = await f.call('state', bound(state))
   assert.deepEqual(Object.keys(next).sort(), ['intervalMs', 'phase', 'round', 'session'])
+})
+test('recent activity only accepts bounded ordered action runs matching the latest counted step', async () => {
+  const f = mock()
+  const valid = [
+    [1, 'open'],
+    [2, 'read'],
+  ]
+  f.info.card.recent = valid
+  const state = await f.call('show', { task })
+  assert.deepEqual(state.recent, valid)
+  assert.notEqual(state.recent, valid)
+  for (const recent of [
+    undefined,
+    null,
+    {},
+    [],
+    [null],
+    [[0, 'read']],
+    [[4, 'read']],
+    [[1.5, 'read']],
+    [[1, 'read', 'private']],
+    [
+      [1, 'private'],
+      [2, 'read'],
+    ],
+    [[1, 'fill']],
+    [
+      [2, 'fill'],
+      [1, 'read'],
+    ],
+    [
+      [1, 'fill'],
+      [1, 'read'],
+    ],
+    [
+      [1, 'read'],
+      [3, 'read'],
+    ],
+    [
+      [1, 'read'],
+      [2, 'click'],
+      [3, 'fill'],
+      [4, 'expect'],
+      [5, 'click'],
+      [6, 'read'],
+    ],
+  ]) {
+    f.info.card.recent = recent
+    f.info.card.count = recent?.length === 6 ? 6 : 3
+    const next = await f.call('state', bound(state))
+    assert.equal(next.recent, undefined)
+    assert.doesNotMatch(JSON.stringify(next), /private/)
+  }
 })
 test('only app refreshes issue a one-use preview for the bound task, round and native grant', async () => {
   const f = mock({ ...base, card: { preview: secret, handoff: secret } })

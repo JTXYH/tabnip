@@ -169,9 +169,10 @@ private struct Manager: View {
   private var health: Installation? { current?.health }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    VStack(alignment: .leading, spacing: 12) {
       if tab == .connection {
         overview
+        Divider()
         if let state = current {
           if !installed || replacing {
             enrollment
@@ -196,6 +197,7 @@ private struct Manager: View {
           .font(.callout).foregroundStyle(failed ? Color.red : Color.secondary)
           .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
       }
+      Divider()
       HStack {
         Button {
           run(.inspect)
@@ -210,6 +212,7 @@ private struct Manager: View {
           }
         }
         .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
         .keyboardShortcut("r")
         Spacer()
         Button(text("退出 Tabnip", "Quit Tabnip")) {
@@ -221,9 +224,12 @@ private struct Manager: View {
         .help(text("退出管理应用，Chrome 任务继续运行。", "Quit the manager and keep Chrome tasks running."))
         .accessibilityIdentifier("quitManager")
       }
+      .font(.system(size: 12, weight: .medium))
+      .frame(minHeight: 22)
     }
-    .padding(.horizontal, 22).padding(.vertical, 18)
+    .padding(.horizontal, 20).padding(.vertical, 14)
     .frame(width: usesChinese ? 472 : 528, alignment: .topLeading)
+    .background(Color(nsColor: .textBackgroundColor))
     .disabled(pending)
     .toolbar {
       ToolbarItem(placement: .primaryAction) {
@@ -265,20 +271,15 @@ private struct Manager: View {
     .alert(item: $prompt, content: confirmation)
   }
 
-  private enum LinkStatus: String {
-    case checking = "ellipsis.circle.fill"
-    case setup = "link.circle.fill"
-    case waiting = "clock.fill"
-    case connected = "checkmark.circle.fill"
-    case warning = "exclamationmark.circle.fill"
-    case unavailable = "xmark.circle.fill"
+  private enum LinkStatus {
+    case checking, setup, waiting, connected, warning, unavailable
 
     var color: Color {
       switch self {
       case .checking: .secondary
       case .setup: .accentColor
       case .waiting, .warning: .orange
-      case .connected: .green
+      case .connected: Color(red: 0.05, green: 0.60, blue: 0.39)
       case .unavailable: .red
       }
     }
@@ -333,8 +334,8 @@ private struct Manager: View {
         count > 0
         ? text("正在处理 \(count) 个任务", "\(count) active " + (count == 1 ? "task" : "tasks"))
         : health?.prepared == true
-          ? text("任务窗口已就绪。", "The task window is ready.")
-          : text("开始任务时会自动准备窗口。", "Tabnip prepares the window when a task starts.")
+          ? text("任务窗口已就绪", "Task window ready")
+          : text("暂无后台任务", "No background tasks")
       return (text("Chrome 已连接", "Chrome connected"), detail, .connected)
     }
     if online {
@@ -351,49 +352,34 @@ private struct Manager: View {
     )
   }
 
-  // Read the installed app's icon once. Chrome may not be installed during setup.
-  private static let chromeIcon = NSWorkspace.shared.urlForApplication(
-    withBundleIdentifier: "com.google.Chrome"
-  ).map { NSWorkspace.shared.icon(forFile: $0.path) }
-
   private var overview: some View {
     let (title, detail, status) = summary
-    let line = Capsule().fill(status.color.opacity(0.42)).frame(width: 28, height: 2)
-    return VStack(spacing: 9) {
-      HStack(spacing: 5) {
-        Image(nsImage: NSApplication.shared.applicationIconImage)
-          .resizable().frame(width: 64, height: 64)
-        line
-        Image(systemName: status.rawValue)
-          .font(.system(size: 21, weight: .medium))
-          .foregroundStyle(status.color)
-        line
-        if let icon = Self.chromeIcon {
-          Image(nsImage: icon).resizable().frame(width: 64, height: 64)
-        } else {
-          Image(systemName: "globe").font(.system(size: 44))
-            .foregroundStyle(.secondary).frame(width: 64, height: 64)
+    return HStack(spacing: 12) {
+      Image(nsImage: NSApplication.shared.applicationIconImage)
+        .resizable().frame(width: 48, height: 48)
+        .overlay(alignment: .bottomTrailing) {
+          Circle().fill(status.color).frame(width: 10, height: 10)
+            .background(Circle().fill(Color(nsColor: .textBackgroundColor)).padding(-2))
+            .padding(3)
         }
-      }
-      .accessibilityHidden(true)
-      VStack(spacing: 5) {
-        Text(title).font(.title.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title).font(.system(size: 17, weight: .semibold)).accessibilityAddTraits(.isHeader)
         if !detail.isEmpty {
-          Text(detail).foregroundStyle(.secondary).lineSpacing(2)
+          Text(detail).font(.system(size: 13)).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
       }
     }
-    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.bottom, 4)
+    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
   }
 
   private struct RowLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
-      HStack(spacing: 8) {
-        configuration.icon.frame(width: 18).foregroundStyle(Color.accentColor)
-        configuration.title
-      }
-      .font(.body)
+      HStack(spacing: 10) {
+        configuration.icon.font(.system(size: 14)).frame(width: 18).foregroundStyle(.secondary)
+        configuration.title.font(.system(size: 13, weight: .medium))
+      }.frame(minHeight: 22)
     }
   }
 
@@ -401,9 +387,7 @@ private struct Manager: View {
     VStack(alignment: .leading, spacing: 10, content: content)
       .labelStyle(RowLabelStyle())
       .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, 14).padding(.vertical, 12)
-      .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 14))
-      .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.quaternary))
+      .padding(.vertical, 1)
   }
 
   private var extensionRow: some View {
@@ -441,7 +425,7 @@ private struct Manager: View {
             message = ""
             suggestExport()
           }.disabled(!canEdit)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 26)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 28)
       }
     }
   }
@@ -590,10 +574,11 @@ private struct Manager: View {
         }.labelsHidden().fixedSize()
       }
     }.toggleStyle(.switch).controlSize(.small)
+    Divider()
     group {
       HStack {
         Label(text("本机程序", "Local bridge"), systemImage: "desktopcomputer")
-        Text(version).foregroundStyle(.secondary)
+        Text(version).font(.callout).monospacedDigit().foregroundStyle(.secondary)
         Spacer()
         if installed {
           Button(text("更新本机程序", "Update Bridge")) { run(.install(registered)) }.disabled(!canEdit)
@@ -603,8 +588,8 @@ private struct Manager: View {
       }
       if installed {
         if online {
-          Text(disconnectHint).foregroundStyle(.secondary).font(.callout).fixedSize(
-            horizontal: false, vertical: true)
+          Text(disconnectHint).foregroundStyle(.secondary).font(.callout)
+            .fixedSize(horizontal: false, vertical: true).padding(.leading, 28)
         }
         HStack {
           Text(
@@ -621,9 +606,10 @@ private struct Manager: View {
           } label: {
             Image(systemName: "folder")
           }
+          .buttonStyle(.borderless).foregroundStyle(.secondary)
           .help(text("在访达中显示", "Reveal in Finder")).accessibilityLabel(
             text("显示本机程序", "Show local bridge"))
-        }
+        }.padding(.leading, 28)
         Divider()
         DisclosureGroup(text("重置配对", "Reset Pairing"), isExpanded: $resetting) {
           VStack(alignment: .leading, spacing: 8) {
@@ -642,10 +628,14 @@ private struct Manager: View {
                     || current?.profiles.contains(profileToReset) == true)
             }
           }.padding(.top, 6)
-        }
+        }.padding(.leading, 16)
         Divider()
-        Button(text("卸载 Tabnip…", "Uninstall Tabnip…"), role: .destructive) { prompt = .remove }
-          .buttonStyle(.borderless).disabled(!canEdit)
+        Button(role: .destructive) {
+          prompt = .remove
+        } label: {
+          Label(text("卸载 Tabnip…", "Uninstall Tabnip…"), systemImage: "trash")
+        }
+        .buttonStyle(.borderless).disabled(!canEdit)
       }
     }
   }

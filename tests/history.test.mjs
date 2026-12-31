@@ -49,12 +49,12 @@ test('activity is memory-only until completion, bounded and reconstructed from a
   assert.equal(first.domain, 'shop.test')
   assert.equal(first.last, 'read')
   assert.equal(first.name, 'Check prices')
-  assert.equal(latest.name, undefined)
+  assert.equal(latest.name, '123456789')
   assert.ok(!('steps' in first))
   assert.equal(log.lookup(first.key).length, maxSteps)
   assert.doesNotMatch(
     JSON.stringify(writes),
-    /0123456789ab|aaaaaaa|123456789|private|chrome-extension|https:|9000|summary|title|grant|actions/,
+    /0123456789ab|aaaaaaa|private|chrome-extension|https:|9000|summary|title|grant|actions/,
   )
 })
 

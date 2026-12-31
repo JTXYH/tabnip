@@ -63,7 +63,7 @@ export async function fixture(t, page = 'popup') {
   }
   await import(`../dist/extension/${page}.js?${encodeURIComponent(t.name)}`)
   const get = (id) => document.getElementById(id)
-  const fire = (element) => handlers.get(element)({ isTrusted: true })
+  const fire = (element) => handlers.get(element)({ isTrusted: true, currentTarget: element })
   const trigger = (id) => fire(get(id))
   const state = (tasks, extra = {}, type = 'state') =>
     receive({

@@ -1,9 +1,16 @@
 import { ActivityList } from './activity-list.js'
 import { Metrics } from './metrics.js'
 import { Preferences } from './preferences.js'
-import { click, el, explain, localize, notice, tr } from './options-ui.js'
+import { click, confirmAction, el, explain, localize, notice, tr } from './options-ui.js'
 import type { SettingsState } from './protocol.js'
 
+// Always connect from the canonical options URL, including when opened by the gear.
+function settingsRequested() {
+  if (document.location.hash !== '#settings') return false
+  document.defaultView!.history.replaceState(null, '', chrome.runtime.getURL('options.html'))
+  return true
+}
+let openPreferences = settingsRequested()
 const port = chrome.runtime.connect({ name: 'settings' })
 let current: SettingsState | undefined
 let selected = false
@@ -50,7 +57,17 @@ function visibilityChanged() {
   if (!visible) preferences.cancelLoad()
   port.postMessage({ op: 'observe', visible, expanded: list.expanded })
   metrics.update(current, observing)
+  if (visible && openPreferences) {
+    openPreferences = false
+    preferences.show()
+  }
 }
+
+document.defaultView!.addEventListener('hashchange', () => {
+  if (!settingsRequested()) return
+  if (observing) preferences.show()
+  else openPreferences = true
+})
 
 let sizeRequest = 0
 async function storageSize() {
@@ -101,6 +118,20 @@ port.onMessage.addListener((msg) => {
     case 'controlled':
       list.controlled()
       if (msg.code) error(msg.code)
+      break
+    case 'windowRecovery':
+      pending = false
+      if (current) render(current)
+      if (observing && !current?.busy)
+        confirmAction(
+          tr('重新准备任务窗口？', 'Prepare a new task window?'),
+          tr(
+            '原窗口已没有待命页。Tabnip 会保留原窗口和所有标签，在后台新建一个空的任务窗口。',
+            'The original standby page is missing. Tabnip will leave that window and all its tabs untouched and prepare a new empty window in the background.',
+          ),
+          tr('重新准备', 'Prepare new window'),
+          () => edit({ op: 'recoverWindow', token: msg.token }),
+        )
       break
     case 'disconnectPlan':
       pending = false

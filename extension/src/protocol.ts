@@ -137,6 +137,8 @@ export type Step =
   | 'give'
   | 'resume'
 export type RecordedStep = [time: number, kind: Step]
+// Start of a consecutive run, never a timestamp or page-provided text.
+export type CardRun = [first: number, kind: Step]
 export interface TaskLabel {
   name?: string
   agent?: string
@@ -322,12 +324,53 @@ export interface TagReceipt {
   unconfirmed?: string[]
 }
 // Private extension-to-host data for an explicit terminal read only.
-// Host consumes canvas pixels locally and only returns redacted text.
+// The host consumes canvas pixels locally and returns only the recognized text.
 export type TerminalFrame =
   | { source: 'rows' | 'accessibility'; text: string; truncated: boolean }
   | { source: 'canvas'; bits: string; width: number; height: number; truncated: boolean }
 
+// Only fixed categories from the isolated script. Never include DOM, selectors,
+// prompt text, field values, addresses or identifiers in failure diagnostics.
+export type PageIssue =
+  | 'background'
+  | 'needs_preview'
+  | 'preview_in_use'
+  | 'handoff_in_use'
+  | 'foreground_busy'
+  | 'shared_session'
+  | 'hidden_focus'
+  | 'dialog_hidden'
+  | 'dialog_parent_hidden'
+  | 'dialog_exposed'
+  | 'dialog_focused'
+  | 'aria_modal'
+  | 'editor_exposed'
+  | 'editor_focused'
+  | 'editor_hidden'
+  | 'editor_parent_hidden'
+  | 'editor_in_dialog'
+  | 'editor_in_overlay'
+  | 'overlay_hidden'
+  | 'overlay_parent_hidden'
+  | 'overlay_controls'
+  | 'overlay_backdrop'
+  | 'code_editor'
+  | 'frame'
+  | 'offscreen'
+  | 'covered'
+  | 'focus_moved'
+  | 'not_editable'
+  | 'nested_editor'
+  | 'nested_control'
+  | 'protected_region'
+  | 'empty_paragraph'
+  | 'sibling_widget'
+  | 'selection_unavailable'
+  | 'input_cancelled'
+  | 'edit_rejected'
+
 export interface Reply extends TagReceipt, MouseInput {
+  issues?: PageIssue[]
   outcome?: OperationPhase
   steps?: OperationStep[]
   lastOperation?: Checkpoint
@@ -369,7 +412,14 @@ export interface Reply extends TagReceipt, MouseInput {
   expiresAt?: number | null
   maxActions?: number
   card?:
-    | { activity: Motion; latest?: Step; count: number; progress?: BatchProgress; preview?: string }
+    | {
+        activity: Motion
+        latest?: Step
+        count: number
+        recent?: CardRun[]
+        progress?: BatchProgress
+        preview?: string
+      }
     | { handoff?: string }
 }
 export interface Request {
@@ -410,6 +460,7 @@ export interface PopupTask extends Pick<
   motion: Motion
   path?: string
   waiting?: boolean
+  needsWindow?: boolean
 }
 export interface PopupState {
   tasks: PopupTask[]
@@ -574,7 +625,7 @@ export function boundedText(s: unknown, size: number): s is string {
   )
 }
 
-// Do not apply display redaction rules to text the caller supplies to a field.
+// A field value can include any user-provided text.
 export function safeValue(value: unknown): value is string {
   return typeof value === 'string'
 }
@@ -621,15 +672,6 @@ export function tagReceipt(value: unknown, result: TagReceipt, commit: unknown, 
   return { tags, confirmed }
 }
 
-export function displayValue(value: unknown): value is string {
-  return (
-    boundedText(value, 256) &&
-    !/(?:\b(?:bearer|basic)\s|[a-z0-9_-]{32,}|\b\d{6,}\b|passw(?:or)?d|(?:token|secret|api.?key)\s*[:=：]|密码|密钥|验证码)/i.test(
-      value,
-    )
-  )
-}
-
 // The full origin is the task boundary. Route names do not describe the action.
 export function safeNavigation(value: unknown, origin: string): boolean {
   return validUrl(value)?.origin === origin
@@ -641,10 +683,5 @@ export function integer(value: unknown, min: number, max: number): value is numb
 
 export const fail = (code: string): Reply => ({ ok: false, code })
 export function safeSummary(value: unknown): value is string {
-  return (
-    boundedText(value, 96) &&
-    !/(?:[a-z]+:\/\/|www\.|@|(?:passw(?:or)?d|token|secret|key|密码|密钥|验证码)\s*[:=：]|[a-z0-9_-]{32,})/i.test(
-      value,
-    )
-  )
+  return boundedText(value, 96)
 }

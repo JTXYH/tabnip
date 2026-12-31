@@ -33,6 +33,20 @@ test('settings use the popup owner when no regular Chrome window reports focus',
   assert.deepEqual(calls, [['create', { windowId: owner.id, url, active: true }]])
 })
 
+test('the gear opens preferences in a new or existing dashboard in the owner window', async (t) => {
+  const { calls, owner, reserved, url } = fixture(t)
+  await openSettings(reserved.id, true)
+  chrome.runtime.getContexts = async () => [
+    { frameId: 0, tabId: 20, windowId: reserved.id, documentUrl: url },
+    { frameId: 0, tabId: 30, windowId: owner.id, documentUrl: url },
+  ]
+  await openSettings(reserved.id, true)
+  assert.deepEqual(calls, [
+    ['create', { windowId: owner.id, url: url + '#settings', active: true }],
+    ['update', 30, { active: true, url: url + '#settings' }],
+  ])
+})
+
 test('settings cannot be added to a task, minimized or incognito window', async (t) => {
   const { calls, owner, other, reserved } = fixture(t)
   reserved.state = 'normal'

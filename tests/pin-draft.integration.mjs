@@ -89,10 +89,13 @@ for (const outcome of ['uploaded', 'failed']) {
     assert.equal(read.pin.asset.status, 'preview')
     assert.equal(read.pin.description.value, 'Fold one\n\nFold two')
     assert.equal(read.pin.altText.value, 'Blue boat')
-    assert.equal(read.pin.destination.status, 'present')
+    assert.deepEqual(read.pin.destination, {
+      status: 'value',
+      value: 'https://example.test/?key=private',
+    })
     assert.doesNotMatch(
       JSON.stringify(read),
-      /private|sig=|pinDraft|pinObject|pinAssetDigest|original-account/,
+      /private-draft|private\.png|sig=|pinDraft|pinObject|pinAssetDigest|original-account/,
     )
     assert.equal((await cmd('status')).upload, 'unknown')
     page.output.textContent = rejected ? '图片上传失败' : 'Upload complete'

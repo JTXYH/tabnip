@@ -57,7 +57,7 @@ To measure an existing packaged binary, use `TABNIP_PACKAGE=1 IDLE_SECONDS=60 no
 
 ## Operation outcomes
 
-After a packaged build, follow the [isolated browser instructions](../../docs/testing.md#optional-browser-fixture). Run with a disposable HOME and profile.
+After a packaged build, follow the [isolated browser instructions](../../docs/testing.md#optional-browser-fixture). The shared test launcher uses a disposable HOME, a fresh profile and a mock keychain.
 
 ```sh
 TABNIP_ISOLATED_TEST=1 TABNIP_PACKAGE=1 TABNIP_STABILITY_LOOPS=10 npm run test:chrome
@@ -69,6 +69,8 @@ The JSON holds per-operation timing, state and error codes, without URLs, accoun
 Each run waits 10 seconds once for a missing editor after a **Post** link click. Each round also opens an empty editor and checks separate outcomes for a recovered Studio upload, an X draft attachment and a delayed publication receipt. The summary counts each recovery separately. The fixture checks that no recovery sends another file or click. The separate `draftEvents` array records one-off draft, image and duplicate checks. These do not enter the per-round timing or recovery counts.
 
 ## Extension workflow
+
+The benchmark uses the [shared test launcher](../../tests/native.mjs) with a temporary home, a dedicated browser profile and a mock keychain. The launcher checks the effective credential-store flags before measuring. If macOS prompts for a keychain, cancel the prompt and stop the test browser. Keep the system keychain unchanged.
 
 **Only run this benchmark with explicit permission to launch headless Chrome for Testing.** The [workflow benchmark](measure.mjs) uses Playwright with a disposable profile and a temporary native host. It adds timing probes to a separate extension copy and keeps the original site permissions. The packaged extension stays unchanged.
 

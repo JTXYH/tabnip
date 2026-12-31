@@ -78,7 +78,9 @@ export function mountStrip(origin: string, name: string, art: typeof mascotArt) 
       margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer;
       white-space: nowrap; color: inherit; font: inherit; font-weight: 550; border-radius: 11px;
     }
-    button:focus-visible { outline: 2px solid var(--quiet); outline-offset: 2px }
+    @media (forced-colors: none) {
+      button:focus-visible { outline: none; box-shadow: inset 0 -2px currentColor }
+    }
     button:disabled { cursor: default; opacity: .7 }
     .grip { flex: none; display: grid; place-items: center; width: 13px; height: 34px;
       cursor: grab; touch-action: none }

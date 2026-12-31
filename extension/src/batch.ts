@@ -153,6 +153,7 @@ export async function runBatch(
     done,
     state: error.state,
     reason: error.reason,
+    ...(error.issues ? { issues: error.issues } : {}),
     ...(dispatched.length ? { dispatched } : {}),
     ...(error.outcome ? { outcome: error.outcome } : {}),
     ...tags,

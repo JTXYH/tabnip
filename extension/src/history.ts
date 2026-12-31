@@ -1,14 +1,7 @@
 import { day, defaults, limits, retention, timerMax, type Limits } from './limits.js'
 import { safeAgentName } from './driver.js'
 import { hostname } from './sites.js'
-import {
-  random,
-  displayValue,
-  type ArchiveRow,
-  type RecordedStep,
-  type Step,
-  type Task,
-} from './protocol.js'
+import { random, type ArchiveRow, type RecordedStep, type Step, type Task } from './protocol.js'
 
 export const maxRows = defaults.historyRows
 export const maxSteps = defaults.historySteps
@@ -34,7 +27,7 @@ type Entry = Omit<ArchiveRow, 'last'> & Trace
 type Save = (data: { activityDays: number; activityHistory: Entry[]; limits?: Limits }) => Promise<void>
 
 function label(value: unknown) {
-  return safeAgentName(value) && displayValue(value) ? value : undefined
+  return safeAgentName(value) ? value : undefined
 }
 
 export function validDays(value: unknown): value is number {

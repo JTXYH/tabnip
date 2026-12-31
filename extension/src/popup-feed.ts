@@ -1,9 +1,9 @@
-import { safeSummary, displayValue, type PopupState, type PopupTask } from './protocol.js'
+import { safeSummary, type PopupState, type PopupTask } from './protocol.js'
 
-// Never include a raw URL or an unbounded, page-controlled title in the popup.
+// Keep the one-line limit and reject hidden formatting, regardless of content.
 export function pageTitle(raw: string | undefined) {
   const value = raw?.trim()
-  if (!safeSummary(value) || !displayValue(value) || /[?#=]|\p{Cf}/u.test(value)) return
+  if (!safeSummary(value) || /\p{Cf}/u.test(value)) return
   return value
 }
 
@@ -18,6 +18,7 @@ function same(a: PopupTask, b: PopupTask) {
     a.color === b.color &&
     a.motion === b.motion &&
     a.waiting === b.waiting &&
+    a.needsWindow === b.needsWindow &&
     a.path === b.path &&
     a.progress === b.progress &&
     a.origin === b.origin &&

@@ -11,7 +11,7 @@ const html = JSON.parse(
         jsonrpc: '2.0',
         id: 1,
         method: 'resources/read',
-        params: { uri: 'ui://tabnip/progress-v6.html' },
+        params: { uri: 'ui://tabnip/progress-v8.html' },
       }) + '\n',
     encoding: 'utf8',
     timeout: 5000,
@@ -69,12 +69,13 @@ function fixture(t, lang = 'zh-CN') {
     send({ id, result: { _meta: { state } } })
     await flush()
   }
-  const begin = async (state = base) => {
+  const begin = async (state = base, displayMode = 'inline') => {
     assert.equal(messages[0].method, 'ui/initialize')
+    assert.deepEqual(Array.from(messages[0].params.appCapabilities.availableDisplayModes), ['inline'])
     send({ id: messages[0].id, result: {} }, null)
     send({ method: 'ui/notifications/tool-result', params: { _meta: { state: handoff } } }, null)
     assert.equal(messages.length, 1)
-    send({ id: messages[0].id, result: {} })
+    send({ id: messages[0].id, result: { hostContext: { displayMode } } })
     await flush()
     assert.equal(messages[1].method, 'ui/notifications/initialized')
     send({ method: 'ui/notifications/tool-result', params: { _meta: { state } } })
@@ -97,6 +98,50 @@ function fixture(t, lang = 'zh-CN') {
     },
   }
 }
+test('the inline card never requests another placement when polling, hiding or closing', async (t) => {
+  const f = fixture(t)
+  await f.begin()
+  assert.ok(!f.w.document.body.hidden)
+  await f.next(0)
+  f.hide(true)
+  await f.reply(handoff)
+  assert.equal(f.timers.size, 0)
+  f.hide(false)
+  await f.next(0)
+  f.w.dispatchEvent(new f.w.Event('pagehide'))
+  await f.reply(base)
+  f.hide(true)
+  f.hide(false)
+  assert.equal(f.timers.size, 0)
+  assert.deepEqual(
+    f.messages.map((m) => m.method),
+    ['ui/initialize', 'ui/notifications/initialized', 'tools/call', 'tools/call'],
+  )
+})
+
+test('an obsolete side panel cannot initiate requests or revive a hidden handoff', async (t) => {
+  const f = fixture(t)
+  const placement = (displayMode) =>
+    f.send({ method: 'ui/notifications/host-context-changed', params: { displayMode } })
+  assert.ok(f.w.document.body.hidden)
+  await f.begin(handoff, 'fullscreen')
+  assert.ok(f.w.document.body.hidden)
+  assert.ok(f.el('take').hidden)
+  assert.equal(f.timers.size, 0)
+  placement('inline')
+  assert.ok(!f.w.document.body.hidden)
+  await f.next(0)
+  await f.reply(handoff)
+  assert.ok(!f.el('take').hidden)
+  await f.next(900)
+  placement('fullscreen')
+  await f.reply(handoff)
+  assert.ok(f.w.document.body.hidden)
+  assert.ok(f.el('take').hidden)
+  assert.equal(f.timers.size, 0)
+  assert.ok(f.messages.every((m) => m.method !== 'ui/request-display-mode'))
+})
+
 test('a progress card never forwards scrolling, keys, typing or synthetic button clicks', async (t) => {
   const f = fixture(t)
   await f.begin()
@@ -140,7 +185,7 @@ test('a progress card never forwards scrolling, keys, typing or synthetic button
   assert.ok(f.el('track').hidden)
   assert.equal(f.timers.size, 0)
 })
-test('inline preview and handoff are separate trusted actions across refresh and visibility changes', async (t) => {
+test('panel preview and handoff are separate trusted actions across refresh and visibility changes', async (t) => {
   const f = fixture(t)
   const preview = f.el('preview')
   const take = f.el('take')
@@ -256,7 +301,7 @@ test('one stationary mascot follows real operations, without restarting on each 
   const cat = mark.querySelector('.tn-cat')
   assert.ok(cat)
   assert.equal(mark.getAttribute('aria-hidden'), 'true')
-  assert.equal(f.el('scene').getAttribute('aria-hidden'), 'true')
+  assert.equal(f.el('scene'), null)
   const state = { ...base, activity: 'idle', latest: 'read', count: 6 }
   await f.begin(state)
   const book = mark.querySelector('.tn-read')
@@ -293,6 +338,71 @@ test('one stationary mascot follows real operations, without restarting on each 
   assert.ok(cat.querySelector('.tn-yay'))
   assert.ok(f.el('track').hidden)
   assert.equal(f.timers.size, 0)
+})
+test('the activity list keeps a real run once across polls and handoff, never across tasks', async (t) => {
+  const f = fixture(t)
+  const reading = {
+    index: 1,
+    phase: 'running',
+    round: 2,
+    latest: 'read',
+    count: 14,
+    recent: [
+      [1, 'open'],
+      [2, 'read'],
+      [8, 'click'],
+      [9, 'expect'],
+      [10, 'read'],
+    ],
+  }
+  await f.begin(group(reading))
+  const log = f.el('log')
+  const latest = log.firstElementChild
+  assert.ok(f.el('recent').hidden)
+  f.el('details').click()
+  assert.ok(!f.el('recent').hidden)
+  assert.equal(f.el('source').textContent, '任务 1')
+  assert.equal(log.children.length, 5)
+  assert.equal(latest.textContent, '读取页面第 10–14 步')
+  assert.equal(log.lastElementChild.textContent, '打开网页第 1 步')
+  await f.next(0)
+  await f.reply(group(reading))
+  assert.equal(log.firstElementChild, latest)
+  await f.next(900)
+  await f.reply(group({ ...login, index: 1 }))
+  assert.equal(log.firstElementChild, latest)
+  assert.ok(!f.el('take').hidden)
+  await f.next(900)
+  await f.reply(group(ended(1), login))
+  assert.equal(log.children.length, 0)
+  assert.ok(f.el('recent').hidden)
+  assert.ok(!f.row(2).querySelector('.take').hidden)
+})
+test('a legacy resource or a failed projection never fabricates or renders untrusted operations', async (t) => {
+  const f = fixture(t, 'en')
+  await f.begin({ ...base, latest: 'read' })
+  assert.ok(f.el('recent').hidden)
+  await f.next(0)
+  await f.reply({
+    ...base,
+    latest: 'read',
+    recent: [
+      [1, 'open'],
+      [2, 'read'],
+    ],
+  })
+  assert.equal(f.el('log').firstElementChild.textContent, 'Read pageStep 2')
+  await f.next(900)
+  await f.reply({
+    ...base,
+    latest: 'read',
+    recent: [
+      [1, '<img src=x>'],
+      [2, 'read'],
+    ],
+  })
+  assert.ok(f.el('recent').hidden)
+  assert.equal(f.el('log').children.length, 0)
 })
 test('a final state without an observed count never invents steps or a full bar', async (t) => {
   const f = fixture(t)
@@ -342,7 +452,7 @@ test('multiple tasks open immediately and keep the user’s choice across polls 
   await f.next(0)
   await f.reply(group(reading, login, confirm))
   expanded(false)
-  assert.equal(toggle.textContent, 'Tabnip · 3 个任务')
+  assert.equal(toggle.getAttribute('aria-label'), 'Tabnip · 3 个任务')
   await f.next(900)
   await f.next(8000)
   assert.equal(f.el('toggle'), null)
@@ -399,7 +509,7 @@ test('one card discovers later tasks after idle, without polling a task per row'
   await f.next(900)
   const batch = { ...reading, index: 3, count: 9, progress: { step: 2, total: 4, op: 'expect' } }
   await f.reply(group(ended(1), login, batch))
-  assert.equal(f.el('step').textContent, 'Tabnip · 3 个任务')
+  assert.equal(f.el('toggle').getAttribute('aria-label'), 'Tabnip · 3 个任务')
   assert.match(f.el('count').textContent, /待接管 1.*进行中 1.*已结束 1/)
   assert.equal(f.el('mark').dataset.motion, 'login')
   assert.ok(f.el('take').hidden && f.el('track').hidden)
@@ -415,11 +525,13 @@ test('one card discovers later tasks after idle, without polling a task per row'
   assert.equal(f.el('count').textContent, '已结束 3')
   assert.equal(f.row(2).querySelector('.status').textContent, '')
   assert.match(f.row(3).textContent, /已记录 9 步/)
-  assert.ok(!f.el('tasks').hidden)
+  assert.ok(f.el('tasks').hidden)
+  assert.equal(f.el('toggle').getAttribute('aria-expanded'), 'false')
   assert.equal(f.el('mark').dataset.motion, 'done')
   await f.next(900)
   await f.reply(group(ended(1), ended(2), ended(3), { ...reading, index: 4 }))
   assert.equal(f.el('tasks').children.length, 4)
+  assert.ok(!f.el('tasks').hidden)
   const calls = f.messages.filter((m) => m.method === 'tools/call')
   assert.equal(calls.length, 4)
   for (const call of calls) {
@@ -428,6 +540,58 @@ test('one card discovers later tasks after idle, without polling a task per row'
       arguments: { session: base.session, round: 0 },
     })
   }
+})
+test('finishing collapses just once, including a restored finished list, and preserves a manual choice', async (t) => {
+  const f = fixture(t)
+  const done = group(ended(1), ended(2))
+  await f.begin(done)
+  assert.ok(f.el('tasks').hidden)
+  assert.match(f.el('toggle').textContent, /2 个任务已结束/)
+  f.el('toggle').click()
+  await f.next(0)
+  await f.reply(done)
+  assert.ok(!f.el('tasks').hidden)
+  await f.next(900)
+  await f.reply(group(ended(1), ended(2), { index: 3, phase: 'human', round: 4 }))
+  assert.ok(!f.el('tasks').hidden)
+  f.el('toggle').click()
+  await f.next(900)
+  await f.reply(group(ended(1), ended(2), ended(3)))
+  assert.ok(f.el('tasks').hidden)
+  await f.next(900)
+  await f.reply(group(ended(1), ended(2), ended(3), { ...login, index: 4 }))
+  assert.ok(f.el('tasks').hidden)
+  assert.match(f.el('count').textContent, /待接管 1/)
+})
+test('single task disclosure collapses at end and can be reopened without a tool call', async (t) => {
+  const f = fixture(t)
+  await f.begin(
+    group({
+      ...reading,
+      latest: 'read',
+      recent: [
+        [1, 'open'],
+        [2, 'read'],
+      ],
+    }),
+  )
+  const button = f.el('details')
+  assert.ok(f.el('recent').hidden)
+  button.click()
+  assert.equal(button.getAttribute('aria-expanded'), 'true')
+  await f.next(0)
+  await f.reply(group(ended(1)))
+  assert.equal(button.getAttribute('aria-expanded'), 'false')
+  assert.ok(f.el('recent').hidden)
+  const count = f.messages.length
+  button.click()
+  assert.ok(!f.el('recent').hidden)
+  assert.equal(f.messages.length, count)
+  await f.next(900)
+  await f.reply(group(ended(1)))
+  assert.equal(f.el('details'), button)
+  assert.ok(!f.el('recent').hidden)
+  assert.equal(f.el('log').children.length, 2)
 })
 test('individual takeovers stay bound to their row across polls, hiding and return', async (t) => {
   const f = fixture(t, 'en')
@@ -519,7 +683,7 @@ test('earlier ended tasks count toward the total without changing live row numbe
   const f = fixture(t)
   await f.begin({ ...group(reading, ended(301), { ...login, index: 302 }), total: 302 })
   assert.ok(!f.el('tasks').hidden)
-  assert.equal(f.el('step').textContent, 'Tabnip · 302 个任务')
+  assert.equal(f.el('toggle').getAttribute('aria-label'), 'Tabnip · 302 个任务')
   assert.match(f.el('count').textContent, /待接管 1.*进行中 1.*已结束 300/)
   assert.match(f.el('earlier').textContent, /299 项较早结束/)
   assert.ok(!f.row(302).querySelector('button').hidden)

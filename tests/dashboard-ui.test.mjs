@@ -126,6 +126,26 @@ test('return minimization can be disabled independently during a takeover', asyn
   assert.equal(toggle.checked, false)
   assert.equal(get('autoCloseWindow').checked, true)
 })
+test('recovery only offers a new empty window, with cancel and a trusted confirmation', async (t) => {
+  const { get, receive, trigger, sent } = await setup(t, { anchor: false, prepared: false, tabs: 0 })
+  receive({ type: 'live', rows: [] })
+  const prompt = (token) => {
+    trigger('window')
+    assert.deepEqual(sent.at(-1), { op: 'prepare' })
+    receive({ type: 'windowRecovery', token })
+    assert.ok(get('confirmation').open)
+    assert.ok(get('closeChoice').hidden)
+    assert.match(get('consequences').textContent, /保留原窗口和所有标签/)
+  }
+  prompt('cancel')
+  get('continue').click()
+  assert.equal(sent.at(-1).op, 'prepare')
+  get('reject').click()
+  assert.equal(get('confirmation').open, false)
+  prompt('confirmed')
+  get('continue').onclick({ isTrusted: true })
+  assert.deepEqual(sent.at(-1), { op: 'recoverWindow', token: 'confirmed' })
+})
 test('disconnect confirms exact counts, starts checked and permits keeping the pages', async (t) => {
   const { get, receive, trigger, sent } = await setup(t, { busy: true, taskCount: 2 })
   trigger('settings')

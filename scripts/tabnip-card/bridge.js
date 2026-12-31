@@ -1,6 +1,8 @@
 // One progress stream per card. A takeover always targets one pending handoff.
 // No page, canvas, input, wheel listener or local network connection.
 ;(() => {
+  // One inline card per group. Never ask the client to open a side panel.
+  const hidden = () => document.hidden || document.body.hidden
   const el = (name) => document.getElementById(name)
   const zh = navigator.language?.toLowerCase().startsWith('zh')
   const say = (cn, en) => (zh ? cn : en)
@@ -140,7 +142,7 @@
       return { name: 'preview', button: v.preview }
   }
   function updateActions(buttons, task, disabled = false) {
-    const action = !document.hidden && task && actionFor(task)
+    const action = !hidden() && task && actionFor(task)
     for (const [name, button] of Object.entries(buttons)) {
       const hide = name !== action?.name
       if (button.hidden !== hide) button.hidden = hide
@@ -193,6 +195,110 @@
   const text = (node, value) => {
     if (node.textContent !== value) node.textContent = value
   }
+  // Only show steps the driver actually counted. One run may include many
+  // reads between two polls. All labels and icon paths are local constants.
+  const operations = {
+    open: [
+      '打开网页',
+      'Open page',
+      'M3 6a2 2 0 012-2h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2ZM3 9h18M7 6.5h.1M10 6.5h.1',
+    ],
+    read: [
+      '读取页面',
+      'Read page',
+      'M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14',
+    ],
+    up: ['向上滚动', 'Scroll up', 'M12 20V4M5 11l7-7 7 7'],
+    down: ['向下滚动', 'Scroll down', 'M12 4v16m-7-7 7 7 7-7'],
+    fill: ['填写内容', 'Fill field', 'M14 6l4 4M4 16 16 4a2.8 2.8 0 014 4L8 20l-5 1ZM13 20h8'],
+    click: [
+      '点击控件',
+      'Click control',
+      'm9 9 12 4-5 2-2 6ZM3 9h2M5 4l1.5 1.5M10 2v3M16 4l-2 2M4 15l2-2',
+    ],
+    hover: ['悬停', 'Hover', 'm4 3 6 17 3-7 7-3Z'],
+    enter: ['发送回车', 'Press Enter', 'M20 5v9H4m5-5-5 5 5 5'],
+    select: ['选择选项', 'Choose option', 'M4 5h16M4 12h6M4 19h6m3-4 3 3 5-6'],
+    upload: ['选择文件', 'Select file', 'M12 15V3M7 8l5-5 5 5M3 15v4a2 2 0 002 2h14a2 2 0 002-2v-4'],
+    expect: ['核对结果', 'Check result', 'M21 12a9 9 0 11-18 0 9 9 0 0118 0Zm-13 0 3 3 5-6'],
+  }
+  const recent = el('recent')
+  const log = el('log')
+  el('log-title').textContent = say('最近操作', 'Recent activity')
+  const details = document.createElement('button')
+  details.id = 'details'
+  details.type = 'button'
+  details.title = el('log-title').textContent
+  details.setAttribute('aria-controls', 'recent')
+  details.setAttribute('aria-describedby', 'count')
+  function expandLog(expanded) {
+    recent.hidden = !expanded
+    details.setAttribute('aria-expanded', String(expanded))
+  }
+  details.addEventListener('click', () => expandLog(recent.hidden))
+  let lastLog, lastIndex, finishedIndex
+  function clearLog() {
+    if (lastLog) log.replaceChildren()
+    expandLog(false)
+    lastLog = undefined
+  }
+  function showLog(v) {
+    if (v.index !== lastIndex) clearLog()
+    lastIndex = v.index
+    if (['manual', 'paused', 'human', 'returned', 'ended', 'opening'].includes(v.phase)) return
+    const runs = v.recent
+    if (
+      !['running', 'verify'].includes(v.phase) ||
+      !number(v.count) ||
+      v.count < 2 ||
+      !Array.isArray(runs) ||
+      !runs.length ||
+      runs.length > 5 ||
+      runs.at(-1)?.[1] !== v.latest
+    )
+      return clearLog()
+    let end = v.count
+    const items = []
+    for (let i = runs.length - 1; i >= 0; i--) {
+      if (!Array.isArray(runs[i])) return clearLog()
+      const [first, op] = runs[i]
+      if (!number(first) || first > end || typeof op !== 'string' || !Object.hasOwn(operations, op))
+        return clearLog()
+      items.push({ first, end, op })
+      end = first - 1
+    }
+    const key = JSON.stringify(items)
+    if (lastLog === key) return
+    lastLog = key
+    log.replaceChildren(
+      ...items.map(({ first, end, op }) => {
+        const [cn, en, d] = operations[op]
+        const row = document.createElement('li')
+        const icon = draw(['svg', { viewBox: '0 0 24 24', 'aria-hidden': true }, ['path', { d }]])
+        const range = document.createElement('span')
+        const steps = first === end ? String(first) : first + '–' + end
+        range.textContent = say('第 ' + steps + ' 步', (first === end ? 'Step ' : 'Steps ') + steps)
+        row.append(icon, say(cn, en), range)
+        return row
+      }),
+    )
+  }
+  function renderHeading(v, title) {
+    const step = el('step')
+    showLog(v)
+    const ended = v.phase === 'ended'
+    document.body.toggleAttribute('data-ended', ended)
+    // Collapse once at completion. Reopening a finished log is a local
+    // action, not a new tool invocation, and survives the next idle poll.
+    const index = v.index ?? 0
+    if (ended && finishedIndex !== index) expandLog(false)
+    finishedIndex = ended ? index : undefined
+    if (lastLog) {
+      text(details, title)
+      if (!details.isConnected) step.replaceChildren(details)
+    } else if (details.isConnected || toggle.isConnected) step.replaceChildren(title)
+    else text(step, title)
+  }
   const list = el('tasks')
   list.setAttribute('aria-label', say('任务进度', 'Task progress'))
   const earlier = document.createElement('li')
@@ -203,6 +309,10 @@
   toggle.type = 'button'
   toggle.setAttribute('aria-controls', 'tasks')
   toggle.setAttribute('aria-expanded', 'true')
+  const totalLabel = document.createElement('span')
+  totalLabel.className = 'total'
+  toggle.append('Tabnip', totalLabel)
+  toggle.setAttribute('aria-describedby', 'count')
   function reveal(target) {
     if (
       target &&
@@ -222,7 +332,12 @@
           list.querySelector('[data-index]:not([data-kind="ended"])'),
       )
   }
-  toggle.addEventListener('click', () => showTasks(list.hidden))
+  let manualCollapse = false
+  let endedTotal = 0
+  toggle.addEventListener('click', () => {
+    manualCollapse = !list.hidden
+    showTasks(!manualCollapse)
+  })
   const totals = {
     take: ['待接管', 'awaiting takeover'],
     approval: ['待批准', 'awaiting approval'],
@@ -262,6 +377,7 @@
     return row
   }
   function renderGroup({ tasks, total = tasks.length }, opening) {
+    clearLog()
     const groups = new Map()
     const current = new Set()
     for (const task of tasks) {
@@ -298,13 +414,19 @@
       )
       if (!earlier.isConnected) list.prepend(earlier)
     } else earlier.remove()
-    // Attach only in multi-task mode, keeping the same toggle, rows, focus
-    // and expanded state between refreshes.
-    if (!toggle.isConnected) {
-      el('step').replaceChildren(toggle)
-      showTasks(toggle.getAttribute('aria-expanded') === 'true')
-    }
-    text(toggle, 'Tabnip · ' + total + say(' 个任务', total === 1 ? ' task' : ' tasks'))
+    const ended = groups.get('ended')?.count === total
+    document.body.toggleAttribute('data-ended', ended)
+    const attached = toggle.isConnected
+    if (!attached) el('step').replaceChildren(toggle)
+    // A user closing the list is different from the final task ending.
+    // Only the latter allows a later live task to expand it automatically.
+    if (ended && endedTotal !== total) showTasks(false)
+    else if (!ended && endedTotal) showTasks(!manualCollapse)
+    else if (!attached) showTasks(toggle.getAttribute('aria-expanded') === 'true')
+    endedTotal = ended ? total : 0
+    text(totalLabel, total + (ended ? say(' 个任务已结束', ' tasks ended') : say(' 个任务', ' tasks')))
+    const label = 'Tabnip · ' + totalLabel.textContent
+    if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label)
     updateActions(actions)
     track.hidden = el('source').hidden = true
     const keys = Object.keys(totals).filter((key) => groups.has(key))
@@ -327,12 +449,13 @@
   function render(state, opening) {
     const grouped = state.phase === 'group'
     if (grouped && (state.tasks.length !== 1 || state.total > 1)) return renderGroup(state, opening)
-    const v = opening ? { phase: 'opening' } : grouped ? state.tasks[0] : state
+    const task = grouped ? state.tasks[0] : state
+    const v = opening ? { phase: 'opening', index: task.index } : task
     const { title, motion, status, ratio } = describe(v)
     list.hidden = true
-    el('source').hidden = canTake(v)
-    text(el('step'), title)
-    text(el('source'), 'Tabnip')
+    el('source').hidden = !number(v.index)
+    renderHeading(v, title)
+    text(el('source'), number(v.index) ? say('任务 ', 'Task ') + v.index : '')
     text(el('count'), status)
     pose(motion)
     updateActions(actions, v)
@@ -372,7 +495,7 @@
   }
   function schedule(now = false) {
     clearTimeout(timer)
-    if (!closed && !document.hidden && view && !busy) {
+    if (!closed && !hidden() && view && !busy) {
       const ms = view.intervalMs
       const period =
         Number.isInteger(ms) && ms >= refresh.min && ms <= refresh.max ? ms : refresh.initial
@@ -423,7 +546,7 @@
     return view.tasks.find((task) => task.index === index)
   }
   async function poll(click) {
-    if (closed || busy || document.hidden || !view) return
+    if (closed || busy || hidden() || !view) return
     clearTimeout(timer)
     busy = true
     try {
@@ -451,7 +574,7 @@
       if (
         action &&
         !closed &&
-        !document.hidden &&
+        !hidden() &&
         next.name === action.name &&
         next.index === task.index &&
         next.round === task.round &&
@@ -469,7 +592,7 @@
       button.disabled ||
       (index !== undefined && list.hidden) ||
       closed ||
-      document.hidden
+      hidden()
     )
       return
     const task = current(index)
@@ -488,6 +611,10 @@
     const m = e.data
     if (e.source !== window.parent || m?.jsonrpc !== '2.0') return
     if (m.method === 'ping' && m.id !== undefined) return post({ id: m.id, result: {} })
+    if (m.method === 'ui/notifications/host-context-changed') {
+      if (ready && typeof m.params?.displayMode === 'string') placement(m.params.displayMode)
+      return
+    }
     if (m.method === 'ui/notifications/tool-result') {
       if (view || closed) return
       clearTimeout(timer)
@@ -498,16 +625,23 @@
       calls.delete(m.id)
     }
   })
-  document.documentElement.toggleAttribute('data-paused', document.hidden)
-  document.addEventListener('visibilitychange', () => {
-    document.documentElement.toggleAttribute('data-paused', document.hidden)
-    if (document.hidden) {
+  function placement(mode) {
+    // Older inline clients omit the display mode from the handshake.
+    const inline = !mode || mode === 'inline'
+    const changed = document.body.hidden === inline
+    document.body.hidden = !inline
+    if (changed) visibilityChanged()
+  }
+  function visibilityChanged() {
+    document.documentElement.toggleAttribute('data-paused', hidden())
+    if (hidden()) {
       clearTimeout(timer)
       updateActions(actions)
       for (const row of rows.values()) updateActions(row.buttons)
       queued = undefined
     } else if (ready) schedule(true)
-  })
+  }
+  document.addEventListener('visibilitychange', visibilityChanged)
   window.addEventListener('pagehide', (event) => {
     clearTimeout(timer)
     if (!event.persisted) closed = true
@@ -518,20 +652,27 @@
   render({ phase: 'connecting' })
   rpc('ui/initialize', {
     appInfo: { name: 'Tabnip', version: '0.0.1' },
-    appCapabilities: {},
+    appCapabilities: { availableDisplayModes: ['inline'] },
     protocolVersion: '2026-01-26',
   })
-    .then(() => {
+    .then((result) => {
+      placement(result?.hostContext?.displayMode)
       ready = true
       post({ method: 'ui/notifications/initialized', params: {} })
+      // Tell the transcript how much space the content really uses. A
+      // scrollable roster has a fixed cap independent of the iframe height.
+      let lastHeight = 0
       if (window.ResizeObserver)
         new ResizeObserver(() => {
+          if (document.body.hidden) return
           if (!list.hidden) reveal(document.activeElement?.closest('#tasks li'))
           const height = Math.ceil(document.body.getBoundingClientRect().height)
-          if (height > 0) post({ method: 'ui/notifications/size-changed', params: { height } })
+          if (!height || height === lastHeight) return
+          lastHeight = height
+          post({ method: 'ui/notifications/size-changed', params: { height } })
         }).observe(document.body)
       if (view) schedule(true)
-      else if (!closed) timer = setTimeout(() => render({ phase: 'error' }), 8000)
+      else if (!closed && !hidden()) timer = setTimeout(() => render({ phase: 'error' }), 8000)
     })
     .catch(() => render({ phase: 'error' }))
 })()

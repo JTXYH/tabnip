@@ -85,8 +85,8 @@ export async function widgetChecks({ ctx, e, popupOpen, until, click }) {
   assert.equal((await cli('enter', textboxes.find(([, l]) => l === 'Ordinary')[2], 'form')).ok, false)
   const ready = await brief('terminal')
   assert.equal(ready.terminal.source, 'rows')
-  assert.match(ready.terminal.text, /HELLO WORLD\n\[redacted\]/)
-  assert.doesNotMatch(JSON.stringify(ready), /hidden|terminalFrame/)
+  assert.ok(ready.terminal.text.includes('HELLO WORLD\n密码=hidden'))
+  assert.doesNotMatch(JSON.stringify(ready), /private draft|terminalFrame/)
   assert.ok(ready.ref)
   assert.equal((await cli('field', ready.ref)).ok, false)
   assert.equal((await fill(ready.ref, 'lines', 'one\ntwo')).ok, false)
@@ -147,6 +147,25 @@ export async function widgetChecks({ ctx, e, popupOpen, until, click }) {
   })
   assert.equal((await cli('terminal')).code, 'ambiguous')
   assert.deepEqual(await events(), ['paste', 'CHECK-ONLY', 'Enter'])
+  // The same model in a fresh JS realm still exposes one editor, no sink
+  // contents and no terminal input. Keep the task shield in place.
+  await page.evaluate(async (source) => {
+    const frame = document.createElement('iframe')
+    frame.width = 720
+    frame.height = 420
+    frame.srcdoc = source
+    const loaded = new Promise((resolve) => {
+      frame.onload = resolve
+    })
+    document.body.replaceChildren(frame)
+    await loaded
+  }, html)
+  const framed = await cli('read')
+  assert.doesNotMatch(JSON.stringify(framed), /private draft|HELLO WORLD|terminal|Local console/)
+  const expression = async () => (await cli('refs', 'Expression')).controls[0].ref
+  assert.equal((await fill(await expression(), 'frameexpr', value)).outcome, 'committed')
+  assert.equal((await cli('field', await expression())).field.value, value)
+  assert.deepEqual(await page.locator('iframe').evaluate((el) => el.contentWindow.events), ['paste'])
   assert.equal((await cli('finish')).kept, false)
   console.log(
     'Editor model, private terminal rows, focused Enter, duplicate protection, canvas OCR and brief replies passed',

@@ -2,6 +2,12 @@
 
 ## 0.0.1 · Unreleased developer preview
 
+- Return authorized page text, field values, destination URLs, filenames and terminal results without automatic redaction. Ordinary reads still omit field values and password controls.
+- Use a compact, edge-to-edge toolbar popup with local site icons, a direct settings shortcut and per-task actions under **⋯**. The Mac app and the Codex chat card share the same visual style.
+- Recognize visible editor overlays with stale ARIA flags using focus and hit testing. Insert text into a single empty paragraph without replacing protected widgets beside it.
+- Run routine reads and edits directly in their task tabs. Give empty background pages one safe chance to render. Preserve live previews and handoffs when a gesture needs mouse input.
+- Serialize interactive X and Twitter tasks per profile and invalidate references when the visible account changes.
+- Read and fill same-origin frame editors, restrict modal actions to the current dialog and invalidate references on closure or frame replacement.
 - Block manual page input while the assistant has control. The task bar still accepts takeover and stop requests. Returning control restores the guard.
 - Fill expression editors with partially covered text areas or separate keyboard sinks. Check the rendered value before reporting a committed edit.
 - Read xterm.js output on request, including local recognition of supported terminal canvases. Send text and Enter separately. Neither event proves execution.
@@ -21,7 +27,8 @@
 - HTTP and HTTPS tasks with explicit ports, a selectable automation scope and same-origin checks after navigation.
 - Local Rust CLI and Manifest V3 extension for macOS Chrome.
 - Separate [English](AI_INSTALL.md) and [Simplified Chinese](AI_INSTALL.zh-CN.md) AI setup guides in the universal package and Mac app. Each README links to the matching guide.
-- HTTP and HTTPS host permissions are declared at installation. Enable automatic tasks in Settings to cover both protocols without a first-visit prompt, or review tasks individually.
+- New Chrome profiles run HTTP and HTTPS tasks automatically after pairing. Upgrades preserve individual approval, protocol choices and blocked sites.
+- If a Chrome update removes the standby page, use **Prepare window now** on an idle dashboard to recover in a new empty window. Existing tabs are left alone.
 - Independent tasks per Chrome profile, with named native tab groups and a popup task picker. Starting an ordinary task creates a minimized window when needed, including after you close the idle window. Individual approval still precedes site access by default.
 - The last successful `finish` closes the empty task window by default. Turn this off under **General** to reuse it. **Disconnect** now asks before ending tasks and closing verified Tabnip windows in this profile.
 - Same-origin links with site-specific parameters. Interactive tasks can operate dialogs, menus, tabs, forms and multiline editors, including send and publish buttons.
@@ -40,7 +47,7 @@
 - Standby recovery after restoring or minimizing an existing window, plus a manual path if Chrome replaces it with New Tab on reload.
 - The paired native host can acknowledge a manual return between CLI calls. Other groups keep working during a takeover.
 - Assistants following the [agent guide](skills/tabnip/SKILL.md) show one card per conversation in a configured MCP Apps client. The list opens when a second task joins. If you collapse it, progress updates keep it collapsed. The CLI returns an optional group ID in `progressCard.arguments`. Clients without a conversation ID keep separate task cards.
-- The [chat card](docs/tabnip-card.md#english) fills the available width and shows the current action, step count and batch progress. **Preview** opens the task tab in Chrome while the assistant keeps working. **Take over** replaces it during a pending handoff. Return control in Chrome. The card runs over local stdio without screen capture, page input or a network listener. Website permissions cover HTTP and HTTPS only.
+- The [progress card](docs/tabnip-card.md#english) appears in chat. Expand recent actions for a single task. The card collapses when all tasks end and can be reopened. It shows the current action, step count and batch progress. **Preview** opens the task tab in Chrome while the assistant keeps working. **Take over** replaces it during a pending handoff. Return control in Chrome. The card runs over local stdio without screen capture, page input or a network listener. Website permissions cover HTTP and HTTPS only.
 - Confirm a new pairing in the Chrome popup. Existing pairings reconnect directly. Pairing and card control no longer require manual codes.
 - Scrolling detects main content panes and visible same-origin frames. At a boundary the CLI reports why the page stayed still.
 - Empty page reads retry while the site renders. An obstructed target or a result timeout leaves the task running without repeating the action.

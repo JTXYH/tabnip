@@ -38,9 +38,18 @@
   font: 16px/1.45 var(--md-ref-typeface-plain);
   accent-color: var(--brand);
 }
-:where(button, input, select, summary, [tabindex], [role='switch']):focus-visible {
-  outline: 1px solid var(--muted);
-  outline-offset: 2px;
+/* Use a small keyboard cue inside the control, including icon-only buttons.
+   Preserve the system highlight in forced-colour mode. */
+@media (forced-colors: none) {
+  :focus {
+    outline: none;
+  }
+  :is(button, input, textarea, select, summary, [role='switch']):focus-visible {
+    box-shadow: inset 0 -2px currentColor;
+  }
+  :where([tabindex='0'], [role='list'], [role='region']):focus-visible {
+    box-shadow: inset 2px 0 var(--brand);
+  }
 }
 @media (forced-colors: active) {
   :focus-visible {

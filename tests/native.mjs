@@ -49,6 +49,70 @@ export async function environment({ maxClients, lowFiles = false, cdpClick = tru
   )
   const installed = join(root, 'tabnip')
   const hosts = new Set()
+  // A temporary HOME alone does not isolate macOS Keychain. Keep the
+  // throwaway profile, mock credential store and local-only network together.
+  async function browser(
+    extension,
+    {
+      env: settings = env,
+      locale,
+      colorScheme,
+      forceDark = false,
+      loopback = false,
+      width = 1024,
+      height = 740,
+      scale,
+      timeout = 20000,
+    } = {},
+  ) {
+    assert.equal(process.env.TABNIP_ISOLATED_TEST, '1')
+    assert.equal(settings.HOME, dir)
+    const { chromium } = await import('playwright')
+    const context = await chromium.launchPersistentContext(
+      join(dir, 'Library/Application Support/Google/Chrome'),
+      {
+        env: settings,
+        headless: true,
+        executablePath: chromium.executablePath(),
+        viewport: null,
+        locale,
+        colorScheme,
+        timeout,
+        args: [
+          '--enable-automation',
+          '--use-mock-keychain',
+          '--password-store=basic',
+          '--disable-extensions-except=' + extension,
+          '--load-extension=' + extension,
+          '--no-first-run',
+          '--disable-background-networking',
+          '--disable-sync',
+          '--disable-component-update',
+          '--host-resolver-rules=MAP * ~NOTFOUND' + (loopback ? ', EXCLUDE 127.0.0.1' : ''),
+          '--no-default-browser-check',
+          '--window-size=' + width + ',' + height,
+          ...(forceDark ? ['--force-dark-mode'] : []),
+          ...(scale ? ['--force-device-scale-factor=' + scale] : []),
+        ],
+      },
+    )
+    try {
+      // Check the effective flags of this disposable browser through Playwright's
+      // existing pipe. Never log the full command or touch a user's Keychain.
+      const session = await context.browser().newBrowserCDPSession()
+      try {
+        const { arguments: args } = await session.send('Browser.getBrowserCommandLine')
+        for (const flag of ['--use-mock-keychain', '--password-store=basic'])
+          assert.ok(args.includes(flag), 'Missing isolated Chrome argument ' + flag)
+      } finally {
+        await session.detach()
+      }
+      return context
+    } catch (error) {
+      await context.close()
+      throw error
+    }
+  }
   function cli(args, input = '', exe = binary) {
     return new Promise((resolve, reject) => {
       const child = execFile(exe, args, { env, timeout: 30000, maxBuffer: 300000 }, (err, stdout) => {
@@ -132,7 +196,7 @@ export async function environment({ maxClients, lowFiles = false, cdpClick = tru
     }
     await rm(dir, { recursive: true, force: true })
   }
-  return { dir, root, manifest, installed, cli, start, close, env }
+  return { dir, root, manifest, installed, cli, start, close, browser, env }
 }
 
 export async function paired(t, options) {

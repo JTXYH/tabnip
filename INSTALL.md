@@ -41,7 +41,7 @@ Mac 窗口可见时，应用默认每 3 秒检查一次连接。切到 Chrome �
 2. 在 `chrome://extensions` 开启「开发者模式」，点「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的扩展文件夹。固定 Tabnip，打开工具栏弹窗，点「复制 ID」复制 32 位扩展 ID。
 3. 在 Mac 应用粘贴 ID，也可以选择同版扩展文件夹预填。核对 ID 与弹窗一致，点「登记扩展」。如果已有登记，请按[更新和卸载](#更新和卸载)中的步骤操作。
 4. 在 Chrome 的 Tabnip 弹窗点「连接本机」。首次连接时，在两分钟内点「确认配对」即可。超时后重新连接，已配对的配置可直接连接。Mac 应用的「连接」页会自动更新，多个配置可按 12 位配置编号区分。
-5. 看到「Chrome 已连接」就可以发起任务。普通任务按需创建最小化窗口，Chrome 可能短暂显示空窗。默认逐次审批，批准后才访问目标网站。
+5. 看到「Chrome 已连接」就可以发起任务。普通任务按需创建最小化窗口，Chrome 可能短暂显示空窗。新配置默认直接执行 HTTP 和 HTTPS 任务，升级沿用原来的选择。
 
 **配对不匹配**　仅在扩展明确提示不匹配时，先结束该配置的任务并断开连接。在 Mac 应用「设置 → 重置配对」中输入弹窗给出的 12 位配置编号，核对后确认。这会删除该配置的本机配对及任务凭据。回到 Chrome 重新连接并配对。更换扩展目录无需重置配对。
 
@@ -82,20 +82,20 @@ tabnip --version
 
 ### 对话卡片
 
-需要 Node.js 22.14+ 和支持 MCP Apps（对话内交互组件）的客户端。遵循 [Tabnip 指南](skills/tabnip/SKILL.md)的助手会把同一对话的任务放在一张卡片里。没有有效的对话标识时，每个任务单独显示。卡片不获取网页画面、网址或表单内容。单独在终端执行命令不会向对话发消息。
+需要 Node.js 22.14+ 和支持在会话中显示 MCP Apps 的客户端。遵循 [Tabnip 指南](skills/tabnip/SKILL.md)的助手会把同一对话的任务放在一张卡片里。没有有效的对话标识时，每个任务单独显示。卡片不获取网页画面、网址或表单内容。单独在终端执行命令不会向对话发消息。
 
 1. AI 安装时，助手会[配置当前客户端](AI_INSTALL.zh-CN.md#配置当前客户端)。手动安装后也可让助手单独完成这一步。若自己配置，请在客户端的**用户级**设置添加本机服务 `tabnip_card`，选择 **stdio**。命令用 `command -v node` 返回的绝对路径，参数为 `/Applications/Tabnip.app/Contents/Resources/card/mcp.mjs`。按实际安装位置调整路径。
 2. 用 `"$HOME/Library/Application Support/Tabnip/tabnip" doctor` 检查连接。卡片直接用这个路径，快捷命令可省略。重启服务后，确认 `tabnip_card_show` 的 `task` 必填、`group` 可选。让助手执行上面的只读任务。助手在等待审批或读取前，用完整的 `progressCard.arguments` 显示卡片。同一对话只在首次遇到该 `group` 时调用一次工具，后续同组任务自动加入。若看不到卡片，先检查工具列表，沿用原任务并用文字汇报。
-3. 需要批准任务时，在 Chrome 审核。多任务卡片默认展开，按编号选择任务。点任务总数收起列表后，进度刷新时仍保持收起。点「预览」可在 Chrome 查看任务页，助手继续运行。助手发起交接后，点「接管」，核对网站并完成操作，再在 Chrome 的 Tabnip 里点「交还」。原任务恢复 `running` 后助手继续。
+3. 首次调用后，Codex 在会话中显示进度。点单任务标题查看最近操作。全部结束时自动收起，点箭头可回看。需要逐次批准时，在 Chrome 审核。多任务卡片默认展开，按编号选择任务。点任务总数收起列表后，进度刷新时仍保持收起。点「预览」可在 Chrome 查看任务页，助手继续运行。助手发起交接后，点「接管」，核对网站并完成操作，再在 Chrome 的 Tabnip 里点「交还」。原任务恢复 `running` 后助手继续。
 4. 卡片默认每秒刷新。可将服务环境变量 `TABNIP_CARD_INTERVAL_MS` 设为 500 至 1500 之间的整数，单位为毫秒。无效时使用 1000。
 
 ### 设置与窗口恢复
 
 预览时，任务页会挡住手动点击、输入和滚动。请用扩展弹窗或底部操作条点「接管」，看到「由你操作」后再操作网页。点「交还」恢复保护。安装验收只需上面的只读任务，无需运行终端命令或发布内容。
 
-点弹窗右上角的设置图标进入管理页，再点右上角「设置」。可以先添加「禁止访问的网站」并保存，子域名也会被禁止。默认在本机保留 7 天操作历史，可在「常用设置」里调整、清空或关闭记录。任务有效期默认 2 小时，可自定义 1–525,600 分钟或选「不限制」。默认只影响新任务，勾选同步后按各任务原开始时间重算。已超时的任务会停止并保留页面。在「高级设置」中，任务数和普通命令行连接数可分别填正整数或 `0`（默认不限制）。已有上限会保留，普通连接满额时仍可查询或停止任务。这里也能调整写操作、等待时间、记录容量和性能刷新频率。[了解记录内容](PRIVACY.md#简体中文)
+点弹窗右上角的齿轮直接打开「设置」，点左上角的 Tabnip 进入管理页。可以先添加「禁止访问的网站」并保存，子域名也会被禁止。默认在本机保留 7 天操作历史，可在「常用设置」里调整、清空或关闭记录。任务有效期默认 2 小时，可自定义 1–525,600 分钟或选「不限制」。默认只影响新任务，勾选同步后按各任务原开始时间重算。已超时的任务会停止并保留页面。在「高级设置」中，任务数和普通命令行连接数可分别填正整数或 `0`（默认不限制）。已有上限会保留，普通连接满额时仍可查询或停止任务。这里也能调整写操作、等待时间、记录容量和性能刷新频率。[了解记录内容](PRIVACY.md#简体中文)
 
-扩展只声明 HTTP 和 HTTPS 网站访问权限。文件网址访问可保持关闭。Chrome 可能在安装或更新时提示确认。信任本机账号和助手后，在「设置 → 常用设置」开启「自动执行任务」，选择「HTTP + HTTPS」（新开启时的默认值）或只选一种协议，保存即可。此后已配对的助手可在所选范围内直接启动任务，在已登录的网站上读取页面或用 `--interact` 填写表单、上传文件和发布内容。无需按网站再次授权。旧版已开启自动执行的用户会保留原范围。若只选过 HTTPS，改选两种协议后保存即可。HTTP 不加密，请勿传入敏感信息。关闭自动执行会停止所有任务并保留页面。扩展本身的网站访问权限由 Chrome 管理。
+扩展只声明 HTTP 和 HTTPS 网站访问权限。文件网址访问可保持关闭。Chrome 可能在安装或更新时提示确认。新配置在首次配对后默认开启「自动执行任务」，范围为「HTTP + HTTPS」。在「设置 → 常用设置」中可改为逐次审批或只选一种协议。已配对的助手可在所选范围内直接启动任务，在已登录的网站上读取页面或用 `--interact` 填写表单、上传文件和发布内容。无需按网站再次授权。旧版已开启自动执行的用户会保留原范围。若只选过 HTTPS，改选两种协议后保存即可。HTTP 不加密，请勿传入敏感信息。关闭自动执行会停止所有任务并保留页面。扩展本身的网站访问权限由 Chrome 管理。
 
 弹窗显示「暂无后台任务」和「已连接」时，可以直接发起任务。若没有任务窗口，Tabnip 会按需创建。要查看窗口状态，请在管理页的「当前任务」里清空搜索和筛选。没有任务时，这里会根据窗口状态显示「提前准备窗口」「收起」或「关闭窗口」。要最小化已展开的窗口，也可以直接在待命页点「收起」。
 
@@ -104,7 +104,9 @@ tabnip --version
 - **交还后最小化窗口**　交还时收起因接管而展开的窗口。关闭并保存后，从下次交还起窗口会保持展开，包括你正在接管的任务。
 - **任务完成后自动关闭窗口**　最后一个任务成功执行 `finish` 后，Tabnip 会关掉空闲窗口。想复用窗口就关闭此选项并保存。用 `stop` 留下的页面会保留。
 
-**每个 Chrome 配置同时最多开一个任务窗口。** 这个上限固定，多个任务可以分组并行。如果能核实 `stop` 留下的标签，新任务会复用原窗口，保留页不受影响。如果无法核实原窗口，Tabnip 不会另开窗口。请先确认没有进行中的任务，再把无关标签移出原窗口。也可以保存好需要的内容后自行关闭原窗口，下次发起任务会按需重建。
+**每个 Chrome 配置同时最多开一个任务窗口。** 这个上限固定，多个任务可以分组并行。如果能核实 `stop` 留下的标签，新任务会复用原窗口，保留页不受影响。如果无法核实原窗口，发起任务不会自动另开窗口。请先确认没有进行中的任务，再把无关标签移出原窗口。也可以保存好需要的内容后自行关闭原窗口，下次发起任务会按需重建。
+
+如果更新后原窗口还在，待命页却丢失了，请先确认任务数为零，点管理页的「提前准备窗口」。找不到任何待命页时，可点「重新准备」保留原窗口和全部标签，让 Tabnip 改用新的空任务窗口。取消会维持原状。这个操作不会改变自动执行或网站权限。
 
 如果更新后待命页变成了普通新标签页，请先确认没有任务、没有其他待命窗口，且原窗口只剩一个空白标签。复制管理页的地址，把末尾的 `options.html` 换成 `idle.html`，在原空白标签里打开这个地址，再点「收起」。请勿覆盖日常标签。
 
@@ -158,7 +160,7 @@ The extension requires Chrome’s [`debugger` permission](https://developer.chro
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select the folder containing `manifest.json`. Pin Tabnip, open its toolbar popup and click **Copy ID** to copy the 32-letter extension ID.
 3. In the Mac app, paste the ID or select the matching extension folder to fill it in. Check it against the popup, then click **Register Extension**. If an extension is already registered, see [Update and uninstall](#update-and-uninstall).
 4. Click **Connect** in the Tabnip popup in Chrome. For a new profile, click **Confirm pairing** within two minutes. Reconnect if the request expires. Paired profiles reconnect directly. The Mac app refreshes automatically. Use the 12-character profile ID to distinguish connections.
-5. Once you see **Chrome connected**, you can start a task. Tabnip creates a window when needed. By default, it waits for your approval before opening the site. For ordinary tasks Chrome may briefly show an empty window before minimizing it.
+5. Once you see **Chrome connected**, you can start a task. Tabnip creates a window when needed. New profiles run HTTP and HTTPS tasks automatically. Upgrades keep your current choice. For ordinary tasks Chrome may briefly show an empty window before minimizing it.
 
 **Pairing mismatch** — Only if the extension reports a mismatch, end tasks and disconnect the affected profile. Open **Settings → Reset Pairing** in the Mac app, enter the 12-character profile ID from the popup and confirm. This removes the local pairing and task credentials for that profile. Reconnect in Chrome and pair again. Changing the extension folder does not require a reset.
 
@@ -203,16 +205,16 @@ Use Node.js 22.14+ and a client that renders MCP Apps. Assistants following the 
 
 1. AI-assisted setup [configures this client](AI_INSTALL.md#configure-this-client). Your assistant can also do this step alone after a manual install. For manual configuration, add a local **stdio** server named `tabnip_card` in the client's **user-level** settings. Use the absolute path from `command -v node` and the argument `/Applications/Tabnip.app/Contents/Resources/card/mcp.mjs`. Adjust the app path if needed.
 2. Check `"$HOME/Library/Application Support/Tabnip/tabnip" doctor`. The card uses this path directly. The shortcut is optional. Restart the service and check that `tabnip_card_show` requires `task` and accepts `group`. Ask your assistant to perform the read-only check above. It passes the complete `progressCard.arguments` before waiting or reading. Call the tool once per `group` in this chat. Later tasks in the same group join automatically. If the card is missing, check the client’s tool list and continue with text updates on the same task.
-3. Review any approval prompt in Chrome. Cards with multiple tasks expand automatically. Choose a task by number. Click the task count to collapse the list. It stays collapsed as progress updates. Click **Preview** to watch the tab in Chrome while the assistant keeps working. When the assistant requests help, click **Take over**. Check the site, complete the step and click **Return** in Tabnip in Chrome. The assistant continues once the original task returns to `running`.
+3. The first call shows an inline card in supported Codex clients. Click a single task’s title to see recent actions. When the last task ends, the card collapses. Click the arrow to review it. Review any approval prompt in Chrome. Cards with multiple tasks expand automatically. Choose a task by number. Click the task count to collapse the list. It stays collapsed as progress updates. Click **Preview** to watch the tab in Chrome while the assistant keeps working. When the assistant requests help, click **Take over**. Check the site, complete the step and click **Return** in Tabnip in Chrome. The assistant continues once the original task returns to `running`.
 4. The card refreshes once a second by default. Set the server environment variable `TABNIP_CARD_INTERVAL_MS` to an integer from 500 to 1500 milliseconds. Invalid values fall back to 1000.
 
 ### Settings and window recovery
 
 During preview, the protected task page blocks manual clicks, typing and scrolling. Choose **Take over** in the popup or the bottom bar and wait for **You’re in control**. **Return** restores the guard. Installation only needs the read-only test above. No web terminal input or publication is required.
 
-Click the settings icon in the upper right of the popup, then **Settings** on the dashboard. Add any **Blocked sites** and save. This also covers subdomains. History stays local for seven days by default. Adjust, clear or disable it under **General**. Tasks expire after two hours by default. Choose 1–525,600 minutes or **No limit**. Only new tasks change unless you opt in existing tasks. Applying a shorter duration counts from each original start and stops overdue tasks without closing their tabs. Under **Advanced**, set separate limits for tasks and ordinary CLI connections. Enter a positive integer or `0` (no limit by default). Upgrades keep saved limits. Status and stop remain available when ordinary connections are full. You can also adjust writes, waits, history capacity and the refresh interval. [See what gets recorded](PRIVACY.md#english)
+The gear in the popup opens **Settings** directly. Click **Tabnip** in the upper left to open the dashboard. Add any **Blocked sites** and save. This also covers subdomains. History stays local for seven days by default. Adjust, clear or disable it under **General**. Tasks expire after two hours by default. Choose 1–525,600 minutes or **No limit**. Only new tasks change unless you opt in existing tasks. Applying a shorter duration counts from each original start and stops overdue tasks without closing their tabs. Under **Advanced**, set separate limits for tasks and ordinary CLI connections. Enter a positive integer or `0` (no limit by default). Upgrades keep saved limits. Status and stop remain available when ordinary connections are full. You can also adjust writes, waits, history capacity and the refresh interval. [See what gets recorded](PRIVACY.md#english)
 
-The extension declares site access for HTTP and HTTPS only. Leave file URL access off. Chrome may ask for confirmation during installation or updates. If you trust your account and agent, turn on **Run tasks automatically** in **Settings → General**, choose **HTTP + HTTPS** (the initial selection) or one protocol, then save. Paired programs can start tasks on signed-in sites in that scope without a first-visit prompt. With `--interact` they can fill forms, upload files and publish. An upgrade keeps the previous automation scope. For an existing HTTPS-only profile, select both protocols and save. Avoid sensitive data over HTTP. Disabling automation stops tasks and keeps their pages. Chrome manages the underlying site permissions.
+The extension declares site access for HTTP and HTTPS only. Leave file URL access off. Chrome may ask for confirmation during installation or updates. After pairing, new profiles default to **Run tasks automatically** for **HTTP + HTTPS**. In **Settings → General** you can select one protocol or switch to individual approval. Paired programs can start tasks on signed-in sites in that scope without a first-visit prompt. With `--interact` they can fill forms, upload files and publish. An upgrade keeps the previous automation scope. For an existing HTTPS-only profile, select both protocols and save. Avoid sensitive data over HTTP. Disabling automation stops tasks and keeps their pages. Chrome manages the underlying site permissions.
 
 When the popup shows **No background tasks** and **Connected**, you can start a task. Tabnip creates a window if needed. To check the window, clear the search and filters under **Active tasks** on the dashboard. When there are no tasks, you’ll see **Prepare window now**, **Minimize** or **Close window**, depending on the window’s state. You can also click **Minimize** on the standby page.
 
@@ -221,7 +223,9 @@ The extension has two independent window options under **Settings → General**.
 - **Minimize the window on return** minimizes a window that Tabnip restored for a takeover. Turn it off and save to keep the window visible the next time you return control, even for a task you already control.
 - **Close the window after tasks finish** closes the empty task window after the final successful `finish`. Turn it off and save to reuse the window. Pages kept with `stop` stay open.
 
-**Tabnip opens at most one task window per Chrome profile at a time.** This limit is fixed. Tasks can run in parallel in separate groups. If Tabnip can verify the tabs kept by `stop`, new tasks reuse the window and leave those tabs untouched. If Tabnip cannot verify the existing window, it won’t open another. First check that no tasks are running, then move unrelated tabs out of the task window. You can also save your work and close the task window yourself. The next task will open one if needed.
+**Tabnip opens at most one task window per Chrome profile at a time.** This limit is fixed. Tasks can run in parallel in separate groups. If Tabnip can verify the tabs kept by `stop`, new tasks reuse the window and leave those tabs untouched. If Tabnip cannot verify the existing window, starting a task will not open another one. First check that no tasks are running, then move unrelated tabs out of the task window. You can also save your work and close the task window yourself. The next task will open one if needed.
+
+If a window survives an update but its standby page is missing, check that there are no active tasks and click **Prepare window now** on the dashboard. When there is no standby page, **Prepare new window** leaves the original window and its tabs untouched and uses a fresh, empty task window. Cancel to keep the current setup. Neither option changes automatic access or site permissions.
 
 If an update replaced the standby page with a regular New Tab, you can restore the original window. Check that there are no active tasks or other standby windows and that the original window contains only one blank tab. Copy the dashboard address, change the final `options.html` to `idle.html`, open that address in the blank tab and click **Minimize**. Leave personal tabs alone.
 

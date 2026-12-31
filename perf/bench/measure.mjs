@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { chromium } from 'playwright'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cp, mkdir, readFile, writeFile, readdir, stat } from 'node:fs/promises'
@@ -77,25 +76,7 @@ async function measure(index) {
     const env = { ...e.env, TABNIP_LANG: 'en' }
     const [width, height] = index !== samples ? [1440, 900] : [1024, 740]
     const dimension = String(width)
-    const dir = join(e.dir, 'Library/Application Support/Google/Chrome')
-    ctx = await chromium.launchPersistentContext(dir, {
-      env,
-      headless: true,
-      executablePath: chromium.executablePath(),
-      viewport: null,
-      timeout: 30000,
-      args: [
-        '--disable-extensions-except=' + ext,
-        '--load-extension=' + ext,
-        '--no-first-run',
-        '--disable-background-networking',
-        '--disable-sync',
-        '--disable-component-update',
-        '--host-resolver-rules=MAP * ~NOTFOUND',
-        '--no-default-browser-check',
-        '--window-size=' + width + ',' + height,
-      ],
-    })
+    ctx = await e.browser(ext, { env, width, height, timeout: 30000 })
     const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'))
     const id = new URL(worker.url()).host
     const installed = await cli(['install', id])
