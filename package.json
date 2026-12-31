@@ -15,6 +15,7 @@
     "test:bridge": "cargo build --locked && node --test tests/*.integration.mjs",
     "test:chrome": "node tests/chrome.e2e.mjs",
     "test:background": "node tests/background.e2e.mjs",
+    "test:recovery": "node tests/recovery.e2e.mjs",
     "format": "prettier --write extension/src extension/static/*.html extension/static/*.css scripts tests perf/bench/*.mjs",
     "format:check": "prettier --check extension/src extension/static/*.html extension/static/*.css scripts tests perf/bench/*.mjs",
     "bench": "cargo build --release --locked && node tests/performance.mjs",

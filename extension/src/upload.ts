@@ -162,17 +162,21 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
   const rejected = record()
   // Selection is the only effect under our control. A site may consume,
   // reject or replace the picker synchronously or on its next render.
-  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  await new Promise<void>((resolve) => setTimeout(resolve, input.settle?.interval ?? 0))
   if (input.checkOwnership && (await chrome.runtime.sendMessage({ op: 'task-access' })) !== true)
     return { ok: false, code: 'scope' }
+  // Once the events have fired, a cleared or replaced picker says nothing
+  // about server acceptance. Report what changed and keep the original guard.
+  if (cache.href !== location.href || (input.deadline !== undefined && Date.now() > input.deadline))
+    return { ok: false, code: 'unknown', issues: ['upload_context_changed'] }
+  if (!target.isConnected) return { ok: false, code: 'unknown', issues: ['upload_picker_removed'] }
+  if (!entry.isCurrent()) return { ok: false, code: 'unknown', issues: ['upload_context_changed'] }
+  if (!target.files?.length) return { ok: false, code: 'unknown', issues: ['upload_picker_cleared'] }
   if (
-    cache.href !== location.href ||
-    !entry.isCurrent() ||
-    (input.deadline !== undefined && Date.now() > input.deadline) ||
-    target.files?.length !== state.files.length ||
+    target.files.length !== state.files.length ||
     state.files.some((file, i) => target.files?.[i] !== file)
   )
-    return { ok: false, code: 'unknown' }
+    return { ok: false, code: 'unknown', issues: ['upload_file_changed'] }
   if (target.matches('[aria-invalid="true"],:invalid')) {
     return { ok: false, code: rejected() ? 'upload_failed' : 'unknown' }
   }

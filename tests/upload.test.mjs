@@ -268,6 +268,11 @@ test('selection is verified after change, never inferred from event dispatch or 
     }
     const result = await f.send({ sequence: 0, data: 'AQ==', last: true, file: file('demo.png', 1) })
     assert.equal(result.ok, failure === 'none', failure)
+    if (failure === 'clear') assert.deepEqual(Array.from(result.issues), ['upload_picker_cleared'])
+    if (failure === 'replace') assert.deepEqual(Array.from(result.issues), ['upload_picker_removed'])
+    if (failure === 'other draft')
+      assert.deepEqual(Array.from(result.issues), ['upload_context_changed'])
+    if (failure === 'takeover') assert.equal(result.issues, undefined)
     if (failure === 'none') assert.equal(f.target.files.length, 1)
     else
       assert.equal(

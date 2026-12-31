@@ -99,7 +99,7 @@ Use Tabnip to read https://example.org/ in read-only mode.
 Summarize its purpose in one sentence and finish the task.
 ```
 
-New profiles run HTTP and HTTPS tasks automatically after pairing. Upgrades keep your settings. If you chose individual approval, check the address and access in Chrome before clicking **Allow**. Tabnip opens at most one task window per Chrome profile. Tasks share it in separate tab groups. By default, the window closes after the last task finishes if only the standby tab remains.
+New profiles run HTTP and HTTPS tasks automatically after pairing. Upgrades keep your settings. If you chose individual approval, check the address and access in Chrome before clicking **Allow**. Tabnip opens at most one task window per Chrome profile. Tasks share it in separate tab groups. By default, the window closes after the last task finishes if only the standby tab remains. If an update removed the standby page, the next start or approval can prepare a replacement automatically once Tabnip confirms there are no live task tabs. The old window and its tabs stay untouched.
 
 <details>
 <summary>Try the same flow in Terminal</summary>
@@ -254,13 +254,15 @@ For an xterm.js session, [read the terminal](skills/tabnip/SKILL.md#web-terminal
 
 ## Verify a change
 
-**Check the page before continuing.** A standalone hover or click exits with a nonzero status. `code: "dispatched"` and `outcome: "unknown"` mean only that the action was sent. Use [`expect`](skills/tabnip/SKILL.md#actions) to check for new text or a control. After a timeout, `expect TASK --resume` rechecks a valid condition without repeating the action.
+**Check what changed.** Tabnip waits for a unique, usable control and reads back edits. For a same-origin navigation or a button that declares its own state, `outcome: "ready"` with `effect` describes the observed change. To verify a particular result, put [`expect`](skills/tabnip/SKILL.md#actions) immediately after the action. `code: "dispatched"` with `outcome: "unknown"` means the action was sent and its effect remains unconfirmed.
 
-**Never repeat an uncertain submission or upload.** Use `expect TASK --resume` on the original task to [check a late receipt](skills/tabnip/publishing.md). A pending result keeps the tab open. A verified failure lets you correct the draft.
+**Never repeat an uncertain submission or upload.** Tabnip checks for delayed evidence after a site consumes the selected file or acknowledges a publish click. `expect TASK --resume` continues the original check. For a confirmation dialog covering the list, `expect TASK --resume --from READ_TASK` can verify the same record twice in another authorized, read-only task. [Receipt requirements](skills/tabnip/publishing.md#check-the-outcome) apply.
 
-- **YouTube Studio** can refresh the original content list once if a success dialog covers a stale row. It requires two consecutive public readings for the same video ID. A watch link alone cannot confirm publication.
-- **X** shares its sign-in across tabs. Tabnip runs one interactive X or Twitter task at a time per Chrome profile. Use `refs TASK @` to list accounts by handle. Verify the active account outside the menu. If the sidebar **Post** link times out while opening the editor, inspect the page, navigate within the same origin or finish the task. For a single image, Tabnip compares the preview pixels and dimensions with the original. **Edit** and **Remove** may include the exact filename. `attached` confirms the image is in the draft. Check upload completion separately.
-- **Pinterest** can show the preview’s intrinsic size and available asset ID in `pin TASK`, including in the design editor. A preview or “Changes saved” leaves upload completion unconfirmed.
+Use `attachments TASK --match IMAGE` to compare a single visible draft preview with a local image without selecting a file on the page. A match confirms pixels only. Ordinary `finish TASK` keeps an unconfirmed upload or submission open. Only on an explicit request to close anyway, `finish TASK --close-unconfirmed` closes the owned tab and records the unresolved operation. Closing ends recovery in that task.
+
+- **YouTube Studio** can verify a late upload after two matching checks of the original filename, new video ID, private save and completed checks. To verify publication, Tabnip can refresh the original content list once if a success dialog covers a stale row. It requires two consecutive public readings for the same video ID. A watch link alone cannot confirm publication.
+- **X** shares its sign-in across tabs. Tabnip runs one interactive X or Twitter task at a time per Chrome profile. Use `refs TASK @` to list accounts by handle. Verify the active account outside the menu. If the sidebar **Post** link times out while opening the editor, inspect the page, navigate within the same origin or finish the task. For a single image, Tabnip compares the preview pixels and dimensions with the original. **Edit** and **Remove** may include the exact filename. If a video status names the file, it must match the selection and show it is ready. `attached` confirms a draft attachment. Verify publication separately.
+- **Pinterest** can show the preview’s intrinsic size and available asset ID in `pin TASK`, including in the design editor. When no asset ID is available, `pin TASK --timing` can report a pixel match in the original editor. An upload still needs independent confirmation. A preview or “Changes saved” alone leaves it unresolved.
 - **Other editors** can verify matching attachments or the original draft’s new submission receipt. `sameDraft: true` confirms submission without disclosing a private URL. Check the audience separately.
 
 <details>

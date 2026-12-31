@@ -1,0 +1,41 @@
+import { protocolLimits } from './limits.js'
+import type { PageIssue } from './protocol.js'
+
+// One budget per operation. This scheduler may wait or wake a reader, but
+// deliberately has no action callback: it can never retry a dispatched write.
+export class ObservationWindow {
+  private interval: number = protocolLimits.readRetryMs
+  constructor(
+    readonly end: number,
+    private wait: (ms: number, epoch: number) => void | Promise<void>,
+    private guard: () => void,
+  ) {}
+
+  get remaining() {
+    return Math.max(0, this.end - Date.now())
+  }
+
+  progress() {
+    this.interval = protocolLimits.readRetryMs
+  }
+
+  async next(epoch: number, maximum = Infinity) {
+    this.guard()
+    const delay = Math.min(this.remaining, this.interval, maximum)
+    if (delay <= 0) return false
+    await this.wait(delay, epoch)
+    this.guard()
+    this.interval = Math.min(this.interval * 2, protocolLimits.readRetryMaxMs)
+    return true
+  }
+}
+
+// Only a known, completed selection followed by a consumed file control
+// may initiate automatic receipt observation. Never infer dispatch from
+// transport loss, a navigation, a replaced file, or a generic "unknown".
+export function consumedPicker(issues?: readonly PageIssue[]) {
+  return (
+    issues?.length === 1 &&
+    (issues[0] === 'upload_picker_cleared' || issues[0] === 'upload_picker_removed')
+  )
+}

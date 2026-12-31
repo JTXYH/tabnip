@@ -2,6 +2,11 @@
 
 ## 0.0.1 · Unreleased developer preview
 
+- Recover a missing standby page on demand after an update. Leave the old window and unrelated tabs untouched.
+- Wait for controls to become usable, check edited values after rendering and verify bound navigation and control state changes. Check delayed upload and publication receipts without replaying a write.
+- Compare an existing draft preview with a local image using `attachments TASK --match IMAGE`. Use `expect TASK --resume --from READ_TASK` to check a public record behind a confirmation dialog.
+- Support an explicit `finish TASK --close-unconfirmed` while retaining the unresolved category. Ordinary finish keeps the uncertain task available for verification.
+
 - Return authorized page text, field values, destination URLs, filenames and terminal results without automatic redaction. Ordinary reads still omit field values and password controls.
 - Use a compact, edge-to-edge toolbar popup with local site icons, a direct settings shortcut and per-task actions under **⋯**. The Mac app and the Codex chat card share the same visual style.
 - Recognize visible editor overlays with stale ARIA flags using focus and hit testing. Insert text into a single empty paragraph without replacing protected widgets beside it.
@@ -17,7 +22,7 @@
 - Use ordinary clicks for text menu rows with decorative icons. Interrupted browser mouse input reports the last attempted `pointerPhase` without replaying the gesture.
 - To keep the task window open when you return control, turn off **Minimize the window on return** under **General**. The saved choice applies on the next return.
 - Distinguish a **Post** navigation link from the final submit button. A missing editor no longer prevents inspection, same-origin navigation or safe task cleanup.
-- Recheck a pending upload with `expect TASK --resume` without selecting files again. A video preview can confirm an X draft attachment. YouTube Studio can confirm an upload with a new completion notice and video link. Publication requires separate evidence.
+- Recheck a pending upload with `expect TASK --resume` without selecting files again. Match a named X video status to the selected file. Check a new Studio video against its private save and completed checks if the upload notice disappears. Compare a Pin preview with the original pixels and require a separate completion notice. Publication requires separate evidence.
 - Show the Dock and menu bar icons independently. Click the menu bar cat once to open or restore the Mac manager. **Quit Tabnip** is at the bottom right of **Connection** and **Settings**.
 - Verify individual controls with `field` and read Pinterest creation and edit fields before publication. Unavailable required fields leave the read unconfirmed.
 - Use `hover TASK REF ID` or a batch `hover` followed by `expect` to open a menu without clicking. For hover and some clicks, interactive tasks use the required Chrome `debugger` permission only for the duration of the mouse input. No remote debugging port is needed.

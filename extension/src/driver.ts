@@ -1,10 +1,13 @@
 import { Unsafe, type Guard, type PageBridge } from './browser.js'
+import { ImageComparison } from './attachments.js'
 import { compact, runBatch } from './batch.js'
 import { checkpoint, conclude, lastActionStep, phaseOf, unverified } from './outcome.js'
-import type { PageInput, PageOutput } from './page.js'
+import type { EffectWatch, PageInput, PageOutput } from './page.js'
 import { isUploadChunk } from './upload.js'
+import { ObservationWindow, consumedPicker } from './recovery.js'
 import {
   Verification,
+  publicationDigest,
   pinObjectDigest,
   studioOrigin,
   taskDigest,
@@ -61,6 +64,7 @@ import {
 } from './protocol.js'
 
 interface Hooks {
+  source?(task: string): Driver | undefined
   limits?(): Limits
   minimizeOnReturn?(): boolean
   access?(target: URL): 'auto' | 'ask' | 'attention' | 'blocked'
@@ -165,6 +169,7 @@ export class Driver {
   preview?: Preview
   progress?: BatchProgress
   private observation?: Observation
+  private comparison = new ImageComparison()
   private startUrl?: string
   private baseline?: {
     text?: string
@@ -173,6 +178,7 @@ export class Driver {
     viewport: boolean
     condition?: Expectation
     mouse?: MouseInput
+    confirmedEffect?: true
     timedOut?: true
   }
   // One in-memory timing hint only. Never retain the viewer's board name
@@ -259,6 +265,7 @@ export class Driver {
   }
 
   private invalidate(reason = 'interrupted') {
+    this.comparison.clear()
     if (this.task?.page) this.pages.cancelInput?.(this.task.page)
     clearTimeout(this.animation)
     this.watchButton = undefined
@@ -268,6 +275,11 @@ export class Driver {
     this.checking?.abort.abort(reason)
     this.progress = undefined
     this.resume?.()
+  }
+
+  private observations(end: number, guard: Guard) {
+    const generation = this.fence
+    return new ObservationWindow(end, (ms, epoch) => this.delay(ms, epoch, generation), guard)
   }
 
   private delay(ms: number, loads: number, generation: number) {
@@ -429,6 +441,8 @@ export class Driver {
     delete next[key]
     if (lastOperation.phase === 'submitted' && 'studio' in pending)
       next.submittedVideos = [...(task.submittedVideos ?? []), pending.studio]
+    if (lastOperation.phase === 'submitted' && 'publication' in pending && pending.publication)
+      next.submittedItems = [...(task.submittedItems ?? []), pending.publication]
     if (lastOperation.phase === 'submitted' && 'receipt' in pending && pending.draftDigest)
       next.submittedDrafts = [...(task.submittedDrafts ?? []), pending.draftDigest]
     await this.save(false, undefined, next)
@@ -436,6 +450,7 @@ export class Driver {
     if (pending !== task[key]) throw new Unsafe('interrupted')
     delete task[key]
     if (next.submittedVideos) task.submittedVideos = next.submittedVideos
+    if (next.submittedItems) task.submittedItems = next.submittedItems
     if (next.submittedDrafts) task.submittedDrafts = next.submittedDrafts
     task.lastOperation = lastOperation
   }
@@ -712,12 +727,28 @@ export class Driver {
       if (typeof message.args.ref !== 'string' || Object.keys(message.args).length !== 1)
         return Promise.resolve(fail('request'))
     } else if (message.args.detail === 'terminal') return Promise.resolve(fail('request'))
+    if (message.op === 'expectFrom') {
+      if (
+        message.args.resume !== true ||
+        typeof message.args.from !== 'string' ||
+        !/^[a-f0-9]{12}$/.test(message.args.from) ||
+        typeof message.args.sourceGrant !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(message.args.sourceGrant) ||
+        Object.keys(message.args).some(
+          (name) => !['resume', 'from', 'sourceGrant', 'seconds', 'useDefault'].includes(name),
+        )
+      )
+        return Promise.resolve(fail('request'))
+    } else if (message.args.from !== undefined || message.args.sourceGrant !== undefined)
+      return Promise.resolve(fail('request'))
     const raw: Request =
-      message.op === 'cdpClick'
-        ? { ...message, op: 'click' }
-        : message.op === 'terminal'
-          ? { ...message, op: 'receipt', args: { detail: 'terminal', ref: message.args.ref } }
-          : message
+      message.op === 'expectFrom'
+        ? { ...message, op: 'expect' }
+        : message.op === 'cdpClick'
+          ? { ...message, op: 'click' }
+          : message.op === 'terminal'
+            ? { ...message, op: 'receipt', args: { detail: 'terminal', ref: message.args.ref } }
+            : message
     const task = this.task
     // A recovered session or a takeover in a second tab can also be a
     // competing writer. Reads, status, return and cleanup remain available.
@@ -804,8 +835,9 @@ export class Driver {
       return result
     })
     if (
-      (raw.op === 'expect' || raw.op === 'batch' || raw.op === 'upload') &&
-      (this.batching === raw.id || this.checking?.id === raw.id)
+      ((raw.op === 'expect' || raw.op === 'batch' || raw.op === 'upload') &&
+        (this.batching === raw.id || this.checking?.id === raw.id)) ||
+      (raw.op === 'click' && raw.autoVerify === true && !this.checking && !this.batching)
     )
       this.pendingPlan = completed.then(
         () => {},
@@ -814,11 +846,18 @@ export class Driver {
     return completed
   }
 
-  private protectedFinish(task: Task): Reply | undefined {
-    if (task.pendingSubmission || task.pendingUpload)
-      return { ...this.status(task), ...fail('unknown'), outcome: 'unknown', kept: true }
+  private protectedFinish(task: Task, closeUnconfirmed = false): Reply | undefined {
     if (this.observation?.upload)
       return { ...this.status(task), ...fail('busy'), outcome: 'transferring', kept: true }
+    if (
+      (task.pendingSubmission || task.pendingUpload) &&
+      (!closeUnconfirmed ||
+        task.phase !== 'running' ||
+        this.checking ||
+        this.batching ||
+        (task.pendingSubmission && task.pendingUpload))
+    )
+      return { ...this.status(task), ...fail('unknown'), outcome: 'unknown', kept: true }
     return
   }
 
@@ -882,8 +921,11 @@ export class Driver {
     }
     if (this.queued >= protocolLimits.queuedRequests) return Promise.resolve(fail('busy'))
     if (this.batching && raw.op !== 'status') return Promise.resolve(fail('busy'))
-    if (raw.op === 'upload' && raw.args.expected !== undefined) {
-      if (!evidence(raw.args.expected) || !('uploaded' in raw.args.expected))
+    if (raw.op === 'upload' && (raw.args.expected !== undefined || raw.autoVerify === true)) {
+      if (
+        raw.args.expected !== undefined &&
+        (!evidence(raw.args.expected) || !('uploaded' in raw.args.expected))
+      )
         return Promise.resolve(fail('request'))
       if (isUploadChunk(raw.args.chunk) && raw.args.chunk.last) return this.checkedUpload(raw)
     }
@@ -891,7 +933,54 @@ export class Driver {
       if (this.checking) return Promise.resolve(fail('busy'))
       return raw.op === 'batch' ? this.batch(raw) : this.expect(raw)
     }
-    return this.single(raw)
+    return this.dispatchAndObserve(raw)
+  }
+
+  // The only transition from sending a click to verification is one-way.
+  // A pending submission may be checked here, never replayed or refreshed.
+  private async dispatchAndObserve(m: Request, latest = Infinity, terminal = true): Promise<Reply> {
+    const t = this.task,
+      generation = this.fence
+    const sent = await this.single(m, latest)
+    if (
+      !terminal ||
+      !m.autoVerify ||
+      m.op !== 'click' ||
+      !sent.ok ||
+      sent.code !== 'dispatched' ||
+      sent.inputMode !== 'dom' ||
+      sent.pointerPhase ||
+      !t ||
+      t !== this.task ||
+      this.fence !== generation ||
+      t.phase !== 'running' ||
+      this.queued ||
+      this.checking ||
+      typeof t.pendingSubmission !== 'object' ||
+      Date.now() >= latest
+    )
+      return sent
+    const verified = await this.expect(
+      { ...m, op: 'expect', args: { useDefault: true } },
+      latest,
+      'submission',
+    )
+    if (verified.code === 'timeout') return sent
+    if (!verified.ok || verified.outcome !== 'submitted')
+      return { ...verified, dispatched: [this.progress?.step ?? 1] }
+    return {
+      ...verified,
+      inputMode: 'dom',
+      dispatched: [this.progress?.step ?? 1],
+      ...(this.batching
+        ? {}
+        : {
+            steps: [
+              { op: 'click', phase: 'dispatched', inputMode: 'dom' },
+              { op: 'expect', phase: 'submitted' },
+            ],
+          }),
+    }
   }
 
   // Only observational scripts may race a deadline. Late results cannot write
@@ -939,17 +1028,14 @@ export class Driver {
   private async waitForNavigation<T>(t: Task, end: number, attempt: () => Promise<T>) {
     const generation = this.fence
     const guard = this.guard(t, generation)
-    let backoff: number = protocolLimits.readRetryMs
+    const window = this.observations(end, guard)
     for (;;) {
       const loads = this.loads
       guard()
       try {
         return await attempt()
       } catch (e) {
-        const left = end - Date.now()
-        if (why(e) !== 'loading' || t.phase !== 'running' || left <= 0) throw e
-        await this.delay(Math.min(left, backoff), loads, generation)
-        backoff = Math.min(backoff * 2, protocolLimits.readRetryMaxMs)
+        if (why(e) !== 'loading' || t.phase !== 'running' || !(await window.next(loads))) throw e
       }
     }
   }
@@ -1043,7 +1129,7 @@ export class Driver {
     let parsingSample: string | undefined
     let stableSince = Date.now()
     let lastFields = ''
-    let backoff: number = protocolLimits.readRetryMs
+    const window = this.observations(end, guard)
     for (;;) {
       const loads = this.loads
       let result
@@ -1108,7 +1194,7 @@ export class Driver {
       const sample = result.parsing && pin ? JSON.stringify(pin) : undefined
       const confirming = sample !== undefined && sample !== parsingSample
       parsingSample = sample
-      if (confirming) backoff = protocolLimits.readRetryMs
+      if (confirming) window.progress()
       const loading =
         confirming ||
         !pin ||
@@ -1157,11 +1243,10 @@ export class Driver {
         loading || openingPicker ? left : settling ? Math.min(left, settleUntil - Date.now()) : 0
       // Reserve the last retry interval for the read itself. A timer
       // that fires late must not start another multi-second injection.
-      const pause = Math.min(backoff, wait, left - protocolLimits.readRetryMs)
-      if (pause > 0 && t.phase !== 'verify') {
-        await this.delay(pause, loads, generation)
-        guard()
-        backoff = Math.min(backoff * 2, protocolLimits.readRetryMaxMs)
+      if (
+        t.phase !== 'verify' &&
+        (await window.next(loads, Math.min(wait, left - protocolLimits.readRetryMs)))
+      ) {
         if (Date.now() <= end) continue
       }
       if (!pin || confirming) return report(fail(result.parsing ? 'loading' : 'pin_unavailable'))
@@ -1192,6 +1277,7 @@ export class Driver {
           : {}),
         currentUrl,
         pin: renderedLater.length ? { ...pin, renderedLater } : pin,
+        ...(timing && result.issues?.length ? { issues: result.issues } : {}),
       })
     }
   }
@@ -1209,6 +1295,7 @@ export class Driver {
       if (
         detail !== 'links' &&
         detail !== 'media' &&
+        detail !== 'attachments' &&
         detail !== 'pin' &&
         detail !== 'field' &&
         detail !== 'terminal'
@@ -1239,6 +1326,58 @@ export class Driver {
     }
     try {
       if (input.detail === 'pin') return await this.inspectPin(t, input, signal)
+      if (input.detail === 'attachments') {
+        const guard = this.guard(t)
+        const compare = args.compare !== undefined || args.chunk !== undefined
+        if (compare && this.checking) return fail('busy')
+        const local = compare ? await this.comparison.read(args.compare, args.chunk) : undefined
+        guard()
+        if (local === 'more') return { ok: true }
+        if (compare && !local) return fail('media_unavailable')
+        const window = this.observations(Math.min(until, Date.now() + this.pageBudget), guard)
+        input.view = random(8)
+        if (local) input.sample = true
+        let previous: { documentId: string; sample: string } | undefined
+        let bound: string | undefined
+        while (window.remaining) {
+          const epoch = this.loads
+          const observation = await this.probe(t, input, guard, signal, window.end)
+          if (!observation) return fail('timeout')
+          const { attachment, sample, documentId } = observation
+          if (!observation.ok || !attachment || !documentId) return fail(observation.code ?? 'unknown')
+          if (bound && bound !== documentId) return fail('stale')
+          bound = documentId
+          if (!local) return { ...this.status(), attachment }
+          if (attachment.status === 'busy') {
+            previous = undefined
+          } else {
+            if (
+              !sample ||
+              attachment.status !== 'preview' ||
+              sample.w !== attachment.width ||
+              sample.h !== attachment.height
+            )
+              return {
+                ...this.status(),
+                attachment: { ...attachment, pixels: 'unavailable' },
+                ...fail('media_unavailable'),
+              }
+            if (previous?.documentId === documentId && previous.sample === sample.digest) {
+              const matches =
+                sample.w === local.w && sample.h === local.h && sample.digest === local.digest
+              return {
+                ...this.status(),
+                attachment: { ...attachment, pixels: matches ? 'match' : 'different' },
+                ...(matches ? {} : fail('unconfirmed')),
+              }
+            }
+            previous = { documentId, sample: sample.digest }
+            window.progress()
+          }
+          if (!(await window.next(epoch))) break
+        }
+        return fail('timeout')
+      }
       const result = await this.probe(t, input, this.guard(t), signal, until)
       if (!result) return fail('timeout')
       if (!result.ok) return fail(result.code ?? 'unknown')
@@ -1318,7 +1457,13 @@ export class Driver {
           // A subsequent edit can change the active view but cannot prove
           // that a previous account switch or navigation ever succeeded.
           if (op === 'click' && unverified(steps)) args = { ...args, unresolved: true }
-          return this.single({ ...m, op, args }, latest)
+          const next = Array.isArray(m.args.steps) ? m.args.steps[this.progress?.step ?? 1] : undefined
+          const terminal = !next || next[0] === 'read'
+          return this.dispatchAndObserve(
+            { ...m, op, args, autoVerify: next?.[0] === 'expect' ? undefined : m.autoVerify },
+            latest,
+            terminal,
+          )
         },
         onStep,
         expectSeconds,
@@ -1326,12 +1471,19 @@ export class Driver {
           steps.push({
             op,
             phase: phaseOf(op, reply),
+            ...(reply.effect ? { effect: reply.effect } : {}),
             ...(op === 'click' || op === 'hover' ? mouseEvidence(reply) : {}),
           }),
       )
       if (!result.ok && result.at && steps.length < result.at && this.progress)
         steps.push({ op: this.progress.op, phase: phaseOf(this.progress.op, result) })
       if (steps.some((step) => step.op !== 'read')) result.steps = steps
+      if (m.autoVerify && result.ok) {
+        const dispatched = steps.flatMap((step, i) =>
+          ['click', 'hover', 'open'].includes(step.op) ? [i + 1] : [],
+        )
+        if (dispatched.length) result.dispatched = dispatched
+      }
       if (this.task === t && this.fence === generation) {
         if (motionFor(t) === 'loading') this.settle(t)
         else if (result.ok && this.progress && (!result.scroll || scrolled(result.scroll)))
@@ -1466,20 +1618,29 @@ export class Driver {
             return answer(this.status())
           }
           if (raw.op === 'finish') {
-            const blocked = this.protectedFinish(t)
+            const blocked = this.protectedFinish(t, raw.args.closeUnconfirmed === true)
             if (blocked) return answer(blocked)
+            const unresolved = t.pendingSubmission
+              ? 'submission'
+              : t.pendingUpload
+                ? 'upload'
+                : undefined
             const page = t.page
             await this.waitForNavigation(t, Date.now() + this.pageBudget, () =>
               this.pages.close(page, t.origin, guard, discard),
             )
             this.hooks.finished?.(t)
             await this.end(fail('ended'))
-            return answer({ ok: true, kept: false })
+            return answer({ ok: true, kept: false, ...(unresolved ? { unresolved } : {}) })
           }
           if (raw.op === 'receipt') {
             const receipt = await this.inspect(t, 'receipt', raw.args, new AbortController().signal)
             guard()
-            if (receipt.ok || receipt.pin || receipt.field) this.record(t, 'read')
+            if (
+              (receipt.ok || receipt.pin || receipt.field) &&
+              (raw.args.detail !== 'attachments' || receipt.attachment)
+            )
+              this.record(t, 'read')
             return answer(receipt)
           }
           if (raw.op === 'read') {
@@ -1526,7 +1687,7 @@ export class Driver {
             return answer({ ...this.status(), page: result.page })
           }
           if (raw.op === 'upload') return answer(await this.upload(t, raw, guard))
-          return answer(await this.act(t, raw, guard))
+          return answer(await this.act(t, raw, guard, latest))
         } catch (e) {
           const reason = why(e)
           if (generation !== this.fence && raw.op === 'read') return answer(fail('stale'))
@@ -1580,11 +1741,13 @@ export class Driver {
     const forAction = raw.id === this.batching && raw.args.forAction === true
     const expected = forAction && isExpectation(raw.args.expected) ? raw.args.expected : undefined
     const target = t.page
+    const lookup = forAction && typeof raw.args.matchLabel === 'string' ? random(8) : undefined
     let controlsOnly = options.controlsOnly
     let lastHidden: string | undefined
     let renderIssue: NonNullable<PageOutput['issues']>[number] | undefined
     let selectedRead: (PageOutput & { documentId: string }) | undefined
-    let backoff: number = protocolLimits.readRetryMs
+    const window = this.observations(end, guard)
+    let lookupDocument: string | undefined
     const observe = () =>
       this.pages.execute(
         target,
@@ -1600,6 +1763,7 @@ export class Driver {
           matchLabel:
             forAction && typeof raw.args.matchLabel === 'string' ? raw.args.matchLabel : undefined,
           forAction,
+          lookup,
         },
         guard,
       )
@@ -1612,6 +1776,15 @@ export class Driver {
         selectedRead = undefined
         guard()
         const page = result.page
+        // The label is a locator only before binding. Never refind a spent
+        // reference or let a late match move the write to a new document.
+        if (lookupDocument && result.documentId !== lookupDocument)
+          return { ok: false, code: 'stale' as const, documentId: result.documentId }
+        if (forAction && result.lookupPending && result.ok && page && !result.unreadable) {
+          lookupDocument = result.documentId
+          if (await window.next(loads)) continue
+          return result
+        }
         if (result.unreadable) {
           // A modal or its frame can be replaced while loading. Give it the
           // same retry budget as an empty page, even with a hidden picker.
@@ -1666,9 +1839,7 @@ export class Driver {
         throw new Unsafe('loading')
       }
       if (motionFor(t) !== 'loading') this.show(t, 'loading')
-      await this.delay(Math.min(backoff, left), loads, generation)
-      guard()
-      backoff = Math.min(backoff * 2, protocolLimits.readRetryMaxMs)
+      await window.next(loads)
     }
   }
 
@@ -1683,16 +1854,31 @@ export class Driver {
     const generation = this.fence
     try {
       const selected = await this.single(m)
-      if (!selected.ok || this.task !== t || this.fence !== generation)
+      const consumed =
+        m.autoVerify === true &&
+        selected.code === 'unknown' &&
+        consumedPicker(selected.issues) &&
+        t.pendingUpload &&
+        t.pendingUpload !== true
+      if ((!selected.ok && !consumed) || this.task !== t || this.fence !== generation)
         return selected.ok ? fail('unknown') : selected
-      const checked = await this.expect({
-        ...m,
-        op: 'expect',
-        args: { expected: m.args.expected, useDefault: true },
-      })
+      if (!consumed && !m.args.expected) return selected
+      const checked = await this.expect(
+        {
+          ...m,
+          op: 'expect',
+          args: { expected: m.args.expected, useDefault: true },
+        },
+        Infinity,
+        consumed ? 'upload' : undefined,
+      )
+      // No additional selection is sent. Keep the first useful diagnostic
+      // together with the reason the final observation was inconclusive.
+      if (consumed && checked.code === 'timeout')
+        return { ...selected, issues: [...new Set([...selected.issues!, ...(checked.issues ?? [])])] }
       return {
         ...checked,
-        selected: selected.selected,
+        selected: checked.selected ?? selected.selected,
         steps: [
           { op: 'upload', phase: 'selected' },
           { op: 'expect', phase: phaseOf('expect', checked) },
@@ -1772,6 +1958,7 @@ export class Driver {
         view: seen.page.view,
         documentId: seen.documentId,
         count,
+        ...(expected ? { completionRequired: true as const } : {}),
         ...(pinDraft ? { pinDraft } : {}),
       }
     if (!chunk.sequence || chunk.last) {
@@ -1790,6 +1977,9 @@ export class Driver {
           ref,
           view: seen.page.view,
           upload: chunk,
+          ...(m.autoVerify
+            ? { settle: { interval: protocolLimits.readRetryMs, budget: this.pageBudget } }
+            : {}),
           expected,
         },
         guard,
@@ -1810,7 +2000,10 @@ export class Driver {
           result.code === 'duplicate_file'
         )
           delete t.pendingUpload
-        return fail(result.code ?? 'unknown')
+        return {
+          ...fail(result.code ?? 'unknown'),
+          ...(result.issues?.length ? { issues: result.issues } : {}),
+        }
       }
       if (chunk.last) {
         const selected = { op: 'upload', phase: 'selected', done: 1 } as const
@@ -1828,7 +2021,61 @@ export class Driver {
     }
   }
 
-  private async act(t: Task, m: Request, guard: Guard): Promise<Reply> {
+  // A follow-up observation can only establish a specific UI fact. The
+  // gesture has already run. Never repeat it, even when a read times out.
+  private async observeEffect(
+    t: Task,
+    watch: EffectWatch,
+    view: string,
+    documentId: string,
+    guard: Guard,
+    latest: number,
+  ) {
+    const navigation = 'destination' in watch
+    if (navigation && !safeNavigation(watch.destination, t.origin)) return
+    const window = this.observations(
+      Math.min(latest, Date.now() + Math.min(this.pageBudget, protocolLimits.injectionMs)),
+      guard,
+    )
+    const abort = new AbortController()
+    let previous: { effect: NonNullable<PageOutput['effect']>; documentId: string } | undefined
+    while (window.remaining) {
+      const loads = this.loads
+      try {
+        const result = await this.probe(
+          t,
+          { mode: 'check', origin: t.origin, view, checkEffect: watch },
+          guard,
+          abort.signal,
+          window.end,
+        )
+        guard()
+        if (
+          !result ||
+          !result.ok ||
+          result.code ||
+          !result.documentId ||
+          result.verified ||
+          (!navigation && documentId !== result.documentId)
+        )
+          return
+        if (result.effect && navigation === (result.effect === 'navigated')) {
+          if (previous?.effect === result.effect && previous.documentId === result.documentId)
+            return result.effect
+          previous = { effect: result.effect, documentId: result.documentId }
+          window.progress()
+        } else previous = undefined
+      } catch (error) {
+        guard()
+        if (why(error) !== 'loading') return
+        previous = undefined
+      }
+      if (!(await window.next(loads))) return
+    }
+    return
+  }
+
+  private async act(t: Task, m: Request, guard: Guard, latest: number): Promise<Reply> {
     if (!t.interact || !t.page) return fail('scope')
     const op = m.op as Action
     if (!['click', 'hover', 'enter', 'fill', 'select', 'scroll', 'open'].includes(op))
@@ -1887,11 +2134,16 @@ export class Driver {
       !submission &&
       !expected &&
       this.baseline?.timedOut &&
+      !this.baseline.confirmedEffect &&
       this.baseline.mouse?.inputMode === 'dom' &&
       this.baseline.documentId === seen.documentId
         ? this.baseline.view
         : undefined
-    if (submission && m.id === this.batching && (this.baseline || m.args.unresolved))
+    if (
+      submission &&
+      m.id === this.batching &&
+      ((this.baseline && !this.baseline.confirmedEffect) || m.args.unresolved)
+    )
       return fail('unknown')
     let studioVideoId: string | undefined
     if (submission && control) {
@@ -1914,7 +2166,16 @@ export class Driver {
       guard()
       if (!before.ok) return fail(before.code ?? 'stale')
       if (before.documentId !== seen.documentId) return fail('stale')
-      const binding = { view: seen.page.view, documentId: seen.documentId }
+      const publication = before.binding && (await publicationDigest(t, before.binding))
+      guard()
+      if ((before.binding && !publication) || (!publication && t.submittedItems?.length))
+        return fail('stale')
+      if (publication && t.submittedItems?.includes(publication)) return fail('duplicate')
+      const binding = {
+        view: seen.page.view,
+        documentId: seen.documentId,
+        ...(publication ? { publication } : {}),
+      }
       if (t.origin === studioOrigin) {
         studioVideoId = before.studioVideoId
         if (!studioVideoId || !videoIdPattern.test(studioVideoId)) return fail('stale')
@@ -1942,13 +2203,35 @@ export class Driver {
     await this.save(false)
     guard()
     this.show(t, op === 'scroll' ? (direction === 'down' ? 'down' : 'up') : op === 'enter' ? 'fill' : op)
-    if (op === 'fill' || op === 'enter') this.fillId = random(12)
+    const watch =
+      m.autoVerify === true &&
+      !submission &&
+      !expected &&
+      !control?.accountSwitch &&
+      (op === 'open' || op === 'hover' || op === 'click')
+    this.fillId = random(12)
     const result = await this.pages
       .execute(
         t.page,
         {
           mode: op,
           expected,
+          ...(watch ? { watch: true } : {}),
+          ...(op === 'fill' || op === 'select' || op === 'click' || op === 'hover'
+            ? {
+                settle: {
+                  interval: protocolLimits.readRetryMs,
+                  budget: Math.max(
+                    0,
+                    Math.min(
+                      latest - Date.now(),
+                      this.pageBudget,
+                      protocolLimits.injectionMs - protocolLimits.timeoutSnapshotMs,
+                    ),
+                  ),
+                },
+              }
+            : {}),
           ...(direct ? { forcePointer: true } : {}),
           ...(submission ? { submission: true } : {}),
           ...(studioVideoId ? { studioVideoId } : {}),
@@ -2044,6 +2327,30 @@ export class Driver {
         viewport: seen.viewport,
         mouse,
       }
+      if (
+        dispatched &&
+        watch &&
+        result.effectWatch &&
+        !mouse.pointerPhase &&
+        (op === 'open'
+          ? 'destination' in result.effectWatch
+          : mouse.inputMode && (op !== 'hover' || 'control' in result.effectWatch))
+      ) {
+        const effect = await this.observeEffect(
+          t,
+          result.effectWatch,
+          seen.page.view,
+          seen.documentId,
+          guard,
+          latest,
+        )
+        guard()
+        if (effect) {
+          if (this.batching) this.baseline = undefined
+          else this.baseline.confirmedEffect = true
+          return { ...this.status(), ...mouse, code: 'ready', effect, dispatched: [index] }
+        }
+      }
       if (dispatched) return { ...this.status(), ...mouse, code: 'dispatched' }
     }
     return result.scroll ? { ...this.status(), scroll: result.scroll } : { ...this.status(), ...tags }
@@ -2097,7 +2404,72 @@ export class Driver {
     guard()
   }
 
-  private async expect(m: Request, latest = Infinity): Promise<Reply> {
+  // Both grants must be current and must address distinct tabs of this exact
+  // origin. Only the read-only source can supply rows. Never send either
+  // grant, an item ID, or data from one page to the other document.
+  private publicationSource(owner: Task, id: string, grant: unknown) {
+    const source = this.hooks.source?.(id)
+    const task = source?.task
+    if (
+      !source ||
+      source === this ||
+      !task ||
+      task.id !== id ||
+      task.grant !== grant ||
+      task.interact ||
+      task.origin !== owner.origin ||
+      !task.page ||
+      task.page.tab === owner.page?.tab ||
+      task.pendingUpload ||
+      task.pendingSubmission
+    )
+      return
+    const generation = source.fence,
+      round = task.round,
+      page = task.page
+    const valid = () =>
+      this.hooks.source?.(id) === source &&
+      source.task === task &&
+      source.fence === generation &&
+      task.round === round &&
+      !expired(task) &&
+      task.phase === 'running' &&
+      task.page === page &&
+      task.origin === owner.origin &&
+      !task.interact &&
+      task.grant === grant
+    if (!valid()) return
+    return {
+      valid,
+      read: async (signal: AbortSignal, end: number) => {
+        if (!valid() || source.queued || source.checking || source.batching) return
+        let result: (PageOutput & { documentId: string }) | undefined
+        await source
+          .serial(async () => {
+            if (!valid()) return
+            const guard = () => {
+              if (!valid()) throw new Unsafe('interrupted')
+            }
+            result = await source.probe(
+              task,
+              { mode: 'check', origin: task.origin, view: '', publication: 'rows' },
+              guard,
+              signal,
+              end,
+            )
+          })
+          .catch(() => {})
+        if (valid()) return result
+        return
+      },
+    }
+  }
+
+  private async expect(
+    m: Request,
+    latest = Infinity,
+    automatic?: 'submission' | 'upload',
+  ): Promise<Reply> {
     const t = this.task
     if (!t || t.id !== m.task || t.grant !== m.grant || !t.page) return fail('task')
     if (this.checking || this.queued) return fail('busy')
@@ -2105,11 +2477,19 @@ export class Driver {
     // Only a batch can check a control. Its pre-action read knew the target
     // before filtering the snapshot down to the clicked control.
     const batch = m.id === this.batching
-    const resume = !batch && m.args.resume === true
+    const resume = !!automatic || (!batch && m.args.resume === true)
     // Only the authenticated task can supply the binding. No condition,
     // filename or URL from the caller can replace the original evidence.
     const upload = t.pendingUpload
     const submission = typeof t.pendingSubmission === 'object' ? t.pendingSubmission : undefined
+    const from = m.args.from
+    const source =
+      typeof from === 'string' ? this.publicationSource(t, from, m.args.sourceGrant) : undefined
+    if (from !== undefined && (!source || !submission?.publication || !resume || batch || upload))
+      return {
+        ...fail('stale'),
+        issues: [submission?.publication ? 'source_changed' : 'publication_receipt_missing'],
+      }
     if (upload && !batch && !resume) return fail('stale')
     if (upload === true || t.pendingSubmission === true || (upload && submission))
       return { ...this.status(), ...fail('unknown') }
@@ -2118,7 +2498,12 @@ export class Driver {
     if (!baseline || (resume && !durable && !baseline.condition)) return fail('stale')
     const target = batch ? m.args.expected : resume ? baseline.condition : m.args.text
     const expected = isExpectation(target) ? target : undefined
-    const seconds = m.args.useDefault === true ? this.limits.expectSeconds : m.args.seconds
+    const seconds =
+      automatic && !expected
+        ? Math.min(this.limits.expectSeconds, protocolLimits.injectionMs / 1000)
+        : m.args.useDefault === true
+          ? this.limits.expectSeconds
+          : m.args.seconds
     if (!expected && !(durable && resume)) return fail('request')
     const checkSubmission =
       submission && (resume || (batch && evidence(expected) && 'submitted' in expected))
@@ -2140,7 +2525,9 @@ export class Driver {
     baseline.condition = expected
     delete baseline.timedOut
     const generation = this.fence,
-      end = Math.min(Date.now(), latest) + seconds * 1000
+      end = automatic
+        ? Math.min(Date.now() + seconds * 1000, latest)
+        : Math.min(Date.now(), latest) + seconds * 1000
     const guard = this.guard(t, generation)
     const abort = new AbortController()
     this.checking = { id: m.id, until: end, abort }
@@ -2149,15 +2536,23 @@ export class Driver {
     try {
       // Save the dispatch count before the first potentially long wait.
       // No labels, input values, conditions or page text leave memory.
-      if (batch)
+      if (batch || automatic)
         await this.serial(async () => {
           guard()
           await this.save(false)
         })
       // Only while an explicit expectation is pending. Yield between checks so
       // takeover and stop can cancel immediately without waiting for timeout.
-      let delay: number = protocolLimits.readRetryMs
-      const verification = new Verification(t, baseline.documentId, expected, resume, !!checkSubmission)
+      const window = this.observations(end, guard)
+      const verification = new Verification(
+        t,
+        baseline.documentId,
+        expected,
+        resume,
+        !!checkSubmission,
+        m.autoVerify === true,
+      )
+      let observedIssues: PageOutput['issues']
       while (Date.now() <= end) {
         const loads = this.loads
         let reply: Reply | undefined
@@ -2177,25 +2572,43 @@ export class Driver {
                   ? { uploadCount: upload.count, resumeUpload: resume, pinDraft: upload.pinDraft }
                   : {}),
                 ...(checkSubmission ? { submission: true } : {}),
+                ...(source ? { publication: 'receipt' as const } : {}),
               },
               guard,
               abort.signal,
               end,
             )
             guard()
+            if (upload && resume && result?.issues?.length) observedIssues = result.issues
             if (result?.pinObject) await this.rememberPinObject(t, result, guard)
-            const decision = await verification.observe(result)
+            const rows =
+              source && result?.acknowledgement ? await source.read(abort.signal, end) : undefined
             guard()
+            const decision = await verification.observe(source && !rows ? undefined : result, rows)
+            guard()
+            if (source) {
+              if (!source.valid()) {
+                t.phase = 'running'
+                this.show(t)
+                reply = { ...this.status(), ...fail('stale'), issues: ['source_changed'] }
+                return
+              }
+              if (result?.ok)
+                observedIssues = [
+                  result.acknowledgement ? 'public_row_missing' : 'publication_receipt_missing',
+                ]
+            }
             if (Date.now() > end) return
             if (motionFor(t) === 'loading' && result) this.show(t, 'verify')
             if (!decision) {
-              if (verification.confirming) delay = protocolLimits.readRetryMs
+              if (verification.confirming) window.progress()
               return
             }
             const { kind } = decision
             if (kind === 'refresh') {
+              if (automatic) return
               await this.refreshStudio(t, decision.videoId, guard)
-              delay = protocolLimits.readRetryMs
+              window.progress()
               return
             }
             const release =
@@ -2235,6 +2648,7 @@ export class Driver {
               ...baseline.mouse,
               code: 'ready',
               outcome: kind,
+              ...('publicRow' in decision && decision.publicRow ? { publicRow: true } : {}),
               ...('videoId' in decision
                 ? { videoId: decision.videoId, visibility: 'public' as const }
                 : {}),
@@ -2251,14 +2665,15 @@ export class Driver {
         if (reply) return reply
         // Probe once at the end of the last backoff instead of sleeping
         // through the entire tail of the configured expectation window.
-        const left = end - Date.now()
-        if (left <= 0) break
-        await this.delay(Math.min(delay, left), loads, generation)
-        guard()
-        delay = Math.min(protocolLimits.readRetryMaxMs, delay * 2)
+        if (!(await window.next(loads))) break
       }
       guard()
       // No retries, no actions, and no stale fallback to the pre-click page.
+      if (automatic) {
+        t.phase = 'running'
+        this.show(t)
+        return { ...fail('timeout'), issues: observedIssues }
+      }
       const snapshot = await this.inspect(
         t,
         'read',
@@ -2275,6 +2690,7 @@ export class Driver {
         ...baseline.mouse,
         ...(snapshot.page ? compact(snapshot.page) : { readError: snapshot.code }),
         ...fail('timeout'),
+        ...(observedIssues?.length ? { issues: observedIssues } : {}),
         unmatched,
         seconds,
       }

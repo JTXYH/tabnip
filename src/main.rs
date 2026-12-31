@@ -26,7 +26,7 @@ const LEGACY_EXPECT_SECONDS: u64 = 8;
 fn request_seconds(op: &str, args: &Value) -> u64 {
     let bounded = |v: &Value| v.as_u64().unwrap_or(WAIT_CEILING).clamp(1, WAIT_CEILING);
     match op {
-        "wait" | "handoff" | "expect" => {
+        "wait" | "handoff" | "expect" | "expectFrom" => {
             // When useDefault is true, only Chrome knows the saved duration.
             let seconds = if args["useDefault"] == true {
                 WAIT_CEILING
@@ -34,7 +34,11 @@ fn request_seconds(op: &str, args: &Value) -> u64 {
                 bounded(&args["seconds"])
             };
             // An expectation may start a final page check at its deadline.
-            if op == "expect" { seconds + 5 } else { seconds }
+            if matches!(op, "expect" | "expectFrom") {
+                seconds + 5
+            } else {
+                seconds
+            }
         }
         "upload" if args["expected"].is_object() && args["chunk"]["last"] == true => {
             WAIT_CEILING + REQUEST_SECONDS

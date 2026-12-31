@@ -93,6 +93,11 @@ fn help() {
             "读取任务页的公开作品链接或媒体播放信息",
         ),
         (
+            "attachments TASK [--match IMAGE]",
+            "Inspect the current preview or compare local image pixels without selecting a file",
+            "只读检查附件预览，或与本地原图逐像素比对，不操作网页文件框",
+        ),
+        (
             "field TASK REF",
             "Read one fresh field, switch, tag list or file count",
             "用新引用回读单个字段、开关、标签列表或已选文件数",
@@ -148,7 +153,7 @@ fn help() {
             "滚动一屏",
         ),
         (
-            "expect TASK --resume [SECONDS]",
+            "expect TASK --resume [--from READ_TASK] [SECONDS]",
             "Recheck a pending upload, submission or previous condition without resending",
             "复核待确认的上传、提交或上次的等待条件，不重发",
         ),
@@ -168,9 +173,9 @@ fn help() {
             "login / confirm / blocked / other",
         ),
         (
-            "finish TASK | stop TASK",
-            "Close the verified task page or leave it open",
-            "完成并清理或停止并保留页面",
+            "finish TASK [--close-unconfirmed] | stop TASK",
+            "Close the owned tab or stop and keep it. Only explicitly close an uncertain write at the user's request",
+            "关闭任务页或停止并保留页面。仅用户明确要求时才关闭结果未确认的页面",
         ),
         (
             "forget PROFILE | uninstall",
@@ -193,6 +198,22 @@ fn message(code: &str, locale: &str) -> &'static str {
         "terminal_dispatch" => (
             "Input sent. Check terminal output with a fresh reference. Do not resend.",
             "已发出输入。请用新引用核对终端输出，勿重复输入或回车。",
+        ),
+        "upload_picker_changed" => (
+            "The page cleared or removed the picker after selection. Upload unconfirmed. Use tabnip expect TASK --resume on the original task. Do not select the file again.",
+            "选入文件后，页面清空或移除了文件框。上传结果待确认。请在原任务用 tabnip expect TASK --resume 核对，勿重选文件。",
+        ),
+        "value_unstable" => (
+            "The page did not retain the requested value. Read the same field again before continuing.",
+            "网页没有稳定保留填入的值，请先回读该字段。",
+        ),
+        "target_busy" | "target_moving" => (
+            "The control stayed busy or moving. No input was sent. Read it again when stable.",
+            "控件仍在忙或移动，尚未发送操作。请等它稳定后重新读取。",
+        ),
+        "finish_pending" => (
+            "The task stays open. Check with expect TASK --resume. Only if the user explicitly asks to close it anyway, use finish TASK --close-unconfirmed. Closing cannot confirm or repeat the write.",
+            "已保留任务页。请用 expect TASK --resume 核对。仅当用户明确要求未确认也关页时，使用 finish TASK --close-unconfirmed。关页不会确认或重做原操作。",
         ),
         "upload_failed" => (
             "The site rejected the file. Check the picker and upload status.",
@@ -262,6 +283,14 @@ fn message(code: &str, locale: &str) -> &'static str {
         "media_unavailable" => (
             "Playback details are unavailable. Check the player and read again.",
             "暂时读不到完整的播放信息。请检查播放器后重新读取。",
+        ),
+        "comparison_unavailable" => (
+            "No single readable image to compare. Check the editor, image format or preview. No file was selected.",
+            "没有可唯一比对的图像，请检查编辑器、文件格式和预览。没有选择或上传文件。",
+        ),
+        "pixels_different" => (
+            "The preview differs from the local image. It may have been resized or converted. No upload was attempted.",
+            "预览和原图像素不同，可能经过缩放或转码。没有上传文件。",
         ),
         "unconfirmed" => (
             "Could not verify the edit, switch or tags. Check the form before publishing or retrying.",
@@ -528,7 +557,11 @@ fn arguments(parts: &[&str]) -> Result<Value> {
             Ok(json!({"batch":"snapshot","steps":[step]}))
         }
         ["status"] | ["status" | "stop" | "finish" | "cancel", _] => Ok(json!({})),
-        [detail @ ("links" | "media" | "pin"), _] => Ok(json!({"detail":detail})),
+        ["finish", _, "--close-unconfirmed"] => Ok(json!({"closeUnconfirmed":true})),
+        [detail @ ("links" | "media" | "pin" | "attachments"), _] => Ok(json!({"detail":detail})),
+        ["attachments", _, "--match", path] if !path.is_empty() => {
+            Ok(json!({"detail":"attachments","compare":true}))
+        }
         [kind @ ("field" | "terminal"), _, reference]
             if !reference.is_empty()
                 && reference.len() <= 96
@@ -625,6 +658,14 @@ fn arguments(parts: &[&str]) -> Result<Value> {
         ] if rest.len() <= 1 => Ok(
             json!({"reason":reason,"seconds":number(rest.first(),1,crate::LEGACY_WAIT_SECONDS,crate::WAIT_CEILING)?, "useDefault":rest.is_empty()}),
         ),
+        ["expect", task, "--resume", "--from", from, rest @ ..]
+            if rest.len() <= 1 && from != task && wire::is_hex(from, 12) =>
+        {
+            Ok(
+                json!({"resume":true,"from":from,"seconds":number(rest.first(),1,crate::LEGACY_EXPECT_SECONDS,crate::WAIT_CEILING)?,"useDefault":rest.is_empty()}),
+            )
+        }
+        ["expect", _, "--resume", "--from", ..] => Err("usage"),
         ["expect", _, "--resume", rest @ ..] if rest.len() <= 1 => Ok(
             json!({"resume":true,"seconds":number(rest.first(),1,crate::LEGACY_EXPECT_SECONDS,crate::WAIT_CEILING)?, "useDefault":rest.is_empty()}),
         ),
@@ -841,7 +882,7 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
         "card-take" => "cardTake",
         "card-watch" => "cardWatch",
         "find" | "refs" => "read",
-        "links" | "media" | "pin" | "field" => "receipt",
+        "links" | "media" | "pin" | "field" | "attachments" => "receipt",
         other => other,
     };
     let mut msg = json!({"op":op,"args":args,"auth":key,"v":PROTOCOL});
@@ -884,7 +925,11 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
                     && prior["task"] == task
                     && prior["kept"] == false
                 {
-                    Ok(json!({"ok":true,"kept":false,"alreadyFinished":true}))
+                    let mut receipt = json!({"ok":true,"kept":false,"alreadyFinished":true});
+                    if let Some(pending) = prior.get("unresolved") {
+                        receipt["unresolved"] = pending.clone();
+                    }
+                    Ok(receipt)
                 } else {
                     Err("task")
                 };
@@ -897,6 +942,27 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
     }
     msg["task"] = json!(task);
     msg["grant"] = json!(grant);
+    if op == "expect"
+        && let Some(other) = args["from"].as_str()
+    {
+        let source =
+            files::read_private(&dir.join(format!("{p}.{other}.task"))).map_err(|_| "task")?;
+        if !wire::is_hex(&source, 64) {
+            return Err("task");
+        }
+        // Distinct operation: an older extension must not silently downgrade
+        // this to an ordinary check that can refresh the original page.
+        msg["op"] = json!("expectFrom");
+        msg["args"]["sourceGrant"] = json!(source);
+    }
+    // Older extensions ignore the capability. Older CLIs still receive
+    // dispatch-only responses, which they can verify using explicit expect.
+    if matches!(
+        op,
+        "click" | "cdpClick" | "hover" | "open" | "upload" | "batch" | "expect"
+    ) {
+        msg["autoVerify"] = json!(true);
+    }
     let send = |msg: &Value| match deadline {
         Some(end) => {
             exchange_with_timeout(dir, p, msg, end.saturating_duration_since(Instant::now()))
@@ -904,28 +970,33 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
         None => exchange(dir, p, msg, crate::request_seconds(op, &msg["args"])),
     };
     let mut file_count = 0;
-    let mut reply = if op == "upload" {
-        let files = if args["expected"].is_object() {
-            &parts[6..]
+    let mut reply =
+        if op == "receipt" && args["detail"] == "attachments" && args["compare"] == true {
+            // A read-only worker stream. No page reference or upload operation.
+            msg["args"]["compare"] = json!(wire::random_hex(12)?);
+            crate::upload::stream(&parts[3..], &mut msg, send)
+        } else if op == "upload" {
+            let files = if args["expected"].is_object() {
+                &parts[6..]
+            } else {
+                &parts[4..]
+            };
+            file_count = files.len();
+            crate::upload::stream(files, &mut msg, send)
         } else {
-            &parts[4..]
-        };
-        file_count = files.len();
-        crate::upload::stream(files, &mut msg, send)
-    } else {
-        send(&msg)
-    }
-    .or_else(|code| match code {
-        // The frame may already have reached the worker. Keep the original
-        // grant and identify the request without guessing whether it ran.
-        "disconnected" | "unknown" | "timeout" => Ok(error(code)),
-        _ => {
-            if op == "start" {
-                let _ = fs::remove_file(&path);
-            }
-            Err(code)
+            send(&msg)
         }
-    })?;
+        .or_else(|code| match code {
+            // The frame may already have reached the worker. Keep the original
+            // grant and identify the request without guessing whether it ran.
+            "disconnected" | "unknown" | "timeout" => Ok(error(code)),
+            _ => {
+                if op == "start" {
+                    let _ = fs::remove_file(&path);
+                }
+                Err(code)
+            }
+        })?;
     check_tag_receipt(op, &args, &mut reply);
     crate::evidence::check(op, &task, &args, &mut reply, file_count)?;
     if matches!(parts[0], "find" | "refs") && reply["ok"] == true {
@@ -1120,6 +1191,7 @@ fn shorten(command: &str, reply: &mut Value) {
                 | "scroll"
                 | "links"
                 | "media"
+                | "attachments"
                 | "pin"
                 | "upload"
         )
@@ -1291,6 +1363,18 @@ pub fn run(args: &[String]) -> ExitCode {
             .and_then(Value::as_str);
         let hint_code = match (code, command[0]) {
             ("busy", _) if issue == Some("shared_session") => "shared_session",
+            ("media_unavailable", "attachments") => "comparison_unavailable",
+            ("unconfirmed", "attachments") => "pixels_different",
+            ("unconfirmed", _) if issue == Some("value_unstable") => "value_unstable",
+            ("blocked", _) if matches!(issue, Some("target_busy" | "target_moving")) => {
+                issue.unwrap()
+            }
+            ("unknown", "finish")
+                if reply["kept"] == true
+                    && (reply["upload"] == "unknown" || reply["submission"] == "unknown") =>
+            {
+                "finish_pending"
+            }
             ("blocked" | "hidden_page", _)
                 if matches!(
                     issue,
@@ -1302,6 +1386,19 @@ pub fn run(args: &[String]) -> ExitCode {
             ("dispatched", "enter" | "fill") => "terminal_dispatch",
             ("busy", "install" | "switch-extension" | "uninstall" | "forget") => "maintenance_busy",
             ("busy", "start") => "start_busy",
+            ("unknown", "upload")
+                if reply["upload"] == "unknown"
+                    && reply["issues"].as_array().is_some_and(|issues| {
+                        issues.iter().any(|v| {
+                            matches!(
+                                v.as_str(),
+                                Some("upload_picker_cleared" | "upload_picker_removed")
+                            )
+                        })
+                    }) =>
+            {
+                "upload_picker_changed"
+            }
             ("unknown", _) if last["inputMode"] == "cdp" => {
                 if last["pointerPhase"] == "move"
                     && (command[0] == "click" || last["op"] == "click")
@@ -1464,6 +1561,35 @@ mod tests {
         assert!(arguments(&["handoff", "x", "other", "--card"]).is_err());
         assert!(arguments(&["wait", "x", "--card"]).is_err());
     }
+    #[test]
+    fn receipt_recovery_flags_are_scoped_to_their_own_operations() {
+        let id = "abc012345678";
+        let other = "fed123456789";
+        assert_eq!(
+            arguments(&["finish", id, "--close-unconfirmed"]).unwrap(),
+            json!({"closeUnconfirmed":true})
+        );
+        assert_eq!(
+            arguments(&["attachments", id, "--match", "photo.png"]).unwrap(),
+            json!({"detail":"attachments","compare":true})
+        );
+        assert_eq!(
+            arguments(&["expect", id, "--resume", "--from", other, "3"]).unwrap(),
+            json!({"resume":true,"from":other,"seconds":3,"useDefault":false})
+        );
+        for invalid in [
+            &["stop", id, "--close-unconfirmed"][..],
+            &["finish", id, "--close-unconfirmed", "again"],
+            &["attachments", id, "--match", ""],
+            &["upload", id, "--match", "photo.png"],
+            &["expect", id, "--resume", "--from", id],
+            &["expect", id, "--resume", "--from", "../missing"],
+            &["expect", id, "--resume", "--from", other, "3", "4"],
+        ] {
+            assert!(arguments(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
     #[test]
     fn pin_timing_is_opt_in_and_scoped_to_pin() {
         assert_eq!(arguments(&["pin", "id"]).unwrap(), json!({"detail":"pin"}));

@@ -38,7 +38,7 @@ export function validDays(value: unknown): value is number {
 // Task or a stored object across the boundary to persistent history.
 function decode(raw: unknown, now: number): Entry | undefined {
   if (!raw || typeof raw !== 'object') return
-  const { domain, key, agent, name, count, ended, steps } = raw as Entry
+  const { domain, key, agent, name, count, ended, steps, unresolved } = raw as Entry
   if (
     typeof key !== 'string' ||
     !/^[a-f0-9]{16}$/.test(key) ||
@@ -70,6 +70,7 @@ function decode(raw: unknown, now: number): Entry | undefined {
     name: label(name),
     count,
     ended,
+    ...(unresolved === 'upload' || unresolved === 'submission' ? { unresolved } : {}),
     steps: steps.map(([time, kind]) => [time, kind]),
   }
 }
@@ -167,6 +168,11 @@ export class ActivityHistory {
       name: label(task.name),
       count: trace.count,
       ended: Date.now(),
+      ...(task.pendingSubmission
+        ? { unresolved: 'submission' }
+        : task.pendingUpload
+          ? { unresolved: 'upload' }
+          : {}),
       steps: trace.steps,
     }
     const generation = this.live

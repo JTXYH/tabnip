@@ -1,4 +1,4 @@
-import type { PageOutput } from './page.js'
+import type { PageOutput, PublicationItem } from './page.js'
 import {
   evidence,
   evidenceKind,
@@ -37,19 +37,39 @@ export function pinObjectDigest(task: Task, view: string, id: string) {
   return taskDigest(task, 'pin:' + view + ':' + id)
 }
 
+export function publicationDigest(task: Task, item: PublicationItem) {
+  if (
+    !item ||
+    typeof item.id !== 'string' ||
+    !/^[\w-]{1,128}$/.test(item.id) ||
+    typeof item.kind !== 'string' ||
+    !/^\w[\w-]{0,63}$/.test(item.kind) ||
+    typeof item.scope !== 'string' ||
+    !item.scope ||
+    item.scope.length > 4096
+  )
+    return
+  return taskDigest(task, JSON.stringify(['publication', task.origin, item.scope, item.kind, item.id]))
+}
+
 type Observation = PageOutput & { documentId: string }
 type Decision =
   | { kind: 'ready' | 'saved' | 'attached' | 'uploaded' }
-  | { kind: 'submitted'; videoId: string }
+  | { kind: 'submitted'; videoId: string; publicRow?: true }
   | { kind: 'submitted'; urls: string[] }
-  | { kind: 'submitted'; sameDraft: true }
+  | { kind: 'submitted'; sameDraft: true; publicRow?: true }
   | { kind: 'refresh'; videoId: string }
   | { kind: 'failed'; code: 'upload_failed' | 'submission_failed' | 'unknown' }
 
 // One verifier per wait. Site readers can supply observations, never release
 // locks. An absent decision means keep the original reservation and poll only.
 export class Verification {
-  private previous?: { documentId: string; kind: 'public' | 'refresh' | 'sameDraft' | 'rejected' }
+  private previous?: {
+    documentId: string
+    kind:
+      'public' | 'refresh' | 'sameDraft' | 'rejected' | 'attached' | 'uploaded' | 'permalink' | 'saved'
+    identity?: string
+  }
   private readonly upload: Task['pendingUpload']
   private readonly submission: Task['pendingSubmission']
 
@@ -59,6 +79,7 @@ export class Verification {
     private readonly expected: Expectation | undefined,
     private readonly resume: boolean,
     private readonly checkSubmission: boolean,
+    private readonly requireStable = false,
   ) {
     this.upload = task.pendingUpload
     this.submission = task.pendingSubmission
@@ -72,7 +93,7 @@ export class Verification {
     return !!this.previous
   }
 
-  async observe(result?: Observation): Promise<Decision | undefined> {
+  async observe(result?: Observation, source?: Observation): Promise<Decision | undefined> {
     const previous = this.previous
     this.reset()
     if (!result || !result.documentId) return
@@ -81,9 +102,16 @@ export class Verification {
     if (result.pinObject && !upload) return
     const changed = result.documentId !== this.documentId
     const studioEvidence = result.studioPublic || result.studioFailed || result.studioRefresh
-    const consecutive = (kind: NonNullable<typeof this.previous>['kind']) => {
-      if (previous?.documentId === result.documentId && previous.kind === kind) return true
-      this.previous = { documentId: result.documentId, kind }
+    if ((result.acknowledgement || result.publicRows || source) && (!this.checkSubmission || upload))
+      return
+    const consecutive = (kind: NonNullable<typeof this.previous>['kind'], identity?: string) => {
+      if (
+        previous?.documentId === result.documentId &&
+        previous.kind === kind &&
+        previous.identity === identity
+      )
+        return true
+      this.previous = { documentId: result.documentId, kind, identity }
       return false
     }
     if (upload) {
@@ -138,10 +166,20 @@ export class Verification {
       }
       if (!result.ok && result.code === 'upload_failed' && !result.verified)
         return { kind: 'failed', code: 'upload_failed' }
-      if (!result.ok || result.code) return
-      if (result.verified === 'attached' && resume && !changed && upload.count === 1)
+      if (!result.ok || result.code || result.issues?.length) return
+      // An explicit server completion must survive timeout and reconnect.
+      // Local attachment evidence must never silently weaken that contract.
+      if (
+        result.verified === 'attached' &&
+        !upload.completionRequired &&
+        resume &&
+        !changed &&
+        upload.count === 1 &&
+        (!this.requireStable || consecutive('attached'))
+      )
         return { kind: 'attached' }
-      if (result.verified === 'uploaded') return { kind: 'uploaded' }
+      if (result.verified === 'uploaded' && (!this.requireStable || consecutive('uploaded', object?.id)))
+        return { kind: 'uploaded' }
       return
     }
     if (this.checkSubmission) {
@@ -153,6 +191,58 @@ export class Verification {
         result.pinDraft
       )
         return
+      if (result.acknowledgement || result.publicRows || source) {
+        const item = result.acknowledgement
+        const list = source ?? result
+        if (
+          changed ||
+          !submission.publication ||
+          !item ||
+          studioEvidence ||
+          !result.ok ||
+          result.code ||
+          result.verified ||
+          result.urls ||
+          result.sameDraft ||
+          result.issues?.length ||
+          !list.documentId ||
+          !list.ok ||
+          list.code ||
+          list.verified ||
+          list.issues?.length ||
+          list.urls ||
+          list.sameDraft ||
+          list.studioFailed ||
+          list.studioRefresh ||
+          list.studioPublic ||
+          (source && (result.publicRows || source.acknowledgement)) ||
+          !Array.isArray(list.publicRows) ||
+          (await publicationDigest(task, item)) !== submission.publication ||
+          list.publicRows.filter(
+            (row) => row?.id === item.id && row.kind === item.kind && row.scope === item.scope,
+          ).length !== 1
+        )
+          return
+        if (
+          'studio' in submission &&
+          (task.origin !== studioOrigin ||
+            item.kind !== 'video' ||
+            !videoIdPattern.test(item.id) ||
+            (await taskDigest(task, item.id)) !== submission.studio)
+        )
+          return
+        if ('receipt' in submission && (submission.receipt !== true || task.origin === studioOrigin))
+          return
+        if (
+          submission !== task.pendingSubmission ||
+          task.pendingUpload ||
+          !consecutive('public', JSON.stringify([submission.publication, list.documentId]))
+        )
+          return
+        return 'studio' in submission
+          ? { kind: 'submitted', videoId: item.id, publicRow: true }
+          : { kind: 'submitted', sameDraft: true, publicRow: true }
+      }
       if ('receipt' in submission) {
         if (changed || studioEvidence || task.origin === studioOrigin || submission.receipt !== true)
           return
@@ -176,7 +266,8 @@ export class Verification {
         if (
           result.sameDraft === undefined &&
           result.urls?.length === 1 &&
-          publicPost(task.origin, result.urls[0])
+          publicPost(task.origin, result.urls[0]) &&
+          (!this.requireStable || consecutive('permalink', result.urls[0]))
         )
           return { kind: 'submitted', urls: result.urls }
         return
@@ -226,6 +317,10 @@ export class Verification {
       return
     // Seeing a heading, button or account can never prove publication.
     if (submission) return { kind: 'failed', code: 'unknown' }
-    return { kind: evidence(expected) && 'saved' in expected ? 'saved' : 'ready' }
+    if (evidence(expected) && 'saved' in expected) {
+      if (this.requireStable && !consecutive('saved')) return
+      return { kind: 'saved' }
+    }
+    return { kind: 'ready' }
   }
 }

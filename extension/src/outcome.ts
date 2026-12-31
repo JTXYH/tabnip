@@ -97,7 +97,7 @@ export function checkpoint(op: Operation, result: Reply, prior?: Checkpoint): Ch
   }
   const dispatched =
     result.dispatched ??
-    result.steps?.flatMap((step, i) => (step.phase === 'dispatched' ? [i + 1] : [])) ??
+    result.steps?.flatMap((step, i) => (step.phase === 'dispatched' || step.effect ? [i + 1] : [])) ??
     (sent && result.submission ? [1] : undefined)
   return {
     op,

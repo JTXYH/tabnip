@@ -139,12 +139,15 @@ struct Inspection {
 impl Inspection {
     fn for_request(msg: &Value) -> Option<Self> {
         let checking = match msg["op"].as_str()? {
-            "expect" => true,
-            "upload" => msg["args"]["expected"].is_object() && msg["args"]["chunk"]["last"] == true,
-            "batch" => msg["args"]["steps"]
-                .as_array()?
-                .iter()
-                .any(|step| step[0] == "expect"),
+            "expect" | "expectFrom" => true,
+            "click" => msg["autoVerify"] == true,
+            "upload" => {
+                (msg["autoVerify"] == true || msg["args"]["expected"].is_object())
+                    && msg["args"]["chunk"]["last"] == true
+            }
+            "batch" => msg["args"]["steps"].as_array()?.iter().any(|step| {
+                step[0] == "expect" || (step[0] == "click" && msg["autoVerify"] == true)
+            }),
             _ => false,
         };
         if !checking {
@@ -315,7 +318,7 @@ impl Bridge {
             "status" | "cardTake" | "cardWatch" | "stop" | "finish" | "ack" | "cancel" => true,
             "start" | "activity" | "wait" | "read" | "receipt" | "open" | "click" | "cdpClick"
             | "hover" | "fill" | "enter" | "terminal" | "select" | "upload" | "scroll"
-            | "batch" | "handoff" | "expect" => false,
+            | "batch" | "handoff" | "expect" | "expectFrom" => false,
             _ => return Err("request"),
         };
         let (worker, inspection) = {
@@ -365,9 +368,10 @@ impl Bridge {
     fn forward(&self, socket: &mut UnixStream, mut msg: Value) -> Result<Value> {
         let op = msg["op"].as_str().ok_or("request")?;
         let terminal = op == "terminal";
-        let watch_disconnect = matches!(op, "wait" | "handoff" | "batch" | "expect")
+        let watch_disconnect = matches!(op, "wait" | "handoff" | "batch" | "expect" | "expectFrom")
+            || (op == "click" && msg["autoVerify"] == true)
             || (op == "upload"
-                && msg["args"]["expected"].is_object()
+                && (msg["autoVerify"] == true || msg["args"]["expected"].is_object())
                 && msg["args"]["chunk"]["last"] == true);
         let seconds = crate::request_seconds(op, &msg["args"]);
         let id = wire::random_hex(12)?;

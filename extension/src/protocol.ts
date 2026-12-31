@@ -85,7 +85,18 @@ export type OperationPhase =
   | 'cancelled'
   | 'unknown'
 export type Operation = BatchProgress['op'] | 'upload' | 'receipt'
+// Effects are narrow UI facts, never evidence of a save, upload or submission.
+export type UIEffect =
+  | 'navigated'
+  | 'expanded'
+  | 'collapsed'
+  | 'pressed'
+  | 'released'
+  | 'tab_selected'
+  | 'panel_shown'
+  | 'panel_hidden'
 export interface MouseInput {
+  effect?: UIEffect
   inputMode?: 'dom' | 'cdp'
   fallback?: true
   // Last attempted event for an incomplete CDP gesture. Delivery is unknown.
@@ -145,6 +156,7 @@ export interface TaskLabel {
   domain: string
 }
 export interface ArchiveRow extends TaskLabel {
+  unresolved?: 'upload' | 'submission'
   key: string
   ended: number
   count: number
@@ -217,15 +229,23 @@ export interface Task {
   // A legacy flag with no binding still protects the task, even after restart.
   pendingSubmission?:
     | true
-    | ({ view: string; documentId: string } & (
+    | ({ view: string; documentId: string; publication?: string } & (
         { studio: string; refreshed?: true } | { receipt: true; draftDigest?: string; editorPath?: true }
       ))
   submittedVideos?: string[]
+  submittedItems?: string[]
   submittedDrafts?: string[]
   // Old sessions only set a flag and have no document-bound proof to resume.
   pendingUpload?:
     | true
-    | { view: string; documentId: string; count: number; pinDraft?: string; pinAssetDigest?: string }
+    | {
+        view: string
+        documentId: string
+        count: number
+        completionRequired?: true
+        pinDraft?: string
+        pinAssetDigest?: string
+      }
 }
 export interface Control {
   ref: string
@@ -285,6 +305,15 @@ export type PinField =
     }
 export type FieldReceipt =
   PinField | { status: 'value'; value: string[] } | { status: 'present'; count: number }
+// A visual observation cannot resolve an upload or a publication.
+export interface AttachmentReceipt {
+  status: 'preview' | 'busy' | 'ambiguous' | 'unavailable' | 'empty'
+  kind?: 'image' | 'canvas' | 'audio' | 'video' | 'background' | 'control' | 'file'
+  width?: number
+  height?: number
+  duration?: number
+  pixels?: 'match' | 'different' | 'unavailable'
+}
 export interface PinReceipt {
   view: 'detail' | 'edit' | 'create'
   asset?:
@@ -358,6 +387,13 @@ export type PageIssue =
   | 'frame'
   | 'offscreen'
   | 'covered'
+  | 'target_busy'
+  | 'target_moving'
+  | 'value_unstable'
+  | 'attachment_mismatch'
+  | 'publication_receipt_missing'
+  | 'public_row_missing'
+  | 'source_changed'
   | 'focus_moved'
   | 'not_editable'
   | 'nested_editor'
@@ -368,14 +404,32 @@ export type PageIssue =
   | 'selection_unavailable'
   | 'input_cancelled'
   | 'edit_rejected'
+  | 'upload_picker_cleared'
+  | 'upload_picker_removed'
+  | 'upload_record_missing'
+  | 'upload_context_changed'
+  | 'upload_file_changed'
+  | 'upload_busy'
+  | 'upload_unconfirmed'
+  | 'video_processing'
+  | 'video_mismatch'
+  | 'pin_media_ambiguous'
+  | 'pin_preview_unreadable'
+  | 'pin_preview_missing'
+  | 'pin_pixels_match'
+  | 'pin_pixels_differ'
+  | 'pin_pixels_unavailable'
 
 export interface Reply extends TagReceipt, MouseInput {
+  // An explicit receipt for closing a page, never confirmation of a write.
+  unresolved?: 'upload' | 'submission'
   issues?: PageIssue[]
   outcome?: OperationPhase
   steps?: OperationStep[]
   lastOperation?: Checkpoint
   submission?: 'unknown' | 'submitted'
   sameDraft?: true
+  publicRow?: true
   videoId?: string
   visibility?: 'public'
   selected?: number
@@ -389,6 +443,7 @@ export interface Reply extends TagReceipt, MouseInput {
   pin?: PinReceipt
   timing?: PinTiming
   media?: MediaInfo[]
+  attachment?: AttachmentReceipt
   dispatched?: number[]
   unmatched?: Expectation
   seconds?: number
@@ -424,6 +479,9 @@ export interface Reply extends TagReceipt, MouseInput {
 }
 export interface Request {
   id: string
+  // The caller understands read-only recovery receipts. This changes no
+  // grant, action limit, file binding or underlying operation.
+  autoVerify?: true
   v: number
   op:
     | 'start'
@@ -442,6 +500,7 @@ export interface Request {
     | 'upload'
     | Action
     | 'expect'
+    | 'expectFrom'
     | 'handoff'
     | 'finish'
     | 'stop'
@@ -590,6 +649,7 @@ const operations = new Set([
   'select',
   'scroll',
   'expect',
+  'expectFrom',
   'handoff',
   'finish',
   'stop',
@@ -605,6 +665,13 @@ export function isRequest(raw: unknown): raw is Request {
     !m.args ||
     typeof m.args !== 'object' ||
     Array.isArray(m.args)
+  )
+    return false
+  if (m.autoVerify !== undefined && m.autoVerify !== true) return false
+  if (
+    m.op === 'finish' &&
+    Object.keys(m.args).length &&
+    (Object.keys(m.args).length !== 1 || m.args.closeUnconfirmed !== true)
   )
     return false
   if (m.op === 'status' && m.grant === undefined && m.task === undefined) return true

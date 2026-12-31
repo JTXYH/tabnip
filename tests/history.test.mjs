@@ -58,6 +58,28 @@ test('activity is memory-only until completion, bounded and reconstructed from a
   )
 })
 
+test('uncertain closes retain only a valid operation category across reload and respect history settings', async (t) => {
+  const { log, writes } = fixture(t)
+  for (const kind of ['upload', 'submission']) {
+    const active = task()
+    active[kind === 'upload' ? 'pendingUpload' : 'pendingSubmission'] = { view: 'private' }
+    log.record(active, kind === 'upload' ? 'upload' : 'click')
+    log.finish(active)
+  }
+  await setImmediate()
+  const saved = writes.at(-1).activityHistory
+  assert.doesNotMatch(JSON.stringify(saved), /private|pending|view|grant/)
+  const restored = fixture(t).log
+  restored.restore(7, [...saved, { ...saved[0], key: 'feedfeedfeedfeed', unresolved: 'unsafe' }])
+  assert.deepEqual(restored.rows.map((row) => row.unresolved).sort(), [
+    'submission',
+    'upload',
+    undefined,
+  ])
+  await restored.configure(0, true)
+  assert.deepEqual(restored.rows, [])
+})
+
 test('the row cap evicts oldest tasks and retention cannot resurrect cleared events', async (t) => {
   const { log } = fixture(t)
   for (let i = 0; i < maxRows + 3; i++) {

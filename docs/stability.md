@@ -23,12 +23,16 @@
 
 `state` 描述任务控制权。`outcome` 描述操作结果。`steps` 按顺序记录批次各步。[命令示例](cli.md#等待目标出现)列出具体输入格式。
 
-- `dispatched` 记录动作已发出。无后续证据时整条命令返回 `ok: false`、`outcome: "unknown"`。`loading` 时只能重查读取。`ready` 只确认指定的新目标已出现。
+- `dispatched` 记录动作已发出。无后续证据时整条命令返回 `ok: false`、`outcome: "unknown"`。`loading` 时只能重查读取。`ready` 确认指定目标或已绑定的界面变化，具体变化见 `effect`。
 - `committed` 表示控件保留输入或实际生成标签。`selected` 只证明文件已选入。`attached` 只表示媒体已附到草稿。`uploaded` 还需要能归属本次选择的完成证据。私享视频链接不能证明发布成功。
 - `saved` 需要新的页面提示和同一编辑区中全部指定值逐项吻合。要求持久保存时，再打开同一份内容比对。`submitted` 通常需要新提示及其唯一的新作品链接。普通编辑页的 `sameDraft: true` 要求同一稿件的新书签链接和明确提示连续两次匹配。Studio 要求同一视频连续两次显示公开。仍需独立核对作品和可见范围。
 - `failed`、`timeout`、`cancelled` 和 `unknown` 分开处理。`status TASK` 可查询 `lastOperation`。在 `verify` 中可只读检查或 `cancel`。用 `expect TASK --resume` 继续核对。后台重启后，交还控制权且原文档仍保有本次选择记录时，可[复核待确认的上传](cli.md#上传文件)。证据不足时保留页面，禁止重放操作。
 - 任务、文档、草稿、账号或控件无法唯一确定时停止推断。空值只来自可读的空控件。已折叠、未展示、控件不支持、加载中或重名均不能当作空值。
-- 关闭只针对仍有控制权的自有标签。传输、未确认的上传或提交、人工接管都受保护。页面移走、组变化、授权丢失时不得关闭。当前浏览器会话缓存近期确认移除的随机任务号，供重复 `finish` 查询。`stop`、任务缺失和未知关闭结果都不能产生成功回执。
+- 关闭只针对仍有控制权的自有标签。传输、人工接管、页面移走、组变化或授权丢失时不得关闭。未确认的上传和提交默认保留。用户明确要求关页时可以用 `finish TASK --close-unconfirmed`，原操作仍为未知。当前浏览器会话缓存近期关闭回执和未确认操作的类别。任务缺失和 `stop` 都不能证明关页成功。
+
+## 通用恢复的验收条件
+
+`npm run test:recovery` 用配对后的命令行访问隔离测试页，详见[独立浏览器验证](testing.md#optional-browser-fixture)。验证按对象身份和页面变化组织。控件延迟出现、遮挡消失、输入回滚、账号或草稿变化、同一张图最后一个像素不同，都有独立断言。提交测试要求同一确认和公开记录连续两次匹配，换端口、换账号、重复行、旧记录均不得通过。重复请求需要核对实际点击次数。已有保存或发布结果的生产站点仍需分别验收。
 
 ## 可复现用例
 
@@ -45,6 +49,7 @@
 | 图标按钮、悬停展开菜单、树项点击、自动切换和单次指定 CDP、每步断开调试连接 | [鼠标操作](../tests/pointer.mjs)、[完整 Chrome 流程](../tests/chrome.e2e.mjs) |
 | 文件选择、分块传输、拒绝、回执超时及恢复 | [文件框](../tests/upload.test.mjs)、[上传桥接](../tests/upload.integration.mjs)、[任务](../tests/tasks.test.mjs) |
 | X 主页链接等待 10 秒超时后读取、同源导航和关闭，空编辑器，确认发布，提交超时后禁止重发和关闭 | [稳定性用例](../tests/stability.test.mjs)、[隔离 Chrome](../tests/stability.mjs) |
+| 原编辑器的 Studio 私享保存和检查结果、X 文件名与就绪状态、Pinterest 无编号预览的逐像素比对。冲突、处理中和仅保存草稿时保留待核验状态 | [三站隔离页面](../tests/drafts.mjs)、[视频回执](../tests/stability.test.mjs)、[单图回执](../tests/pin-draft.test.mjs) |
 | Studio 迟到的上传完成提示和唯一新链接，明确失败，重连后 X 新增移除按钮和有效视频预览、单图控件和原文件像素比对，另一张同尺寸图片，旧链接、换文件、换文档、换草稿和多个候选继续保护 | [稳定性用例](../tests/stability.test.mjs)、[隔离 Chrome](../tests/stability.mjs) |
 | 单页应用切换、账号列表误判、旧提示、其他表单的回执、晚到的回执与重复提交 | [批次](../tests/batch.test.mjs)、[任务驱动](../tests/driver.test.mjs)、[隔离页面](../tests/stability.mjs) |
 | 原生进程断线、取消、重新连接、凭据回收、旧版回执不完整 | [本机集成](../tests/native.integration.mjs)、[任务恢复](../tests/tasks.test.mjs) |

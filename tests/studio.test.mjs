@@ -47,7 +47,11 @@ test('Studio binds the restored video before dispatch and checks publication aft
     )
   }
   const before = d.inspect()
-  assert.deepEqual(structuredClone(before), { ok: true, studioVideoId: video })
+  assert.deepEqual(structuredClone(before), {
+    ok: true,
+    studioVideoId: video,
+    binding: { kind: 'video', id: video, scope: JSON.stringify([null, null, '/channel/demo']) },
+  })
   assert.equal(d.click(before.studioVideoId).ok, true)
   assert.deepEqual(d.check(), { ok: true, studioPublic: [other] })
   d.document.querySelector('output a').href = 'https://youtu.be/' + video

@@ -182,7 +182,8 @@ async function harness(t, html, url = 'https://example.test/editor') {
   }
   const make = () => new Driver(pages, hooks, '0.0.1')
   let d = make()
-  const cmd = (op, args = {}) => d.dispatch({ v: 1, id: random(12), task, grant, op, args })
+  const cmd = (op, args = {}, autoVerify) =>
+    d.dispatch({ v: 1, id: random(12), task, grant, op, args, autoVerify })
   const batch = (batch, steps) => cmd('batch', { batch, steps })
   await cmd('start', { url, summary: 'Synthetic check', interact: true })
   t.after(() => d.interrupt('expired'))
@@ -409,6 +410,79 @@ test('a saved create form with three textbox refs and no legacy IDs is readable 
   assert.deepEqual(fields(p.run('pin', { timing: true }).pin), copy)
 })
 
+test('reused inputs belong to the original record, even when the URL, label and node are unchanged', async (t) => {
+  await allVideoChecks(
+    ['form', 'record', 'settle'].map(async (mode) => {
+      const f = await harness(t, '<form data-item-id="old"><input aria-label="Title"></form>')
+      const field = f.doc.querySelector('input'),
+        form = f.doc.querySelector('form')
+      point(f.doc, field)
+      let writes = 0
+      field.oninput = () => {
+        writes++
+        if (mode === 'settle') form.dataset.itemId = 'new'
+      }
+      const { page } = await f.cmd('read', { offset: 0 })
+      if (mode === 'form') {
+        const copy = form.cloneNode()
+        form.replaceWith(copy)
+        copy.append(field)
+      }
+      if (mode === 'record') form.dataset.itemId = 'new'
+      const result = await f.cmd(
+        'fill',
+        { action: 'one', ref: page.controls[0].ref, value: 'Final' },
+        true,
+      )
+      assert.equal(result.ok, false, mode + JSON.stringify(result))
+      assert.equal(result.code, mode === 'settle' ? 'unconfirmed' : 'stale')
+      assert.equal(writes, mode === 'settle' ? 1 : 0)
+    }),
+  )
+})
+
+test('a delayed label cannot move a write to a different account, draft, modal, route or document', async (t) => {
+  await allVideoChecks(
+    ['owner', 'draft', 'modal', 'route', 'document'].map(async (mode) => {
+      const f = await harness(
+        t,
+        '<header data-current-account="alice">A</header><div data-draft-id="first"><button>Existing</button></div>',
+      )
+      let events = 0,
+        lookups = 0
+      const execute = f.pages.execute
+      f.pages.execute = async (...args) => {
+        const result = await execute(...args)
+        if (result.lookupPending && lookups++ === 0) {
+          const draft = f.doc.querySelector('div')
+          if (mode === 'owner') f.doc.querySelector('header').dataset.currentAccount = 'other'
+          if (mode === 'draft') draft.dataset.draftId = 'second'
+          if (mode === 'route') f.w.history.pushState({}, '', '/other')
+          if (mode === 'document') f.replaceDocument()
+          const button = f.doc.createElement('button')
+          button.textContent = 'Later'
+          if (mode === 'modal') {
+            const overlay = f.doc.createElement('div')
+            overlay.setAttribute('role', 'dialog')
+            overlay.setAttribute('aria-modal', 'true')
+            overlay.append(button)
+            f.doc.body.append(overlay)
+          } else draft.append(button)
+          point(f.doc, button)
+          button.onclick = () => events++
+        }
+        return result
+      }
+      const reply = await f.cmd('batch', { batch: 'deferred', steps: [['click', 'Later']] }, true)
+      assert.deepEqual(
+        [reply.ok, reply.code, lookups, events],
+        [false, 'stale', 1, 0],
+        mode + JSON.stringify(reply),
+      )
+    }),
+  )
+})
+
 test('click dispatch has unknown outcome, even with a trailing read. Cancellation and timeouts retain steps after reconnect', async (t) => {
   const f = await harness(t, '<button>Go</button><div>Old</div>')
   const button = f.doc.querySelector('button')
@@ -516,7 +590,11 @@ test('autosave waits for a fresh live status and exact field value. A stale rece
   output.textContent = ''
   const bad = await f.batch('rollback', plan)
   assert.equal(bad.ok, false)
-  assert.equal(bad.outcome, 'timeout')
+  // The controlled input now fails the write itself, before save verification.
+  assert.deepEqual(
+    [bad.at, bad.done, bad.code, bad.outcome, bad.issues],
+    [1, 0, 'unconfirmed', 'unknown', ['value_unstable']],
+  )
   assert.doesNotMatch(JSON.stringify(bad), /Final|wrong/)
   assert.doesNotMatch(JSON.stringify(f.saved()), /Final|wrong|Changes saved/)
   assert.equal(writes, 2)
@@ -1886,6 +1964,135 @@ function attachPreview(f, removable = true) {
   if (removable) f.draft.insertAdjacentHTML('beforeend', '<button aria-label="移除媒体"></button>')
 }
 
+async function allVideoChecks(cases) {
+  for (const result of await Promise.allSettled(cases))
+    if (result.status === 'rejected') throw result.reason
+}
+
+const checkedVideo =
+  '<div><span>private-clip.mp4</span><span>已保存为私享视频</span>' +
+  '<span>检查完毕。未发现任何问题。</span><a href="https://www.youtube.com/shorts/abc01234567">Video link</a></div>'
+
+test('Studio binds completed checks to the selected file and one fresh private video', async (t) => {
+  const f = await pendingClip(t, studio, { consumed: true, expected: '上传完毕' })
+  f.draft.insertAdjacentHTML('beforeend', checkedVideo)
+  const note = f.draft.lastChild
+  note.insertAdjacentHTML('beforeend', '<span>正在检查：21% ... 还剩 4 分钟</span>')
+  const checking = await f.resume()
+  assert.equal(checking.upload, 'unknown')
+  assert.ok(checking.issues?.includes('video_processing'))
+  note.lastChild.remove()
+  const result = await f.resume()
+  assert.deepEqual([result.ok, result.outcome, result.submission], [true, 'uploaded', undefined])
+  assert.equal((await f.send('again')).code, 'duplicate_file')
+  assert.deepEqual(f.events, ['input', 'change'])
+  assert.doesNotMatch(JSON.stringify([result, f.saved()]), /private-clip|abc01234567/)
+})
+
+test('Studio keeps unrelated, contradictory or previously visible completed checks pending', async (t) => {
+  const cases = [
+    ['wrong file', checkedVideo.replace('private-clip', 'wrong')],
+    ['only saved', checkedVideo.replace('检查完毕。未发现任何问题。', '上传 100%')],
+    ['button', checkedVideo.replace('<span>检查完毕。未发现任何问题。</span>', '<button>完成</button>')],
+    ['processing', checkedVideo + '<span>处理中，画质最高可为高清 ... 完成</span>'],
+    ['new failure', checkedVideo + '<span>视频处理失败</span>'],
+    ['contradictory failure', checkedVideo + '<output>上传失败</output>'],
+    ['nested processing', checkedVideo + '<div>处理中，画质最高可为高清 <button>完成</button></div>'],
+    ['hidden file', checkedVideo.replace('<span>private-', '<span hidden>private-')],
+    ['duplicate file', checkedVideo + '<span>private-clip.mp4</span>'],
+    ['different account', checkedVideo],
+    ['missing private status', checkedVideo.replace('已保存为私享视频', '私享')],
+    ['outside dialog', '', '', checkedVideo],
+    ['duplicate id', checkedVideo, privateLink],
+    ['multiple ids', checkedVideo + '<a href="https://youtu.be/def01234567">Other</a>'],
+    ['previous check', checkedVideo, '<span>检查完毕。未发现任何问题。</span>'],
+    [
+      'unrelated file name',
+      checkedVideo.replace('<span>private-clip.mp4</span>', '<aside>private-clip.mp4</aside>'),
+    ],
+    [
+      'editable status',
+      checkedVideo.replace(
+        '<span>检查完毕。未发现任何问题。</span>',
+        '<div contenteditable>检查完毕。未发现任何问题。</div>',
+      ),
+    ],
+    ['different draft', checkedVideo],
+  ]
+  await allVideoChecks(
+    cases.map(async ([name, markup, before = '', outside = '']) => {
+      const f = await pendingClip(t, studio, { consumed: true, before })
+      f.draft.insertAdjacentHTML('beforeend', markup)
+      if (outside) f.doc.body.insertAdjacentHTML('beforeend', outside)
+      if (name === 'different draft') f.draft.dataset.draftId = 'other'
+      if (name === 'different account') f.draft.dataset.activeAccount = 'changed'
+      assert.equal((await f.resume()).upload, 'unknown', name)
+      assert.equal((await f.cmd('finish')).kept, true, name)
+      assert.equal((await f.send('second')).code, 'unknown', name)
+      assert.deepEqual(f.events, ['input', 'change'])
+    }),
+  )
+})
+
+test('Studio cannot trade one pending video ID for a different completed clip', async (t) => {
+  const f = await pendingClip(t, studio, { consumed: true })
+  f.draft.insertAdjacentHTML(
+    'beforeend',
+    checkedVideo.replace('检查完毕。未发现任何问题。', '正在检查：7%'),
+  )
+  assert.equal((await f.resume()).upload, 'unknown')
+  f.draft.lastChild.remove()
+  f.draft.insertAdjacentHTML('beforeend', checkedVideo.replace('abc01234567', 'def01234567'))
+  assert.equal((await f.resume()).upload, 'unknown')
+  assert.equal((await f.cmd('finish')).kept, true)
+})
+
+test('X video waits for a matching ready line and ignores an unrelated text length meter', async (t) => {
+  const f = await pendingClip(t, composer, {
+    consumed: true,
+    before: '<div role="progressbar" aria-label="Character count" aria-valuenow="22"></div>',
+  })
+  attachPreview(f)
+  f.draft.querySelector('button[aria-label]').setAttribute('aria-label', '移除媒體')
+  f.draft.insertAdjacentHTML('beforeend', '<span>private-clip.mp4: 上傳中 (0%)</span>')
+  const progress = await f.resume()
+  assert.equal(progress.upload, 'unknown')
+  assert.ok(progress.issues?.includes('video_processing'))
+  f.draft.lastChild.textContent = ''
+  assert.equal((await f.resume()).upload, 'unknown')
+  f.draft.lastChild.textContent = 'private-clip.mp4: 已備妥'
+  const result = await f.resume()
+  assert.equal(result.outcome, 'attached')
+  assert.equal(result.submission, undefined)
+  assert.equal((await f.send('second')).code, 'duplicate_file')
+  assert.deepEqual(f.events, ['input', 'change'])
+})
+
+test('X does not accept a stale, wrong or uploading filename with a playable preview', async (t) => {
+  const ready = 'private-clip.mp4: 已備妥'
+  await allVideoChecks(
+    [
+      ['other.mp4: 已備妥'],
+      ['private-clip.mp4: 上傳中 (0%)'],
+      ['private-clip.mp4: 处理中'],
+      [ready, '<span>' + ready + '</span>'],
+      [ready, '', '<div role="progressbar"></div>'],
+      [ready, '', '<span>other.mp4: 已備妥</span>'],
+      [ready, '', '<span>private-clip.mp4: 上傳失敗</span>'],
+      [ready, '', '<output>上傳失敗</output>'],
+      [ready, '', '<div>正在上傳<span>10%</span></div>'],
+      [ready, '', '<button aria-label="移除媒體"></button>'],
+    ].map(async ([line, before = '', after = '']) => {
+      const f = await pendingClip(t, composer, { consumed: true, before })
+      attachPreview(f)
+      f.draft.insertAdjacentHTML('beforeend', '<span>' + line + '</span>' + after)
+      assert.equal((await f.resume()).upload, 'unknown', line)
+      assert.equal((await f.cmd('finish')).kept, true)
+      assert.deepEqual(f.events, ['input', 'change'])
+    }),
+  )
+})
+
 test('a late YouTube Studio receipt recovers a consumed file without counting the private link as publication', async (t) => {
   const f = await pendingClip(t, studio, { consumed: true })
   const waiting = f.resume()
@@ -1927,6 +2134,173 @@ test('a lost upload reply retains the original requested notice for a read-only 
   assert.equal((await f.resume()).code, 'stale')
   assert.deepEqual(f.events, ['input', 'change'])
   assert.deepEqual(await f.cmd('finish'), { ok: true, kept: false })
+})
+
+test('automatic verification on independent sites waits for a bound, stable media preview without replay', async (t) => {
+  await allVideoChecks(
+    [
+      'video',
+      'audio',
+      'row',
+      'busy',
+      'unrelated',
+      'wrong',
+      'duplicate',
+      'changed',
+      'old',
+      'removed',
+    ].map(async (mode) => {
+      const row = mode === 'row' || mode === 'wrong' || mode === 'removed'
+      const audio = mode === 'audio'
+      const name = row ? 'draft.pdf' : audio ? 'draft.mp3' : 'draft.mp4'
+      const f = await harness(
+        t,
+        '<section role="group"><input type=file aria-label="Add file"><output></output></section>',
+        'https://' + mode + '.example.test:8443/editor',
+      )
+      const picker = f.doc.querySelector('input'),
+        draft = f.doc.querySelector('section')
+      const events = []
+      if (mode === 'old') draft.insertAdjacentHTML('beforeend', '<span>draft.mp4: Ready</span>')
+      picker.oninput = () => events.push('input')
+      picker.onchange = () => {
+        events.push('change')
+        picker.files = []
+        if (mode === 'removed') picker.remove()
+        f.w.setTimeout(() => {
+          if (row) {
+            draft.insertAdjacentHTML(
+              'beforeend',
+              '<div data-file-id="new-id" data-file-name="draft.pdf" data-file-size="' +
+                (mode === 'wrong' ? 3 : 2) +
+                '"><output>Upload complete</output></div>',
+            )
+            return
+          }
+          if (audio) {
+            const player = f.doc.createElement('audio')
+            Object.defineProperties(player, { readyState: { value: 3 }, duration: { value: 2.5 } })
+            draft.append(player)
+            draft.insertAdjacentHTML('beforeend', '<button>Remove audio</button>')
+          } else attachPreview({ ...f, draft })
+          const label = f.doc.createElement('span')
+          label.textContent = name + ': Ready'
+          if (mode === 'unrelated') f.doc.body.append(label)
+          else draft.append(label)
+          if (mode === 'busy')
+            draft.insertAdjacentHTML('beforeend', '<progress max="100" value="100"></progress>')
+          if (mode === 'duplicate') attachPreview({ ...f, draft })
+        }, 20)
+      }
+      if (mode === 'changed') {
+        const execute = f.pages.execute
+        f.pages.execute = async (...args) => {
+          const result = await execute(...args)
+          if (result.verified === 'attached')
+            draft.querySelector('video').src = 'https://example.test/replacement'
+          return result
+        }
+      }
+      const { page } = await f.cmd('read', { offset: 0 })
+      const args = {
+        action: 'upload',
+        ref: page.controls.find((c) => c.role === 'file').ref,
+        chunk: { sequence: 0, last: true, file: { name, size: 2, modified: 1234 }, data: 'AQI=' },
+      }
+      const result = await f.cmd('upload', args, true)
+      if (['video', 'audio', 'row', 'removed'].includes(mode)) {
+        assert.deepEqual(
+          [result.ok, result.outcome, result.selected, result.upload],
+          [true, row ? 'uploaded' : 'attached', 1, undefined],
+          mode + JSON.stringify(result),
+        )
+        assert.equal(result.steps[0].phase, 'selected')
+        assert.equal(result.steps[1].phase, result.outcome)
+      } else {
+        assert.deepEqual([result.ok, result.outcome, result.upload], [false, 'unknown', 'unknown'], mode)
+        assert.equal((await f.cmd('finish')).kept, true)
+        assert.equal((await f.cmd('upload', { ...args, action: 'different' }, true)).code, 'unknown')
+      }
+      assert.deepEqual(events, ['input', 'change'])
+    }),
+  )
+})
+
+test('a declared control change is stable, scoped and never substitutes for an explicit expectation', async (t) => {
+  await allVideoChecks(
+    [
+      'expanded',
+      'panel_shown',
+      'pressed',
+      'navigated',
+      'missing',
+      'rollback',
+      'owner',
+      'reparent',
+      'replaced',
+      'explicit',
+    ].map(async (mode) => {
+      const f = await harness(
+        t,
+        '<button type="button">Details</button><section id="details" hidden>More</section>',
+      )
+      const node = f.doc.querySelector('button'),
+        panel = f.doc.querySelector('section')
+      point(f.doc, node)
+      let events = 0
+      if (mode === 'pressed') node.setAttribute('aria-pressed', 'false')
+      else if (mode !== 'navigated') {
+        if (mode !== 'panel_shown') node.setAttribute('aria-expanded', 'false')
+        node.setAttribute('aria-controls', 'details')
+      }
+      node.onclick = () => {
+        events++
+        node.setAttribute(mode === 'pressed' ? 'aria-pressed' : 'aria-expanded', 'true')
+        if (mode !== 'missing') panel.hidden = false
+        if (mode === 'reparent') {
+          const other = f.doc.createElement('form')
+          other.dataset.draftId = 'other'
+          f.doc.body.append(other)
+          other.append(node, panel)
+        }
+        if (mode === 'replaced') node.replaceWith(node.cloneNode(true))
+        if (mode === 'owner')
+          f.doc.body.insertAdjacentHTML('afterbegin', '<div data-active-account="other">B</div>')
+        if (mode === 'rollback')
+          f.w.setTimeout(() => {
+            panel.hidden = true
+          }, 25)
+      }
+      if (mode === 'navigated') {
+        const run = f.pages.execute
+        f.pages.execute = async (...args) => {
+          const result = await run(...args)
+          if (args[1].mode === 'open') {
+            events++
+            f.w.history.pushState(null, '', '/list')
+            result.effectWatch = { destination: f.w.location.href }
+          }
+          return result
+        }
+      }
+      const steps =
+        mode === 'navigated' ? [['open', 'https://example.test/list']] : [['click', 'Details']]
+      if (mode === 'explicit') steps.push(['expect', 'Never shown', 1])
+      const result = await f.cmd('batch', { batch: 'one', steps }, true)
+      if (['expanded', 'panel_shown', 'pressed', 'navigated'].includes(mode)) {
+        assert.deepEqual(
+          [result.ok, result.outcome, result.steps[0].effect],
+          [true, 'ready', mode],
+          mode + JSON.stringify(result),
+        )
+      } else {
+        assert.equal(result.ok, false, mode)
+        assert.equal(result.steps[0].phase, 'dispatched', mode)
+        assert.equal(result.outcome, mode === 'explicit' ? 'timeout' : 'unknown')
+      }
+      assert.equal(events, 1)
+    }),
+  )
 })
 
 test('generic upload uses the retained File and a new scoped completion if the reply was lost', async (t) => {

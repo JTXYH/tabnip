@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { summarize } from '../perf/bench/stability.mjs'
 import { draftChecks } from './drafts.mjs'
 
 // The browser suite blocks external DNS and aborts unhandled requests.
@@ -468,9 +469,13 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
           // A synthetic portrait clip lets Chrome decode real metadata.
           // No player property or upload receipt is stubbed here.
           const [picker] = (await cli('refs', 'file')).controls
-          const lost = await cli('upload', picker.ref, 'clip', resolve('tests/fixtures/portrait.webm'))
-          assert.equal(lost.upload, 'unknown', JSON.stringify(lost))
-          const attached = await cli('expect', '--resume', '3')
+          const attached = await cli(
+            'upload',
+            picker.ref,
+            'clip',
+            resolve('tests/fixtures/portrait.webm'),
+          )
+          assert.equal((await cli('expect', '--resume', '3')).code, 'stale')
           assert.deepEqual(
             [attached.ok, attached.outcome, attached.upload, attached.submission],
             [true, 'attached', undefined, undefined],
@@ -533,9 +538,8 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
       })
     }
   }
-  await writeFile(
-    join(out, 'stability.json'),
-    JSON.stringify({ rounds, events, draftEvents, samples, format: 1 }, null, 2),
-  )
+  const report = { rounds, events, draftEvents, samples, format: 1 }
+  await writeFile(join(out, 'stability.json'), JSON.stringify(report, null, 2))
+  summarize(report)
   console.log('Verified editor, autosave, upload, SPA and submission checks in isolated Chrome', rounds)
 }

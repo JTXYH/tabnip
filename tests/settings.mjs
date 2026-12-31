@@ -76,8 +76,8 @@ export async function waitForConnection(e) {
   assert.fail('Missing native connection after reloading the unpacked extension')
 }
 
-// Reproduce a local unpacked-extension update. Do not create a replacement
-// window to make a lost standby look like a successful recovery.
+// Reproduce a local unpacked-extension update. Only the extension may
+// prepare a replacement; the test never recreates the missing standby.
 export async function checkReload({ ctx, worker, e, click }) {
   const [page] = await Promise.all([ctx.waitForEvent('page'), click('prefs')])
   await page.locator('main').waitFor()
@@ -102,7 +102,7 @@ export async function checkReload({ ctx, worker, e, click }) {
     )
   const original = await windows(worker)
   const next = await reloadUnpacked(ctx, worker)
-  let doctor = await waitForConnection(e)
+  const doctor = await waitForConnection(e)
   assert.equal(doctor.automaticScope, 'both')
   assert.equal(doctor.automatic, true)
   assert.equal(doctor.notifications, false)
@@ -113,34 +113,26 @@ export async function checkReload({ ctx, worker, e, click }) {
   )
   const after = await windows(next)
   assert.deepEqual(after, original)
-  if (!doctor.prepared) {
-    // Chrome 153 keeps both IDs but replaces idle.html with New Tab.
-    // The extension must leave this unverified document alone.
-    const blank = ctx.pages().find((p) => p.url() === 'chrome://new-tab-page/')
-    assert.ok(blank, 'Only a new-tab replacement may require manual restoration')
-    const slot = original.find((w) => w[1] === 'minimized')
-    await next.evaluate((id) => chrome.windows.update(id, { state: 'normal' }), slot[0])
-    const url = worker.url().replace('worker.js', 'idle.html')
-    await blank.goto(url, { waitUntil: 'commit' })
-    await blank.waitForURL(url + '?slot=*')
-    await blank.getByRole('button').click()
-    for (let n = 0; n < 30; n++) {
-      await wait(80)
-      doctor = await e.cli(['doctor'])
-      if (doctor.prepared) break
-    }
-    assert.equal(doctor.prepared, true, 'Recovery must reclaim the same window')
-    assert.deepEqual(await windows(next), original)
-    console.log('Chrome New Tab left untouched until user restored the same idle window')
-  }
+  // Chrome may replace the standby with a New Tab. No manual navigation:
+  // the next valid request must recover without touching it.
+  const replaced = !doctor.prepared && ctx.pages().find((p) => p.url() === 'chrome://new-tab-page/')
+  const preserved = (now, previous) =>
+    assert.deepEqual(
+      now.filter(([id]) => previous.some(([win]) => win === id)),
+      previous,
+    )
   assert.equal(
     (await e.cli(['start', 'https://internal.example/', 'Blocked after restart'])).code,
     'site_blocked',
   )
+  assert.deepEqual(await windows(next), original)
   const task = await e.cli(['start', 'http://catalog.test:8080/reload', 'Read after reload'])
   assert.equal(task.state, 'running')
   assert.ok((await e.cli(['finish', task.task])).ok)
-  assert.deepEqual(await windows(next), original)
+  const live = await windows(next)
+  assert.equal(live.length, original.length + (doctor.prepared ? 0 : 1))
+  preserved(live, original)
+  if (replaced) assert.equal(replaced.url(), 'chrome://new-tab-page/')
   assert.deepEqual(await next.evaluate(() => globalThis.notices), [])
   console.log(
     'Extension reload retained permission, mute and blocklist. Surviving standby:',
@@ -158,10 +150,8 @@ export async function checkReload({ ctx, worker, e, click }) {
   await old.evaluate(() => {
     document.title = 'Keep this tab'
   })
-  const failed = await e.cli(['start', 'https://mirror.test/before', 'No window'])
-  assert.equal(failed.state, 'approval')
-  assert.ok(!ctx.pages().some((p) => p.url().endsWith('/before')))
-  assert.ok((await e.cli(['stop', failed.task])).ok)
+  assert.equal((await e.cli(['status'])).prepared, false)
+  assert.deepEqual(await windows(next), live)
   assert.equal((await e.cli(['doctor'])).automatic, true)
   const settings = await ctx.newPage()
   await settings.goto(next.url().replace('worker.js', 'options.html'))
@@ -172,18 +162,16 @@ export async function checkReload({ ctx, worker, e, click }) {
   assert.match(await dialog.innerText(), /保留原窗口和所有标签|all its tabs untouched/)
   await settings.locator('#reject').click()
   assert.equal((await e.cli(['doctor'])).prepared, false)
-  await prepare.click()
-  await dialog.waitFor()
-  await settings.locator('#continue').click()
-  await prepare.filter({ hasText: /^(关闭窗口|Close window)$/ }).waitFor()
   await settings.close()
+  const requests = await Promise.all(
+    ['one', 'two'].map((n) => e.cli(['start', 'https://mirror.test/' + n, 'Concurrent auto recovery'])),
+  )
+  for (const r of requests) assert.equal(r.state, 'running', JSON.stringify(r))
+  for (const r of requests) assert.equal((await e.cli(['finish', r.task])).kept, false)
   assert.equal((await e.cli(['doctor'])).prepared, true)
   const afterRecovery = await windows(next)
-  assert.equal(afterRecovery.length, original.length + 1)
-  assert.deepEqual(
-    afterRecovery.filter(([id]) => original.some(([win]) => win === id)),
-    original,
-  )
+  assert.equal(afterRecovery.length, live.length + 1)
+  preserved(afterRecovery, live)
   const resumed = await e.cli(['start', 'https://mirror.test/after', 'After recovery'])
   assert.equal(resumed.state, 'running')
   assert.ok((await e.cli(['finish', resumed.task])).ok)

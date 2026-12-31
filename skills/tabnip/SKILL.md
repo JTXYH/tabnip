@@ -20,7 +20,7 @@ Use the connected Chrome profile. Its tasks share one window in separate tab gro
 
 Ask the user to click **Connect** only after confirming the profile is offline. Only the user can confirm pairing. Stop viewing the screen while they do. See [connection and recovery](troubleshooting.md).
 
-1. Run `tabnip start 'URL' "SUMMARY" --name "NAME" [--agent NAME] [--interact]` once per independent goal. A connected profile can start with `prepared: false`. Stop on `site_blocked`. Never end other tasks to free capacity.
+1. Run `tabnip start 'URL' "SUMMARY" --name "NAME" [--agent NAME] [--interact]` once per independent goal. A connected profile can start with `prepared: false`. Stop on `site_blocked`. Never end other tasks to free capacity. A start or an approval can safely replace a missing standby page after an update. Leave other windows intact.
 2. **Show one progress card per `group` in this chat by default.** After a successful start, check `progressCard.arguments` unless the user opts out.
    - In supported Codex clients the first call displays an inline card in the conversation. Later tasks join automatically. Skip groups already shown here, even if the list has collapsed. For simultaneous starts, call once per distinct group.
    - For each new group in this chat, even with `progressCard.reuse: true`, call `tabnip_card_show` once before `wait` or any page command, including during `approval`. Pass exactly `progressCard.arguments` (`task`, `profile` and optional `group`).
@@ -39,7 +39,7 @@ Run `tabnip finish TASK` for each completed task, even during loading or a `scop
 
 Require `ok: true` and `kept: false` to confirm the task tab closed. The window may still be open. A repeated finish may return `alreadyFinished: true`.
 
-Leave the tab intact during a transfer, human control or an uncertain upload or submission. Use `tabnip stop TASK` to end access and keep the page for the user. Never disconnect for cleanup, close a human-controlled page or restart a stopped task.
+Leave the tab intact during a transfer, human control or pending verification. Ordinary `finish` keeps an unconfirmed upload or submission open. Only if the user explicitly requests closing even without confirmation, use `tabnip finish TASK --close-unconfirmed` for your own running task. Report `unresolved` separately from `kept: false`. Unsaved work may be lost and the old task cannot resume. Use `tabnip stop TASK` to end access and leave the page open. Never disconnect for cleanup or close a human-controlled page.
 
 ## URLs and controls
 
@@ -70,9 +70,9 @@ tabnip batch TASK lookup1 <<'JSON'
 JSON
 ```
 
-Place one `expect` immediately after `hover`, `click` or `open`. Use new case-sensitive text or a new enabled control. Existing matches stop that action with `stale`. Standalone `expect TASK TEXT` needs a complete pre-action `read`. On `ambiguous`, compare refs (`inDialog` marks dialog controls).
+When you need a specific result, put one `expect` immediately after `hover`, `click` or `open`. Use new case-sensitive text or a new enabled control. Existing matches stop that action with `stale`. Standalone `expect TASK TEXT` needs a complete pre-action `read`. On `ambiguous`, compare refs (`inDialog` marks dialog controls).
 
-Check `outcome` and each step even on nonzero exit. `code: "dispatched"` with `ok: false` and `outcome: "unknown"` means the action was sent. `inputMode` shows how (`dom` or `cdp`). `fallback: true` marks an automatic switch. `ready` confirms only the requested condition. A verified fill or selection is `committed`. Verify the account, save or submission separately using [explicit evidence](publishing.md).
+Check `outcome` and each step even on nonzero exit. Tabnip waits for usable controls, checks edits after rendering and can observe a bound navigation or a control change. `ready` with `effect` confirms just that change. `committed` confirms an edit. `code: "dispatched"` with `outcome: "unknown"` means the action was sent. `inputMode` shows how (`dom` or `cdp`). `fallback: true` marks an automatic switch. Verify the account, save or submission separately using [explicit evidence](publishing.md).
 
 During `verify`, inspect without acting or use `tabnip cancel TASK` to cancel the check and remaining steps. On failure check `at`, `done`, `dispatched` and `status TASK`. After timeout or cancellation, `expect TASK --resume [SECONDS]` rechecks only the original condition. An X account choice or a recognized submission can also be checked after a standalone click. Verify the active handle or the [original item’s receipt](publishing.md#check-the-outcome). Studio may refresh the same safe content list once and requires two public readings of the original video ID. If the check is lost, inspect the page. Only after confirming a harmless click had no effect, get fresh refs and issue a new click. After a page click times out, Tabnip can prefer CDP for that same control in the same task and document. See [controls, scrolling and recovery](troubleshooting.md).
 
@@ -86,9 +86,11 @@ Both actions return `dispatched` with an unknown outcome. An empty input is norm
 
 ## Uploading files
 
-Use `tabnip refs TASK file` to identify the intended file input, then `tabnip upload TASK REF ID "FILE"`. This verifies selection only. The site may start uploading immediately. With a known completion notice, use `tabnip upload TASK REF ID --expect "Upload complete" "FILE"` instead. For uploads, tags, publishing, `links`, `pin`, disclosure switches or `media`, read [publishing and receipts](publishing.md). Verify the actual saved item before reporting success.
+Use `tabnip refs TASK file` to identify the intended input, then `tabnip upload TASK REF ID "FILE"` once. Selection can start uploading immediately. `selected` confirms only selection. If the site consumes the input, Tabnip can detect a delayed `attached` or `uploaded` receipt. For a known completion notice, use `tabnip upload TASK REF ID --expect "Upload complete" "FILE"` on the first attempt. For uploads, publishing, tags, `links`, `pin`, disclosure switches, `attachments` or `media`, read [publishing and receipts](publishing.md).
 
-For `upload: "unknown"`, run `tabnip expect TASK --resume` on the original running task, even if the upload omitted `--expect`. Never choose the file again. An `attached` image or video is present in the draft. Image verification compares the decoded preview with the original file even when the controls include its name. A Pinterest `pin.asset` preview or saved draft can still have an unresolved upload. Verify upload completion and publication separately.
+For `upload: "unknown"`, run `tabnip expect TASK --resume` on the original running task, even if the upload omitted `--expect`. Never choose the file again. An `attached` image or video is present in the draft. Image verification compares the decoded preview with the original file even when the controls include its name. A Pinterest `pin.asset` preview or saved draft can still have an unresolved upload. Check `issues` on `pin TASK --timing` or a timed-out `expect TASK --resume` before proceeding. Keep the original document open. Verify upload completion and publication separately.
+
+For an existing draft, `tabnip attachments TASK --match IMAGE` checks decoded pixels without selecting a file. For a submission confirmation covering the content list, `tabnip expect TASK --resume --from READ_TASK [SECONDS]` checks an independent authorized read-only list. See [requirements](publishing.md#check-the-outcome). A missing identity or a closed original task cannot be repaired by another upload or submission.
 
 ## Human handoff
 

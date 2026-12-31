@@ -659,14 +659,16 @@ test('only a visible top-level settings tab receives activity and guarded contro
     assert.equal((await dispatch('finish')).ok, true)
     await review.onDisconnect.emit()
 
-    // The previous window survives without its anchor. Saving auto-run
-    // still succeeds, but neither saving nor another start may replace it.
+    // Saving settings never retires a lost reservation. An inconclusive
+    // extension context also prevents recovery, even on demand.
     await chrome.tabs.onRemoved.emit(live.anchor, { windowId: live.win, isWindowClosing: false })
     const contexts = chrome.runtime.getContexts
     chrome.runtime.getContexts = async () => []
     await settings.send({ ...draft, revision: settings.last('settings').value.revision })
     assert.equal(settings.last('saved').code, undefined)
     assert.equal(local.automaticFor, profile)
+    assert.equal(created.length, 2)
+    chrome.runtime.getContexts = async () => [{}]
     assert.equal((await start()).state, 'approval')
     const blocked = port('task-card', { id: runtimeId, url: url('popup.html') })
     await chrome.runtime.onConnect.emit(blocked)
@@ -677,6 +679,7 @@ test('only a visible top-level settings tab receives activity and guarded contro
     assert.equal(settings.last('saved').code, 'window')
     assert.equal(settings.last('windowRecovery'), undefined)
     assert.equal((await dispatch('stop')).ok, true)
+    chrome.runtime.getContexts = async () => []
     const recovery = async () => {
       const prior = settings.last('windowRecovery')
       await settings.send({ op: 'prepare' })
@@ -700,9 +703,11 @@ test('only a visible top-level settings tab receives activity and guarded contro
     await failRecovery({ ...wrong, op: 'disconnect', closeWindows: true })
     await failRecovery(wrong)
     const busy = await recovery()
+    chrome.runtime.getContexts = async () => [{}]
     assert.equal((await start()).state, 'approval')
     await failRecovery(busy)
     assert.equal((await dispatch('stop')).ok, true)
+    chrome.runtime.getContexts = async () => []
     const returning = await recovery()
     chrome.runtime.getContexts = contexts
     await failRecovery(returning)
@@ -725,6 +730,31 @@ test('only a visible top-level settings tab receives activity and guarded contro
     assert.deepEqual(opened.slice(1).sort(), ['https://other.test/', args.url])
     assert.equal((await dispatch('finish')).ok, true)
     assert.equal((await dispatch('finish', {}, other)).ok, true)
+
+    const orphan = live
+    await chrome.tabs.onRemoved.emit(live.anchor, { windowId: live.win, isWindowClosing: false })
+    chrome.runtime.getContexts = async () => (live === orphan ? [] : contexts())
+    assert.equal((await dispatch('status', {}, {})).prepared, false)
+    assert.equal((await start({ url: 'https://new.test/' })).code, 'site_blocked')
+    assert.equal(local.taskWindowId, orphan.win)
+    assert.equal(created.length, 3)
+    const ids = [
+      { task: random(6), grant: random(32) },
+      { task: random(6), grant: random(32) },
+    ]
+    const recovered = await Promise.all(ids.map((id) => dispatch('start', args, id)))
+    assert.deepEqual(
+      recovered.map((r) => r.state),
+      ['running', 'running'],
+    )
+    assert.equal(created.length, 4)
+    assert.equal(created.at(-1).focused, false)
+    assert.equal(created.at(-1).state, 'minimized')
+    assert.notEqual(live.win, orphan.win)
+    assert.equal(local.taskWindowId, live.win)
+    await chrome.windows.onRemoved.emit(orphan.win)
+    assert.equal(local.taskWindowId, live.win)
+    for (const id of ids) assert.equal((await dispatch('finish', {}, id)).ok, true)
   })
   await settings.onDisconnect.emit()
 })

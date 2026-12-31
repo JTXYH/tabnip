@@ -146,6 +146,7 @@ export async function runBatch(
   let urls: string[] | undefined
   let videoId: string | undefined
   let sameDraft: true | undefined
+  let publicRow: true | undefined
   const dispatched: number[] = []
   const stopped = (done: number, error: Reply): Reply => ({
     ...fail(error.code ?? 'unknown'),
@@ -247,19 +248,26 @@ export async function runBatch(
       }
     }
     onResult?.(op, result)
-    if (!result.ok) return stopped(i, result)
-    // A snapshot may still show the old page. Only an explicit check confirms
-    // the latest action, and the next dispatch resets that result.
+    if (!result.ok) {
+      if (result.dispatched?.includes(i + 1)) dispatched.push(i + 1)
+      return stopped(i, result)
+    }
+    // A read by itself is never a receipt. A bound UI effect or a later
+    // explicit expectation may confirm the most recent dispatch.
     if (op === 'click' || op === 'hover' || op === 'open') {
-      code = 'dispatched'
+      code =
+        (result.effect || result.outcome === 'submitted') && result.code === 'ready'
+          ? 'ready'
+          : 'dispatched'
       dispatched.push(i + 1)
     }
-    if (op === 'expect') {
+    if (op === 'expect' || result.outcome === 'submitted') {
       code = 'ready'
       // A later expectation cannot inherit an earlier receipt.
       urls = result.urls
       videoId = result.visibility === 'public' ? result.videoId : undefined
       sameDraft = result.sameDraft
+      publicRow = result.publicRow
     }
     if (result.scroll) scroll = result.scroll
   }
@@ -269,6 +277,7 @@ export async function runBatch(
     ...(urls ? { urls } : {}),
     ...(videoId ? { videoId, visibility: 'public' as const } : {}),
     ...(sameDraft ? { sameDraft } : {}),
+    ...(publicRow ? { publicRow } : {}),
     ...(code ? { code } : {}),
     ...tags,
     ...(scroll ? { scroll } : {}),

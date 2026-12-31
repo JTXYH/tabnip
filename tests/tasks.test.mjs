@@ -1017,12 +1017,54 @@ test('finish preserves uncertain submissions, active upload transfers and human-
   })
   assert.equal(uploading.ok, true)
   assert.equal((await f.cmd(a, 'finish')).ok, false)
+  assert.equal((await f.cmd(a, 'finish', { closeUnconfirmed: true })).code, 'busy')
+  assert.equal((await f.cmd(b, 'finish', { closeUnconfirmed: true })).code, 'manual')
   assert.equal(f.get(a).task.phase, 'running')
   assert.equal(f.get(b).task.phase, 'human')
   assert.equal(
     f.calls.some(([op]) => op === 'close'),
     false,
   )
+})
+
+test('explicit close preserves uncertainty, the other task and the exact restart receipt', async (t) => {
+  const f = setup(t)
+  let receipts = []
+  f.hooks.saveFinished = async (saved) => {
+    receipts = structuredClone(saved)
+  }
+  await f.start(a)
+  await f.start(b)
+  const current = f.get(a).task
+  current.pendingSubmission = true
+  const options = { closeUnconfirmed: true }
+  assert.equal((await f.cmd(a, 'finish', { closeUnconfirmed: 1 })).code, 'request')
+  assert.equal((await f.cmd(a, 'finish', { ...options, url: 'other' })).code, 'request')
+  assert.equal((await f.cmd({ ...a, grant: b.grant }, 'finish', options)).code, 'task')
+  assert.equal((await f.cmd(a, 'finish')).kept, true)
+  assert.equal(
+    f.calls.some(([op]) => op === 'close'),
+    false,
+  )
+  const closed = await f.cmd(a, 'finish', options)
+  assert.deepEqual(closed, { ok: true, kept: false, unresolved: 'submission' })
+  assert.deepEqual(receipts, [{ id: a.task, unresolved: 'submission' }])
+  assert.equal(f.get(b).task.phase, 'running')
+  const restarted = new Tasks(f.pages, f.hooks, '0.0.1')
+  t.after(() => restarted.interrupt('expired'))
+  await restarted.recover([], [...receipts, a.task, { id: b.task, unresolved: 'published' }])
+  const again = await restarted.dispatch(request(undefined, 'status', { finished: a.task }))
+  assert.deepEqual(again, {
+    ok: true,
+    task: a.task,
+    kept: false,
+    alreadyFinished: true,
+    unresolved: 'submission',
+  })
+  assert.equal((await restarted.dispatch(request(b, 'finish'))).ok, false)
+  assert.equal(f.calls.filter(([op]) => op === 'close').length, 1)
+  f.get(b).task.pendingUpload = true
+  assert.deepEqual(await f.cmd(b, 'finish', options), { ok: true, kept: false, unresolved: 'upload' })
 })
 
 test('a worker restart restores only confirmed closure IDs from this browser session', async (t) => {

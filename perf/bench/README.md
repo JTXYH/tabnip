@@ -66,7 +66,9 @@ node perf/bench/stability.mjs dist/test-results/stability.json
 
 The JSON holds per-operation timing, state and error codes, without URLs, account names, field values or task grants. The next run overwrites it. The [summary](stability.mjs) checks round counts, negative cases and expected transitions before reporting nearest-rank p50, p95 and maximum milliseconds. Use the same test account fixture, build and machine for comparisons. The [measurement notes](../../docs/stability.md) separate the simulated save from the time it takes the CLI to observe it.
 
-Each run waits 10 seconds once for a missing editor after a **Post** link click. Each round also opens an empty editor and checks separate outcomes for a recovered Studio upload, an X draft attachment and a delayed publication receipt. The summary counts each recovery separately. The fixture checks that no recovery sends another file or click. The separate `draftEvents` array records one-off draft, image and duplicate checks. These do not enter the per-round timing or recovery counts.
+Each run waits 10 seconds once for a missing editor after a **Post** link click. Each round also opens an empty editor and checks a recovered Studio upload, an X draft attachment and a delayed publication receipt. The browser suite validates the summary on every run. It counts attachments verified during the initial file selection separately from uploads and submissions confirmed on resume. Trying to resume an already confirmed attachment returns `stale`. The fixture checks that no recovery sends another file or click. The separate `draftEvents` array records one-off draft, image and duplicate checks, including late video receipts on Studio and X and a full-size Pin pixel comparison. These do not enter the per-round timing or recovery counts.
+
+Run `TABNIP_ISOLATED_TEST=1 TABNIP_PACKAGE=1 npm run test:recovery` separately for delayed control binding, edit rollback protection, image comparison, publication evidence across tabs, duplicate prevention and task-window recovery. It uses a fresh paired profile with synthetic data. It does not change the timing sample or the summary schema.
 
 ## Extension workflow
 

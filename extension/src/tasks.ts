@@ -13,6 +13,7 @@ import {
   type Task,
 } from './protocol.js'
 
+type ClosedTask = string | { id: string; unresolved: NonNullable<Reply['unresolved']> }
 interface Hooks {
   limits?(): Limits
   minimizeOnReturn?(): boolean
@@ -22,7 +23,7 @@ interface Hooks {
   returnReceipt?(task: Task, ticket: string): void
   archive?(task: Task): void
   finished?(task: Task): void
-  saveFinished?(ids: string[]): Promise<void>
+  saveFinished?(ids: ClosedTask[]): Promise<void>
   changed(kind?: 'activity'): void
   notify(id: string, kind: 'approval' | 'manual'): void
 }
@@ -39,9 +40,14 @@ export class Tasks {
   private requests = new Map<string, Driver>()
   private taking = new Set<string>()
   // Concurrent authenticated callers share the one removal. Once it
-  // finishes, retain only opaque IDs for read-only transport retries.
+  // finishes, retain only opaque IDs and any unresolved operation kind.
   private closing = new Map<string, { grant: string; result: Promise<Reply> }>()
-  private finished = new Set<string>()
+  private finished = new Map<string, ClosedTask>()
+
+  private finishReceipt(id: string) {
+    const record = this.finished.get(id)
+    return typeof record === 'object' ? { unresolved: record.unresolved } : {}
+  }
 
   constructor(
     private pages: PageBridge,
@@ -85,6 +91,8 @@ export class Tasks {
         limits: () => this.limits,
         minimizeOnReturn: this.hooks.minimizeOnReturn,
         access: (url) => this.hooks.access(url),
+        source: (other) =>
+          this.taking.has(other) || this.closing.has(other) ? undefined : this.get(other),
         sessionBusy: (origin) =>
           accountSession(origin) &&
           this.list.some(
@@ -123,8 +131,13 @@ export class Tasks {
     // session. A live task always takes precedence over a cached ID.
     if (Array.isArray(receipts)) {
       const live = new Set(saved.map((t) => t.id))
-      for (const id of receipts.slice(-protocolLimits.finishReceipts))
-        if (typeof id === 'string' && /^[0-9a-f]{12}$/.test(id) && !live.has(id)) this.finished.add(id)
+      for (const raw of receipts.slice(-protocolLimits.finishReceipts)) {
+        const id = typeof raw === 'string' ? raw : raw?.id
+        if (typeof id !== 'string' || !/^[0-9a-f]{12}$/.test(id) || live.has(id)) continue
+        if (typeof raw === 'string' && !this.finished.has(id)) this.finished.set(id, id)
+        else if (raw.unresolved === 'upload' || raw.unresolved === 'submission')
+          this.finished.set(id, { id, unresolved: raw.unresolved })
+      }
     }
     await Promise.all(saved.map((t) => this.add(t.id, t).recover(t)))
   }
@@ -168,7 +181,7 @@ export class Tasks {
       if (msg.args.finished === undefined) return this.status()
       const id = msg.args.finished
       return typeof id === 'string' && this.finished.has(id) && !this.get(id)
-        ? { ok: true, task: id, alreadyFinished: true, kept: false }
+        ? { ok: true, task: id, alreadyFinished: true, kept: false, ...this.finishReceipt(id) }
         : fail('task')
     }
     const id = msg.task
@@ -180,7 +193,7 @@ export class Tasks {
         return result.ok ? { ...result, alreadyFinished: true } : result
       }
       if (this.finished.has(id) && !this.get(id))
-        return { ok: true, code: 'ended', kept: false, alreadyFinished: true }
+        return { ok: true, code: 'ended', kept: false, alreadyFinished: true, ...this.finishReceipt(id) }
     }
     let driver = this.get(msg.task)
     if (msg.op === 'start') {
@@ -217,12 +230,12 @@ export class Tasks {
       try {
         const reply = await result
         if (reply.ok && reply.kept === false) {
-          this.finished.add(id)
+          this.finished.set(id, reply.unresolved ? { id, unresolved: reply.unresolved } : id)
           if (this.finished.size > protocolLimits.finishReceipts)
             this.finished.delete(this.finished.keys().next().value!)
           // Failure to cache a receipt cannot undo a confirmed removal.
           // In that case only the in-memory receipt remains available.
-          await this.hooks.saveFinished?.([...this.finished]).catch(() => {})
+          await this.hooks.saveFinished?.([...this.finished.values()]).catch(() => {})
         }
         return reply
       } finally {

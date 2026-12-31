@@ -2,6 +2,7 @@ import type { PrepareUpload, UploadChunk } from './upload.js'
 import type { InputShield } from './strip.js'
 import type {
   Action,
+  AttachmentReceipt,
   Box,
   Control,
   Expectation,
@@ -16,9 +17,21 @@ import type {
   Snapshot,
   TagReceipt,
   TerminalFrame,
+  UIEffect,
 } from './protocol.js'
 
+// Internal only; never take an expected URL, DOM state or wait policy from the page.
+export type EffectWatch = { destination: string } | { control: true }
+export type ImageSample = { w: number; h: number; digest: string }
+// Internal row identities. Never accepted as task arguments or as a URL.
+export type PublicationItem = { id: string; kind: string; scope: string }
 export interface PageInput {
+  publication?: 'receipt' | 'rows'
+  sample?: true
+  watch?: boolean
+  checkEffect?: EffectWatch
+  settle?: { interval: number; budget: number }
+  positioned?: true
   // These flags are set by the task driver, never read from a page.
   forcePointer?: boolean
   submission?: boolean
@@ -38,9 +51,10 @@ export interface PageInput {
   refs?: boolean
   forAction?: boolean
   matchLabel?: string
+  lookup?: string
   expected?: Expectation
   mode: 'read' | 'check' | 'receipt' | 'upload' | 'refreshStudio' | Action
-  detail?: 'links' | 'media' | 'pin' | 'field' | 'terminal'
+  detail?: 'links' | 'media' | 'pin' | 'field' | 'terminal' | 'attachments'
   timing?: boolean
   inspect?: boolean
   upload?: UploadChunk
@@ -58,7 +72,14 @@ export interface PageInput {
   offset?: number
 }
 export interface PageOutput extends TagReceipt, MouseInput {
+  binding?: PublicationItem
+  acknowledgement?: PublicationItem
+  publicRows?: PublicationItem[]
+  attachment?: AttachmentReceipt
+  // For local comparison only. Never forwarded to a CLI or page.
+  sample?: ImageSample
   ok: boolean
+  effectWatch?: EffectWatch
   pointer?: true
   guarded?: true
   point?: { x: number; y: number }
@@ -119,6 +140,7 @@ export interface PageOutput extends TagReceipt, MouseInput {
   issues?: PageIssue[]
   // A filtered read can legitimately have zero matches on a nonempty page.
   filteredOut?: boolean
+  lookupPending?: true
   page?: Snapshot
   target?: Box
   lines?: Box[]
@@ -135,7 +157,14 @@ export function executeBound(input: PageInput): PageOutput | Promise<PageOutput>
 
 // Chrome serializes this function. Keep all runtime helpers inside its body,
 // never reference worker variables, and never evaluate page-supplied code.
-export function execute(input: PageInput, recheckOwnership = false): PageOutput | Promise<PageOutput> {
+export function execute(
+  input: PageInput,
+  recheckOwnership = false,
+  localImage?: Blob,
+): PageOutput | Promise<PageOutput> {
+  // This branch runs in the extension worker only. Chrome injects a
+  // single PageInput, never a local file or filename, for a preview check.
+  if (localImage) return imageIdentity(localImage).then((sample) => ({ ok: !!sample, sample }))
   if (input.deadline !== undefined && Date.now() > input.deadline) return { ok: false, code: 'stale' }
   const inputShield = () =>
     (globalThis as typeof globalThis & { [key: symbol]: InputShield | undefined })[
@@ -207,7 +236,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     return { ok: false, code: 'scope' }
   }
   type Entry = {
+    publication?: PublicationItem
+    anchor: ReturnType<typeof controlAnchor>
     element: HTMLElement
+    initialBounds?: Box
     scope?: ReadScope
     terminal?: Terminal
     model?: CodeEditor
@@ -215,7 +247,6 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     account?: string | null
     signature: string
     proxy?: HTMLLabelElement
-    dialog?: Element | null
     isCurrent?: (checkAccount?: boolean) => boolean
     prepareUpload?: PrepareUpload
   }
@@ -244,6 +275,15 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     recovered?: true
     previousCompletionGone?: true
     video: boolean
+    audio?: boolean
+    file?: { name: string; size: number }
+    mediaKey?: string
+    mediaNode?: WeakRef<HTMLMediaElement>
+    fileObject?: string
+    videoName?: string
+    sawVideoName?: true
+    studioObject?: string
+    studioConfirmed?: string
     imageName?: string
     pinObject?: string
     originalImage?: ReturnType<typeof imageIdentity>
@@ -255,6 +295,35 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   }
   type Cache = { view: string; href: string; entries: Map<string, Entry> }
   const isolated = globalThis as typeof globalThis & {
+    __tabnipPublication?: { view: string; item: PublicationItem; notice?: string }
+    __tabnipLookup?: {
+      key: string
+      href: string
+      account?: string
+      modal: HTMLElement | null
+      drafts: string
+    }
+    __tabnipAttachment?: {
+      view: string
+      node: WeakRef<Element>
+      src: string
+      anchor: ReturnType<typeof controlAnchor>
+      href: string
+      account?: string
+    }
+    __tabnipEffect?: {
+      view: string
+      href: string
+      target: WeakRef<HTMLElement>
+      account?: string | null
+      anchor: ReturnType<typeof controlAnchor>
+      details?: WeakRef<HTMLDetailsElement>
+      key: string
+      attr?: 'aria-expanded' | 'aria-pressed' | 'aria-selected'
+      prior?: boolean
+      controls?: string
+      shown?: boolean
+    }
     __tabnipView?: Cache
     __tabnipOverlay?: {
       href: string
@@ -378,10 +447,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         return false
       if (frame) node = frame
     }
-    return (
-      node.ownerDocument === document &&
-      (entry.dialog === undefined || entry.dialog === dialogOf(entry.element))
-    )
+    return node.ownerDocument === document && anchored(entry.element, entry.anchor)
   }
   const omit = omittedTags + ',' + hidden
   const width = innerWidth,
@@ -2513,6 +2579,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       ...(currentUrl ? { currentUrl } : {}),
       pin,
       ...(media?.pinObject ? { pinObject: media.pinObject } : {}),
+      ...(input.timing && media?.issue ? { issues: [media.issue] } : {}),
       ...(expanded ? { expanded } : {}),
       ...(media?.loading ? { assetLoading: true } : {}),
       ...(media?.settling ? { assetSettling: true } : {}),
@@ -2587,7 +2654,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   }
   function contextOf(target: HTMLElement): Proof {
     const draft = draftOf(target)
-    const composer = x && target.matches('input[type="file"]') ? xComposer(target) : undefined
+    const composer = target.matches('input[type="file"]') ? uploadRegion(target) : undefined
     return {
       view: input.view,
       href: location.href,
@@ -2606,13 +2673,16 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
 
   // An inline composer can have neither a native form nor a dialog. Bind
   // its nearest private editing region, never the whole timeline.
-  function xComposer(picker: HTMLElement) {
+  function uploadRegion(picker: HTMLElement) {
     if (draftOf(picker) || formOf(picker) || dialogOf(picker)) return
-    const marker = '[data-testid^="tweetTextarea_"][contenteditable],textarea'
+    const marker = 'textarea,[role="textbox"],[contenteditable="true"]'
     for (let node = picker.parentElement; node && node !== document.body; node = node.parentElement) {
       if (node.matches('article,aside,nav') || node.querySelector('article')) return
-      if (node.matches('[data-testid="tweetComposer"]') || find(node, marker).filter(shown).length === 1)
-        return node
+      if (
+        node.matches('[data-testid="tweetComposer"],fieldset,[role="group"],[role="region"]') ||
+        find(node, marker).filter(shown).length === 1
+      )
+        return find(node, 'input[type="file"]').length === 1 ? node : undefined
     }
     return
   }
@@ -2661,6 +2731,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     pinObject?: PageOutput['pinObject']
     failedId?: string
     picker?: HTMLElement
+    photo?: HTMLImageElement
+    issue?: PageIssue
     loading: boolean
     settling: boolean
     singleImage: boolean
@@ -2668,6 +2740,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     completed: number
     occupied: boolean
   } {
+    let multipleEditors = false
+    let siblingPreview = false
     // Older restored drafts omit the draft wrapper. Only narrow the media
     // search when one editor owns both named fields, never the whole feed.
     if (root === document.body) {
@@ -2680,12 +2754,34 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       const editors = regions.filter(
         (el) => !regions.some((other) => el !== other && el.contains(other)),
       )
-      if (editors.length === 1) root = editors[0]!
+      multipleEditors = editors.length > 1
+      if (editors.length === 1) {
+        root = editors[0]!
+        // The image column can be a sibling of the form that owns both
+        // text fields. Only read a labelled preview from their unique main
+        // region. Never borrow a picker, receipt or completion across forms.
+        const main = regions.filter((el) => el.matches('main,[role="main"]') && el.contains(root))
+        if (
+          root.matches('form,[role="form"]') &&
+          main.length === 1 &&
+          main[0] !== root &&
+          !findControls(root, 'input[type="file"],img,canvas').length &&
+          main[0]!.querySelectorAll('form,[role="form"]').length === 1 &&
+          findControls(main[0]!, 'button,[role="button"],img[alt],[role="img"]').some(
+            (el) => !formOf(el) && creationImage(el) && shown(el) && inPinEditor(el, main[0]!, false),
+          )
+        ) {
+          root = main[0]!
+          siblingPreview = true
+          design = true
+        }
+      }
     }
     const here = (selector: string) =>
       findControls(root, selector).filter(
         (el) =>
           dialogOf(el) === dialogOf(root) &&
+          (!siblingPreview || (!formOf(el) && !draftOf(el))) &&
           inPinEditor(el, root, false) &&
           !closest(
             el,
@@ -2693,7 +2789,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
               editor,
           ),
       )
-    const pickers = here('input[type="file"]')
+    const pickers = siblingPreview ? [] : here('input[type="file"]')
     const picker = pickers.length === 1 ? pickers[0] : undefined
     const imageLabel =
       /^(?:(?:uploaded|edit) (?:image|photo)|(?:pin |image )?preview|pin image|已上传的?图片|已上傳的?圖片|编辑图片|編輯圖片|图片预览|圖片預覽|预览|預覽)$/iu
@@ -2754,14 +2850,14 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     )
     const messages = alerts.map(noticeText)
     const completed = messages.filter((s) =>
-      /^(?:(?:image )?upload (?:complete|finished)|(?:图片|圖片)?(?:上传完成|上傳完成|上传成功|上傳成功))$/iu.test(
+      /^(?:(?:image )?upload (?:complete|finished)|(?:图片|圖片)?(?:上传完成|上傳完成|上传成功|上傳成功))[.!。！]?$/iu.test(
         s,
       ),
     ).length
     const failed =
       !!picker?.matches('[aria-invalid="true"]') ||
       messages.some((s) =>
-        /^(?:(?:image )?upload failed|(?:图片|圖片)?(?:上传失败|上傳失敗))$/iu.test(s),
+        /^(?:(?:image )?upload failed|(?:图片|圖片)?(?:上传失败|上傳失敗))[.!。！]?$/iu.test(s),
       )
     const visible = images.filter(displayedImage)
     const img = visible.length === 1 ? visible[0] : undefined
@@ -2771,7 +2867,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       (picker && closest(picker, '[aria-busy="true"]')) ||
       here('progress,[role="progressbar"]').some(shown)
     const mixedForms = new Set([...pickers, ...visible, ...alerts].map(formOf)).size > 1
-    const ambiguous = mixedForms || pickers.length > 1 || visible.length > 1 || (failed && !!completed)
+    const ambiguous =
+      multipleEditors ||
+      mixedForms ||
+      pickers.length > 1 ||
+      visible.length > 1 ||
+      (failed && !!completed)
     let asset: NonNullable<PinReceipt['asset']> = { status: 'unknown' }
     let pinObject: PageOutput['pinObject']
     if (!busy && !ambiguous) {
@@ -2817,6 +2918,27 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       asset,
       pinObject,
       failedId: failed && decodedImage(img) ? pinImageId(img) : undefined,
+      photo:
+        !design &&
+        root !== document.body &&
+        decodedImage(img) &&
+        owned.has(img) &&
+        !ambiguous &&
+        !busy &&
+        !failed &&
+        images.length === 1
+          ? img
+          : undefined,
+      issue:
+        asset.status !== 'unknown'
+          ? undefined
+          : ambiguous
+            ? 'pin_media_ambiguous'
+            : busy
+              ? 'upload_busy'
+              : images.length || buttons.some(({ label }) => creationImageLabel.test(label))
+                ? 'pin_preview_unreadable'
+                : 'pin_preview_missing',
       picker,
       // readyState describes the document, not a lazily restored preview.
       loading:
@@ -2953,16 +3075,16 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     return { ok: true, verified: 'uploaded', pinDraft, pinObject: { view, id: asset.id } }
   }
 
-  // A cleared picker no longer exposes a File. Compare the decoded content
-  // in the isolated document. Never request the URL, read the screen or send
-  // pixels or a file fingerprint to the worker. Inaccessible previews fail closed.
-  async function imageIdentity(source: File | HTMLImageElement) {
+  // Upload proof is checked in the isolated document. An explicit read-only
+  // comparison returns only a temporary sample to the extension worker.
+  // Never request an image URL, capture the screen or return pixels to the CLI.
+  async function imageIdentity(source: Blob | HTMLImageElement | HTMLCanvasElement) {
     let bitmap: ImageBitmap | undefined
     try {
-      if (source instanceof File && source.type === 'image/svg+xml') return
-      const picture = source instanceof File ? (bitmap = await createImageBitmap(source)) : source
-      const w = picture instanceof HTMLImageElement ? picture.naturalWidth : picture.width
-      const h = picture instanceof HTMLImageElement ? picture.naturalHeight : picture.height
+      if (source instanceof Blob && source.type === 'image/svg+xml') return
+      const picture = source instanceof Blob ? (bitmap = await createImageBitmap(source)) : source
+      const w = 'naturalWidth' in picture ? picture.naturalWidth : picture.width
+      const h = 'naturalHeight' in picture ? picture.naturalHeight : picture.height
       if (!w || !h) return
       // Read all pixels at native size, with at most 4 MiB per RGBA tile.
       // A downscaled thumbnail could hide differences between two images.
@@ -2975,6 +3097,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       const hashes: string[] = []
       for (let y = 0; y < h; y += tile) {
         for (let x = 0; x < w; x += tile) {
+          if (input.mode !== 'read' && input.deadline !== undefined && Date.now() >= input.deadline)
+            return
           const width = Math.min(tile, w - x)
           const height = Math.min(tile, h - y)
           ctx.drawImage(picture, x, y, width, height, 0, 0, width, height)
@@ -3079,13 +3203,307 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
   }
 
+  // Inspect rendered attachment surfaces without following a URL or looking
+  // behind the active dialog. This path cannot release an operation reservation.
+  function attachmentSurface(): {
+    receipt: AttachmentReceipt
+    node?: HTMLImageElement | HTMLCanvasElement
+    layer?: HTMLElement
+  } {
+    const root = activeModal(document) ?? document.body
+    const relevant = (node: HTMLElement) =>
+      !closest(
+        node,
+        'header,aside,nav,article,footer,a[href],[role="navigation"],[role="listbox"],[role="menu"],[role="option"],.xterm,' +
+          editor,
+      )
+    const pickers = findControls(root, 'input[type=file]').filter(
+      (el) => relevant(el) && !closest(el, '[inert],[hidden]:not(input)'),
+    )
+    const regions = findControls(root, '[data-draft-id],form,[role="form"],fieldset').filter(
+      (el) =>
+        shown(el) &&
+        relevant(el) &&
+        (findControls(el, 'input[type=file]').length ||
+          findControls(el, 'textarea,[role="textbox"],[contenteditable="true"]').some(shown)),
+    )
+    const editors = regions.filter((el) => !regions.some((other) => other !== el && inside(el, other)))
+    const area = editors[0] ?? root
+    const ambiguous = { receipt: { status: 'ambiguous' } } as const
+    if (editors.length > 1 || pickers.length > 1 || (pickers.length === 1 && !inside(area, pickers[0]!)))
+      return ambiguous
+    const label =
+      /(?:\b(?:preview|attachment|uploaded (?:image|photo|file)|media preview)\b|预览|預覽|附件|(?:上传|上傳)的(?:图|圖|文件|檔案))/iu
+    const frames = findControls(
+      area,
+      '[role="img"],[data-asset-id],[data-file-name],figure,button,[role="button"],[aria-label],[aria-labelledby]',
+    ).filter(
+      (el) =>
+        relevant(el) &&
+        shown(el) &&
+        (el.matches('figure,[data-asset-id],[data-file-name]') || label.test(controlLabel(el))),
+    )
+    const scoped = area !== document.body || !!pickers.length
+    const candidates = findControls(area, 'img,canvas,video,audio').filter(
+      (el) =>
+        relevant(el) &&
+        (el instanceof HTMLImageElement
+          ? displayedImage(el)
+          : visible(el, hidden + ',iframe,object,embed')) &&
+        (scoped || frames.some((frame) => inside(frame, el))) &&
+        !closest(el, '[aria-hidden="true"],[role="presentation"],[class~="avatar"],[class~="logo"]'),
+    )
+    if (candidates.length > 1) return ambiguous
+    const media = candidates[0]
+    if (
+      closest(area, '[aria-busy="true"]') ||
+      findControls(area, 'progress,[role="progressbar"],[aria-busy="true"]').some(
+        (el) => relevant(el) && shown(el),
+      )
+    )
+      return { receipt: { status: 'busy' } }
+    if (media instanceof HTMLImageElement)
+      return media.complete && media.naturalWidth > 0 && media.naturalHeight > 0
+        ? {
+            node: media,
+            receipt: {
+              status: 'preview',
+              kind: 'image',
+              width: media.naturalWidth,
+              height: media.naturalHeight,
+            },
+          }
+        : { receipt: { status: media.complete ? 'unavailable' : 'busy', kind: 'image' } }
+    if (media instanceof HTMLCanvasElement)
+      return media.width && media.height
+        ? {
+            node: media,
+            receipt: { status: 'preview', kind: 'canvas', width: media.width, height: media.height },
+          }
+        : { receipt: { status: 'unavailable', kind: 'canvas' } }
+    if (media instanceof HTMLMediaElement) {
+      const video = media instanceof HTMLVideoElement
+      const kind = video ? 'video' : 'audio'
+      if (
+        media.error ||
+        media.readyState < HTMLMediaElement.HAVE_METADATA ||
+        !Number.isFinite(media.duration) ||
+        media.duration <= 0 ||
+        (video && (!media.videoWidth || !media.videoHeight))
+      )
+        return { receipt: { status: media.error ? 'unavailable' : 'busy', kind } }
+      return {
+        receipt: {
+          status: 'preview',
+          kind,
+          duration: media.duration,
+          ...(video ? { width: media.videoWidth, height: media.videoHeight } : {}),
+        },
+      }
+    }
+    const layers = frames.filter((el) => !frames.some((other) => other !== el && inside(other, el)))
+    if (layers.length > 1) return ambiguous
+    if (layers.length) {
+      const frame = layers[0]!
+      const backgrounds = [frame, ...findControls(frame, '*')].filter(
+        (el) => relevant(el) && shown(el) && getComputedStyle(el).backgroundImage.includes('url('),
+      )
+      if (backgrounds.length > 1) return ambiguous
+      return {
+        receipt: { status: 'unavailable', kind: backgrounds.length ? 'background' : 'control' },
+        layer: backgrounds[0],
+      }
+    }
+    if (pickers.some((el) => el instanceof HTMLInputElement && el.files?.length))
+      return { receipt: { status: 'unavailable', kind: 'file' } }
+    return { receipt: { status: 'empty' } }
+  }
+
+  // A single inline raster has already arrived with the page. Decode just
+  // its bytes. External links, blob URLs, vectors and layered CSS stay opaque.
+  function inlineRaster(style: string) {
+    const match = /^url\("data:(image\/(?:png|jpeg|webp|avif));base64,([a-z0-9+/]+=*)"\)$/i.exec(style)
+    if (!match) return
+    try {
+      const bytes = Uint8Array.from(atob(match[2]!), (c) => c.charCodeAt(0))
+      return new Blob([bytes], { type: match[1] })
+    } catch {
+      return
+    }
+  }
+
+  async function readAttachment(): Promise<PageOutput> {
+    const surface = attachmentSurface()
+    const { receipt, layer } = surface
+    const node = surface.node ?? layer
+    if (!node || (!input.sample && !layer)) return { ok: true, attachment: receipt }
+    const anchor = controlAnchor(node),
+      href = location.href,
+      account = activeOwner()
+    const resource = () =>
+      layer
+        ? getComputedStyle(layer).backgroundImage
+        : node instanceof HTMLImageElement
+          ? node.currentSrc || node.src
+          : ''
+    const src = resource()
+    const picture = surface.node ?? inlineRaster(src)
+    if (!picture) return { ok: true, attachment: receipt }
+    const prior = isolated.__tabnipAttachment
+    const stale = { ok: false, code: 'stale' } as const
+    if (
+      account === null ||
+      (prior?.view === input.view &&
+        (prior.node.deref() !== node ||
+          prior.src !== src ||
+          prior.href !== location.href ||
+          prior.account !== account ||
+          !anchored(node, prior.anchor)))
+    )
+      return stale
+    isolated.__tabnipAttachment = {
+      view: input.view,
+      node: new WeakRef(node),
+      anchor,
+      href,
+      src,
+      account,
+    }
+    const sample = await imageIdentity(picture)
+    if (recheckOwnership && (await checkAccess()) !== true) return { ok: false, code: 'scope' }
+    components.clear()
+    const after = attachmentSurface()
+    if (
+      !node.isConnected ||
+      activeOwner() !== account ||
+      href !== location.href ||
+      resource() !== src ||
+      !anchored(node, anchor) ||
+      (after.node ?? after.layer) !== node ||
+      (input.deadline !== undefined && Date.now() > input.deadline)
+    )
+      return stale
+    const attachment: AttachmentReceipt =
+      layer && sample
+        ? { status: 'preview', kind: 'background', width: sample.w, height: sample.h }
+        : receipt
+    return { ok: true, attachment, ...(input.sample ? { sample } : {}) }
+  }
+
+  // Inspect only the selected upload editor. Ignore captions and editable
+  // text, menus, unrelated cards and hidden status labels. A processing
+  // message with a "Done" button is not a completion receipt.
+  function mediaSignals(proof: Proof, name: string, studio: boolean) {
+    const root = proof.composer ?? proof.dialog ?? proof.draft ?? proof.form
+    if (!(root instanceof HTMLElement)) return
+    let files = 0,
+      ready = 0,
+      privateSave = 0,
+      checked = 0
+    let mismatch = false,
+      processing = false,
+      failed = false
+    const labels = findControls(
+      root,
+      'span,div,p,output,yt-formatted-string,ytcp-video-upload-progress,[role="status"],[role="alert"],[aria-live]',
+    )
+    for (const el of labels) {
+      // A progress line may contain a nested percentage or a Done button.
+      // Inspect its own text without joining unrelated status fields.
+      const line = el.childElementCount
+        ? Array.from(el.childNodes, (n) => (n.nodeType === Node.TEXT_NODE ? n.nodeValue : ''))
+            .join(' ')
+            .trim()
+        : el.textContent.trim()
+      if (
+        !line ||
+        !sameEditor(el, proof) ||
+        !shown(el) ||
+        closest(el, 'button,[role="button"],a,article,[role="textbox"],' + omitEvidence)
+      )
+        continue
+      const named = /^(.+\.(?:mp4|mov|webm|m4v|avi|mkv|mpe?g|mp3|m4a|wav|ogg))\s*[:：]\s*(.+)$/iu.exec(
+        line,
+      )
+      const state = named?.[2]?.trim() ?? line
+      if (named && named[1] !== name) mismatch = true
+      if (line === name || named?.[1] === name) files++
+      else if (/\.(?:mp4|mov|webm|m4v|avi|mkv|mpe?g|mp3|m4a|wav|ogg)$/iu.test(line)) mismatch = true
+      if (
+        /^(?:(?:正在)?(?:检查|檢查|处理|處理|上传|上傳)中|正在(?:检查|檢查|处理|處理|上传|上傳)|(?:uploading|processing|checking)\b)/iu.test(
+          state,
+        )
+      )
+        processing = true
+      if (
+        /^(?:(?:视频|影片)?(?:上传|上傳|处理|處理|检查|檢查)(?:失败|失敗|出错|出錯)|(?:video )?(?:upload|processing|checks?) failed)/iu.test(
+          state,
+        )
+      )
+        failed = true
+      if (el.childElementCount) continue
+      if (!studio && named && /^(?:ready|已备妥|已備妥|已就绪|已就緒)[.!。！]?$/iu.test(state)) ready++
+      if (studio && !named) {
+        if (/^(?:已保存为私享视频|已儲存為私人影片|saved as private(?: video)?)[.!。！]?$/iu.test(line))
+          privateSave++
+        if (
+          /^(?:检查完毕[。！,，]\s*未发现任何问题|檢查完畢[。！,，]\s*未發現任何問題|checks complete[.,]\s*no issues found)[.!。！]?$/iu.test(
+            line,
+          )
+        )
+          checked++
+      }
+    }
+    return { files, ready, privateSave, checked, mismatch, processing, failed }
+  }
+
+  // A detached picker may be replaced by a structured file row. Retain the
+  // object identity locally and only accept a new, unambiguous row in this
+  // editor with the selected name, byte count and its own completion notice.
+  const fileRow = '[data-file-name],[data-asset-id],[data-file-id]'
+  const uploadComplete =
+    /^(?:(?:(?:file|image|photo|media|video|audio) )?upload (?:complete|finished)|(?:文件|檔案|图片|圖片|媒体|媒體|视频|影片|音频|音訊)?(?:上传完毕|上傳完畢|上传完成|上傳完成|上传成功|上傳成功))[.!。！]?$/iu
+  function fileRows(scoped: (selector: string) => HTMLElement[], before: boolean) {
+    const rows = scoped(fileRow).filter(
+      (row) => !closest(row, 'article,' + omitEvidence) && (before || shown(row)),
+    )
+    const row = rows[0]
+    if (before || rows.length !== 1 || !row) return { count: rows.length }
+    const object = row.getAttribute('data-asset-id') ?? row.getAttribute('data-file-id')
+    const messages = scoped(notices)
+      .filter((el) => inside(row, el) && shown(el) && !closest(el, 'article,' + omitEvidence))
+      .map(noticeText)
+    return {
+      count: 1,
+      object,
+      name: row.getAttribute('data-file-name'),
+      size: row.getAttribute('data-file-size'),
+      confirmed: messages.length === 1 && uploadComplete.test(messages[0]!),
+    }
+  }
+
   // Only the original document compares file objects and editor identities.
   // Neither file metadata nor private draft URLs travel back to the worker.
-  function uploadSignals(proof: Proof, notice?: string, before = false, imageName?: string) {
+  function uploadSignals(
+    proof: Proof,
+    notice?: string,
+    before = false,
+    imageName?: string,
+    videoName?: string,
+  ) {
     const scoped = (selector: string) =>
       findControls(document.body, selector).filter((el) => sameEditor(el, proof))
     const visibleHere = (el: HTMLElement) => shown(el) && !closest(el, '[aria-busy="true"]')
     const studio = input.origin === 'https://studio.youtube.com'
+    const clip = videoName ? mediaSignals(proof, videoName, studio) : undefined
+    // A tall video can push its controls below the viewport. Inspect only
+    // rendered evidence for the selected file, without scrolling or clicking.
+    const mediaBox = (el: HTMLElement) => {
+      if (box(el)) return true
+      if (!clip || clip.files !== 1 || clip.mismatch || !(studio || clip.ready === 1)) return false
+      const r = el.getBoundingClientRect()
+      return r.right - r.left >= 1 && r.bottom - r.top >= 1 && r.right > 0 && r.left < width
+    }
     const messages = scoped(studio ? notices + ',ytcp-video-upload-progress' : notices)
       .filter((el) => visibleHere(el) && !closest(el, 'article,' + omitEvidence))
       .map(noticeText)
@@ -3097,7 +3515,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           !before &&
           (!sameEditor(el, proof) ||
             !visibleHere(el) ||
-            !box(el) ||
+            !mediaBox(el) ||
             closest(el, 'nav,aside,article,[role="listbox"],[role="menu"],' + editor))
         )
           continue
@@ -3113,59 +3531,70 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
     const ids = new Set([...links].map((link) => link.slice(-11)))
     const videos =
-      x || imageName
-        ? scoped('video').filter(
+      videoName || x || imageName
+        ? scoped('video,audio').filter(
             (el) =>
               before ||
               (visible(
                 el,
                 hidden + ',iframe,object,embed,article,aside,nav,[aria-busy="true"],' + editor,
               ) &&
-                box(el)),
+                mediaBox(el)),
           )
         : []
     const video = videos[0]
-    const remove = x
-      ? scoped('button,[role="button"]').filter(
-          (el) =>
-            /^(?:remove (?:media|video)|移除媒体|移除媒體|移除视频|移除影片)$/iu.test(
-              controlLabel(el),
-            ) &&
-            (before ||
-              (visibleHere(el) &&
-                box(el) &&
-                !disabledSwitch(el) &&
-                !closest(el, 'article,' + omitEvidence))),
-        ).length
-      : 0
+    const remove =
+      videoName || x
+        ? scoped('button,[role="button"]').filter(
+            (el) =>
+              /^(?:remove (?:media|video|audio|attachment)|移除(?:媒体|媒體|视频|影片|音频|音訊|附件))$/iu.test(
+                controlLabel(el),
+              ) &&
+              (before ||
+                (visibleHere(el) &&
+                  mediaBox(el) &&
+                  !disabledSwitch(el) &&
+                  !closest(el, 'article,' + omitEvidence))),
+          ).length
+        : 0
     return {
+      clip,
+      row: fileRows(scoped, before),
       pickers: scoped('input[type="file"]').length,
       pin: draftAsset(),
       picture:
         imageName && !(pinterest && creating) ? imageSignals(scoped, before, imageName) : undefined,
       account: activeOwner(),
-      busy: scoped('[role="progressbar"],progress,[aria-busy="true"]').some(
-        (el) => shown(el) && !closest(el, 'article,' + omitEvidence),
-      ),
+      busy: scoped('[role="progressbar"],progress,[aria-busy="true"]').some((el) => {
+        if (!shown(el) || closest(el, 'article,' + omitEvidence)) return false
+        // Only the explicitly named character counter can be unrelated to
+        // an otherwise identified, ready video. An upload meter still blocks.
+        return !(
+          clip?.ready === 1 &&
+          el.matches('[role="progressbar"]:not([aria-busy="true"])') &&
+          /^(?:character count|字符数|字元數)$/iu.test(controlLabel(el))
+        )
+      }),
       notice: messages.filter((s) => s === notice).length,
       failed: messages.some((s) =>
         /^(?:(?:(?:image|photo|media) )?upload failed|(?:图片|圖片|媒体|媒體)?(?:上传失败|上傳失敗))[.!。！]?$/iu.test(
           s,
         ),
       ),
-      complete: messages.filter((s) =>
-        /^(?:(?:(?:image|photo|media) )?upload (?:complete|finished)|(?:图片|圖片|媒体|媒體)?(?:上传完毕|上傳完畢|上传完成|上傳完成|上传成功|上傳成功))[.!。！]?$/iu.test(
-          s,
-        ),
-      ).length,
+      complete: messages.filter((s) => uploadComplete.test(s)).length,
       ids,
       remove,
       videos: videos.length,
       preview:
-        video instanceof HTMLVideoElement &&
+        video instanceof HTMLMediaElement &&
         !video.error &&
         video.readyState >= HTMLMediaElement.HAVE_METADATA &&
-        [video.duration, video.videoWidth, video.videoHeight].every((n) => Number.isFinite(n) && n > 0),
+        [
+          video.duration,
+          ...(video instanceof HTMLVideoElement ? [video.videoWidth, video.videoHeight] : []),
+        ].every((n) => Number.isFinite(n) && n > 0)
+          ? video
+          : undefined,
     }
   }
 
@@ -3174,9 +3603,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     src: string
   }): PageOutput | Promise<PageOutput> {
     const proof = isolated.__tabnipUpload
-    const pending = { ok: true }
+    const unresolved = (...issues: PageIssue[]): PageOutput => ({ ok: true, issues })
+    const pending = input.resumeUpload ? unresolved('upload_unconfirmed') : { ok: true }
+    if (!proof) return unresolved('upload_record_missing')
+    const previousStudio = proof.studioConfirmed
+    delete proof.studioConfirmed
     if (
-      !proof ||
       proof.view !== (input.pinView ?? input.view) ||
       proof.files.length !== input.uploadCount ||
       proof.href !== location.href ||
@@ -3184,7 +3616,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       proof.picker.type !== 'file' ||
       (proof.draft && proof.draft.getAttribute('data-draft-id') !== proof.draftId)
     )
-      return pending
+      return unresolved('upload_context_changed')
     const { picker, before } = proof
     // An image composer may consume the picker entirely. A replacement picker
     // cannot inherit this selection, even in a draft with the same name.
@@ -3193,17 +3625,17 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (
       consumed
         ? !input.resumeUpload ||
-          !proof.imageName ||
+          !proof.file ||
           (pinImage && (!proof.draftId || proof.draft !== before.pin?.root))
         : !sameEditor(picker, proof)
     )
-      return pending
+      return unresolved('upload_context_changed')
     const live = selectedFiles(proof)
-    if (!live) return pending
+    if (!live) return unresolved('upload_file_changed')
     const invalid =
       !consumed &&
       (picker.matches('[aria-invalid="true"]') || (live.length && picker.matches(':invalid')))
-    const now = uploadSignals(proof, proof.notice, false, proof.imageName)
+    const now = uploadSignals(proof, proof.notice, false, proof.imageName, proof.videoName)
     if (
       now.pickers !== (consumed ? 0 : 1) ||
       before.pickers !== 1 ||
@@ -3212,13 +3644,58 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       (invalid && proof.wasInvalid) ||
       closest(picker, '[aria-busy="true"]')
     )
-      return pending
+      return unresolved('upload_context_changed')
     const pin = now.pin
     const scoped =
       proof.dialog || proof.draft || proof.form || proof.composer || (pin && pin.root !== document.body)
     if ((!live.length || consumed) && !scoped) return pending
     if (invalid && !pinImage) return { ok: false, code: 'upload_failed' }
-    if (now.busy || (now.failed && (now.complete || now.notice))) return pending
+    const clip = now.clip
+    const studio = input.origin === 'https://studio.youtube.com'
+    const currentId = studio && now.ids.size === 1 ? [...now.ids][0] : undefined
+    if (clip && before.clip) {
+      if (
+        clip.mismatch ||
+        clip.files > 1 ||
+        before.clip.files ||
+        before.clip.mismatch ||
+        (currentId && proof.studioObject && currentId !== proof.studioObject)
+      )
+        return unresolved('video_mismatch')
+      if (currentId && !before.ids.has(currentId)) proof.studioObject ??= currentId
+      if (clip.files) proof.sawVideoName = true
+      if (clip.processing) return unresolved('video_processing')
+      if (proof.sawVideoName && !clip.files) return unresolved('video_mismatch')
+      if (clip.failed && (!now.failed || clip.ready || clip.privateSave || clip.checked))
+        return unresolved('upload_unconfirmed')
+    }
+    if (now.busy) return unresolved('upload_busy')
+    if (now.failed && (now.complete || now.notice)) return pending
+    // Keep the digest and the original pixels inside this document. A
+    // preview may be replaced while decoding, even by a different editor.
+    const compare = (img: HTMLImageElement, pinPhoto = false) => {
+      const src = img.currentSrc || img.src
+      if (!src || !proof.originalImage) return pinPhoto ? unresolved('pin_pixels_unavailable') : pending
+      return proof.originalImage.then(async (original) => {
+        const sameSize = original && original.w === img.naturalWidth && original.h === img.naturalHeight
+        const preview = sameSize ? await imageIdentity(img) : undefined
+        if (
+          (recheckOwnership && (await checkAccess()) !== true) ||
+          isolated.__tabnipUpload !== proof ||
+          (input.deadline !== undefined && Date.now() > input.deadline)
+        )
+          return pending
+        if (!original || !preview || original.digest !== preview.digest) {
+          if (now.complete) proof.mismatchedCompletion = true
+          if (!pinPhoto) return pending
+          return unresolved(
+            !original || (sameSize && !preview) ? 'pin_pixels_unavailable' : 'pin_pixels_differ',
+          )
+        }
+        components.clear()
+        return inspectUpload({ img, src })
+      })
+    }
     // Standard form/dialog editors can expose the same preview evidence as
     // X. An image's exact pixels and its controls must belong to this editor.
     if (proof.imageName && !pinImage && (x || now.picture?.existing || before.picture?.existing)) {
@@ -3232,31 +3709,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       }
       const img = picture.photo
       if (!img || !proof.originalImage) return pending
-      const src = img.currentSrc || img.src
-      if (!src) return pending
-      if (!matched) {
-        return proof.originalImage.then(async (original) => {
-          const preview =
-            original && original.w === img.naturalWidth && original.h === img.naturalHeight
-              ? await imageIdentity(img)
-              : undefined
-          if (
-            (recheckOwnership && (await checkAccess()) !== true) ||
-            isolated.__tabnipUpload !== proof ||
-            (input.deadline !== undefined && Date.now() > input.deadline)
-          )
-            return pending
-          if (!original || original.digest !== preview?.digest) {
-            if (now.complete) proof.mismatchedCompletion = true
-            return pending
-          }
-          // Decoding and hashing yield. Revalidate the file, controls, account,
-          // preview and editor after the last await, including any late error.
-          components.clear()
-          return inspectUpload({ img, src })
-        })
-      }
-      if (matched.img !== img || matched.src !== src) return pending
+      if (!matched) return compare(img)
+      if (matched.img !== img || matched.src !== (img.currentSrc || img.src)) return pending
       if (now.failed) return { ok: false, code: 'upload_failed' }
       if (
         !before.complete &&
@@ -3288,6 +3742,33 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           ...(pin.failedId ? { pinObject: { view: proof.view, id: pin.failedId } } : {}),
         }
       }
+      const img = pin.photo
+      // A blob or data preview has no stable Pinterest object ID. Only an
+      // initially empty picker, exact full-size pixels and a fresh status in
+      // this editor can bind it. A known object cannot switch to this path.
+      if (matched && (matched.img !== img || matched.src !== (img?.currentSrc || img?.src)))
+        return pending
+      if (
+        input.resumeUpload &&
+        img &&
+        pin.asset.status === 'preview' &&
+        !pin.asset.id &&
+        !proof.pinObject &&
+        before.pin.singleImage &&
+        !before.pin.occupied &&
+        !before.videos &&
+        !now.videos &&
+        !proof.rejected &&
+        sameEditor(img, proof) &&
+        !now.failed
+      ) {
+        if (!pin.completed) delete proof.mismatchedCompletion
+        if (!matched) return compare(img, true)
+        if (!before.complete && !proof.mismatchedCompletion && pin.completed === 1 && now.complete === 1)
+          return { ok: true, verified: 'uploaded' }
+        return unresolved('pin_pixels_match', 'upload_unconfirmed')
+      }
+      if (pin.issue && input.resumeUpload) return unresolved(pin.issue)
       if (input.resumeUpload || before.pin.singleImage) {
         // Require both signals even on the initial --expect. An explicit
         // replacement must produce a different image, and cannot reuse a
@@ -3303,17 +3784,100 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       }
     }
     if (now.failed) return before.failed ? pending : { ok: false, code: 'upload_failed' }
-    if (input.resumeUpload && proof.video && (x || input.origin === 'https://studio.youtube.com')) {
+    if (input.resumeUpload && (proof.video || proof.audio)) {
       // Even a requested notice cannot identify the current video by itself.
       if (!scoped) return pending
-      if (x) {
-        if (!before.remove && !before.videos && now.remove === 1 && now.videos === 1 && now.preview)
+      if (!studio) {
+        if (clip?.files && (clip.ready !== 1 || clip.failed)) return pending
+        const media = now.preview
+        const named = clip?.files === 1 && clip.ready === 1 && !clip.failed
+        if (
+          !before.remove &&
+          !before.videos &&
+          now.remove === 1 &&
+          now.videos === 1 &&
+          media &&
+          proof.video === media instanceof HTMLVideoElement &&
+          (named || (x && proof.video))
+        ) {
+          const key = JSON.stringify([
+            media.currentSrc || media.src,
+            media.duration,
+            media instanceof HTMLVideoElement && [media.videoWidth, media.videoHeight],
+          ])
+          if (proof.mediaNode && (proof.mediaNode.deref() !== media || proof.mediaKey !== key))
+            return unresolved('video_mismatch')
+          proof.mediaNode ??= new WeakRef(media)
+          proof.mediaKey ??= key
+          if (
+            named &&
+            !before.complete &&
+            now.complete === 1 &&
+            (!proof.notice || (!before.notice && now.notice === 1))
+          )
+            return { ok: true, verified: 'uploaded' }
           return { ok: true, verified: 'attached' }
-      } else if (
+        }
+        if (
+          !x &&
+          live.length &&
+          !consumed &&
+          (proof.notice ? !before.notice && now.notice === 1 : !before.complete && now.complete === 1)
+        )
+          return { ok: true, verified: 'uploaded' }
+      } else if (currentId && !before.ids.has(currentId) && !before.complete) {
+        if (now.complete === 1) return { ok: true, verified: 'uploaded' }
+        // A transient upload toast may already be gone. Accept the final
+        // private-save and checks result only twice in the same live editor,
+        // with the original filename and a unique, newly observed video.
+        if (
+          !now.complete &&
+          clip &&
+          before.clip &&
+          !before.clip.privateSave &&
+          !before.clip.checked &&
+          !before.clip.failed &&
+          !before.clip.processing &&
+          !before.failed &&
+          !before.busy &&
+          clip.files === 1 &&
+          clip.privateSave === 1 &&
+          clip.checked === 1 &&
+          !clip.failed
+        ) {
+          proof.studioConfirmed = currentId
+          if (previousStudio === currentId) return { ok: true, verified: 'uploaded' }
+        }
+      }
+      return pending
+    }
+    if (
+      input.resumeUpload &&
+      scoped &&
+      proof.file &&
+      !proof.video &&
+      !proof.audio &&
+      !proof.imageName &&
+      !live.length &&
+      now.row.count
+    ) {
+      const row = now.row
+      if (
+        before.row.count ||
+        !row.object ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(row.object) ||
+        row.name !== proof.file.name ||
+        row.size !== String(proof.file.size) ||
+        (proof.fileObject && proof.fileObject !== row.object)
+      )
+        return unresolved('attachment_mismatch')
+      proof.fileObject ??= row.object
+      if (
+        row.confirmed &&
         !before.complete &&
+        !before.failed &&
         now.complete === 1 &&
-        now.ids.size === 1 &&
-        !before.ids.has([...now.ids][0]!)
+        (!proof.notice || (!before.notice && now.notice === 1))
       )
         return { ok: true, verified: 'uploaded' }
       return pending
@@ -3493,9 +4057,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
 
   // Only the persisted visibility column in the content list is evidence.
   // A radio button, a toast or even a watch URL can exist while still a draft.
+  const listingRows = 'ytcp-video-row,[role="row"],tr'
+  const visibilityCell = '.tablecell-visibility,#visibility,#visibility-text,[data-video-visibility]'
   function studioStatus(target?: HTMLElement): PageOutput {
-    const rows = 'ytcp-video-row,[role="row"],tr'
-    const visibility = '.tablecell-visibility,#visibility,#visibility-text,[data-video-visibility]'
+    const rows = listingRows
+    const visibility = visibilityCell
     const choices =
       'label,input,select,option,button,[role="radio"],[role="radiogroup"],[role="listbox"]'
     const states = new Map<string, StudioState>()
@@ -3651,10 +4217,303 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     )
   }
 
-  // X can switch accounts in another tab without changing this document,
-  // route or control. Never let a bound read or action follow that switch.
+  // Another tab can change the active account without changing this
+  // document, route or control. Never let an action follow that switch.
   function sameAccount(entry: Entry) {
-    return !x || (entry.account !== null && entry.account === activeOwner())
+    return entry.account !== null && entry.account === activeOwner()
+  }
+
+  // The identity comes from the bound editor, never from an expected
+  // success string, arbitrary request parameter or a separate listing.
+  const bindingAttributes = [
+    'data-item-id',
+    'data-object-id',
+    'data-content-id',
+    'data-draft-id',
+    'data-video-id',
+    'video-id',
+  ]
+  const identifying = bindingAttributes.map((key) => '[' + key + ']').join(',')
+  // Some editors reuse the same input or button node when switching
+  // records. Node identity and a label alone cannot bind a later action.
+  const identityOf = (el: Element) =>
+    JSON.stringify(bindingAttributes.map((key) => el.getAttribute(key)))
+  function controlAnchor(node: HTMLElement) {
+    const holder = closest(node, identifying),
+      draft = draftOf(node)
+    return {
+      form: formOf(node),
+      dialog: dialogOf(node),
+      holder,
+      identity: holder && identityOf(holder),
+      draft,
+      draftId: draft?.getAttribute('data-draft-id'),
+    }
+  }
+  function anchored(node: HTMLElement, before: ReturnType<typeof controlAnchor>) {
+    const now = controlAnchor(node)
+    return (
+      now.form === before.form &&
+      now.dialog === before.dialog &&
+      now.holder === before.holder &&
+      now.identity === before.identity &&
+      now.draft === before.draft &&
+      now.draftId === before.draftId
+    )
+  }
+  const validItem = (value: string) => /^[A-Za-z0-9_-]{1,128}$/.test(value)
+  function publicationScope() {
+    const owner = activeOwner()
+    if (owner === null) return
+    const spaces = findControls(document.body, '[data-workspace-id]').filter(shown)
+    const workspaces = new Set(spaces.map((node) => node.getAttribute('data-workspace-id')))
+    if (workspaces.size > 1) return
+    const space = spaces[0]?.getAttribute('data-workspace-id')
+    // Without an exposed account, require the identical named workspace
+    // in the URL or markup. An origin or a display title alone is too weak.
+    const route =
+      /^\/(?:workspaces?|orgs?|organizations?|channels?|teams?|accounts?|projects?|tenants?)\/[\w-]{3,128}(?=\/|$)/u.exec(
+        location.pathname,
+      )
+    if (!owner && !space && !route) return
+    return JSON.stringify([owner, space, route?.[0]])
+  }
+  function itemIds(el: HTMLElement, ids: Map<string, string>) {
+    for (const key of bindingAttributes) {
+      const value = el.getAttribute(key)
+      if (value !== null) ids.set(key.replace(/^data-/, '').replace(/-id$/, '') + ':' + value, value)
+    }
+  }
+  function itemFor(entry: Entry, knownId?: string): PublicationItem | undefined {
+    const scope = publicationScope()
+    if (!scope) return
+    if (knownId && validItem(knownId)) return { id: knownId, kind: 'video', scope }
+    const holder = closest(entry.element, identifying)
+    const ids = new Map<string, string>()
+    if (holder instanceof HTMLElement) itemIds(holder, ids)
+    if (ids.size !== 1) return
+    const [key, id] = ids.entries().next().value!
+    return validItem(id) ? { id, kind: key.split(':')[0]!, scope } : undefined
+  }
+  const sameItem = (a: PublicationItem, b: PublicationItem) =>
+    a.id === b.id && a.kind === b.kind && a.scope === b.scope
+  const posted =
+    /^(?:(?:article |post |video |item )?published(?: successfully)?|发布成功|已发布|發佈成功|發布成功|已發佈|已發布)[.!。！]?$/iu
+  const rejectedPost =
+    /^(?:publish(?:ing)? failed|submission failed|failed to (?:publish|submit)|发布失败|提交失败|發布失敗|發佈失敗|提交失敗)[.!。！]?$/iu
+  function listingEvidence(): PublicationItem[] {
+    if (activeModal(document)) return []
+    const scope = publicationScope()
+    if (!scope) return []
+    const rows = listingRows + ',[role="listitem"]'
+    const states = new Map<string, PublicationItem | null>()
+    for (const row of findControls(document.body, rows)) {
+      if (input.deadline !== undefined && Date.now() >= input.deadline) return []
+      if (!shown(row) || closest(row, 'form,[role="form"],' + omitEvidence + ',' + notices)) continue
+      const ids = new Map<string, string>()
+      itemIds(row, ids)
+      const here = (el: HTMLElement) => shown(el) && closest(el, rows) === row
+      for (const child of findControls(row, identifying + ',a[href]').filter(here)) {
+        itemIds(child, ids)
+        if (child instanceof HTMLAnchorElement && child.origin === input.origin) {
+          const match = /^\/([\w-]+)\/([\w-]{1,128})\/edit\/?$/.exec(child.pathname)
+          if (match) ids.set(match[1] + ':' + match[2], match[2]!)
+        }
+      }
+      const cells = findControls(
+        row,
+        visibilityCell + ',[data-visibility],[data-publication-status],[data-field="visibility"]',
+      ).filter(here)
+      const confirmed =
+        ids.size === 1 &&
+        cells.length > 0 &&
+        !closest(row, '[aria-busy="true"]') &&
+        !findControls(
+          row,
+          '[aria-busy="true"],[role="alert"],[data-publish-error],progress,[role="progressbar"]',
+        ).some(here) &&
+        cells.every(
+          (el) =>
+            !closest(el, omitEvidence + ',' + notices + ',button,[role="button"]') &&
+            !findControls(el, 'input,select,[role="option"],[role="menuitem"]').some(shown) &&
+            /^(?:public|公开|公開)$/iu.test(noticeText(el)),
+        )
+      for (const [key, id] of ids)
+        states.set(
+          key,
+          confirmed && !states.has(key) && validItem(id)
+            ? { id, kind: key.split(':')[0]!, scope }
+            : null,
+        )
+    }
+    return [...states.values()].filter((v): v is PublicationItem => v !== null)
+  }
+  function receiptFor(item: PublicationItem, notice?: string) {
+    if (publicationScope() !== item.scope) return false
+    const dialog = activeModal(document)
+    const signals = findControls(document.body, notices).filter(
+      (el) => shown(el) && !closest(el, omitEvidence + ',article'),
+    )
+    if (signals.some((el) => rejectedPost.test(noticeText(el)) || closest(el, '[aria-busy="true"]')))
+      return false
+    const hints = (text: string) =>
+      notice ? text === notice : posted.test(text) || publishNotice.test(text)
+    const modal = studioModal()
+    if (
+      modal &&
+      (modal.failed ||
+        modal.blocked ||
+        modal.ids.size > 1 ||
+        (modal.ids.size && !modal.ids.has(item.id)))
+    )
+      return false
+    if (
+      !notice &&
+      item.kind === 'video' &&
+      modal?.published &&
+      modal.ids.size === 1 &&
+      modal.ids.has(item.id)
+    )
+      return true
+    const matching = signals.filter((el) => (!dialog || inside(dialog, el)) && hints(noticeText(el)))
+    if (matching.length !== 1) return false
+    const target = matching[0]!
+    const ids = new Map<string, string>()
+    itemIds(target, ids)
+    for (const child of findControls(target, identifying).filter(shown)) itemIds(child, ids)
+    return ids.size === 1 && ids.has(item.kind + ':' + item.id)
+  }
+  function bindItem(entry: Entry, preflight: PageOutput) {
+    if (!preflight.ok) return preflight
+    const item = itemFor(entry, preflight.studioVideoId)
+    if (!item) return preflight
+    // A positive pre-existing receipt blocks the write. Dropping just the
+    // binding would also skip the task's duplicate check for this object.
+    if (receiptFor(item) || listingEvidence().some((el) => sameItem(item, el)))
+      return { ok: false, code: 'duplicate' } as const
+    entry.publication = item
+    return { ...preflight, binding: item }
+  }
+  function publicationProof() {
+    const prior = isolated.__tabnipPublication
+    if (!prior || prior.view !== input.view || !receiptFor(prior.item, prior.notice)) return
+    return prior.item
+  }
+
+  // Pin a UI change to the exact initiating control. Unrelated DOM mutations,
+  // focus, a changed title, or arbitrary new text are never success signals.
+  const stateKey = (node: HTMLElement) =>
+    JSON.stringify([
+      node.id,
+      node.localName,
+      node.getAttribute('role'),
+      node.getAttribute('name'),
+      node.getAttribute('data-id'),
+      node.getAttribute('aria-controls'),
+      node.getAttribute('popovertarget'),
+      node.getAttribute('type'),
+    ])
+  function relatedPanel(node: HTMLElement, id: string) {
+    if (!id || /\s/u.test(id)) return
+    const root = node.getRootNode() as Document | ShadowRoot
+    const links =
+      typeof CSS !== 'undefined' && CSS.escape
+        ? root.querySelectorAll('#' + CSS.escape(id))
+        : [...root.querySelectorAll('[id]')].filter((el) => el.id === id)
+    if (links.length > 1) return
+    const panel = links[0]
+    return !!panel && isNode(panel, HTMLElement) && shown(panel)
+  }
+  function watchControl(node: HTMLElement): EffectWatch | undefined {
+    if (!input.watch || input.submission || input.expected || node.ownerDocument !== document) return
+    if (
+      input.mode === 'click' &&
+      isNode(node, HTMLAnchorElement) &&
+      !node.download &&
+      !node.hasAttribute('download') &&
+      node.href &&
+      node.href !== location.href &&
+      destination(node.ownerDocument, node.href, node.getAttribute('target'))
+    )
+      return { destination: node.href }
+    const attr = (['aria-expanded', 'aria-pressed', 'aria-selected'] as const).find((key) =>
+      /^(true|false)$/.test(node.getAttribute(key) ?? ''),
+    )
+    const controls =
+      node.getAttribute('aria-controls') ?? node.getAttribute('popovertarget') ?? undefined
+    const parent = node.parentElement
+    const details =
+      node.localName === 'summary' &&
+      parent instanceof HTMLDetailsElement &&
+      parent.querySelector(':scope > summary') === node
+        ? parent
+        : undefined
+    if (!attr && !controls && !details) return
+    const prior = details ? details.open : attr && node.getAttribute(attr) === 'true'
+    if (details && attr && (attr !== 'aria-expanded' || node.getAttribute(attr) !== String(prior)))
+      return
+    const display = controls ? relatedPanel(node, controls) : undefined
+    if (controls && (display === undefined || (attr === 'aria-expanded' && display !== prior))) return
+    const account = activeOwner()
+    if (account === null) return
+    isolated.__tabnipEffect = {
+      view: input.view,
+      href: location.href,
+      target: new WeakRef(node),
+      anchor: controlAnchor(node),
+      details: details && new WeakRef(details),
+      key: stateKey(node),
+      account,
+      attr,
+      prior,
+      controls,
+      shown: display,
+    }
+    return { control: true }
+  }
+  function observedEffect(watch: EffectWatch): UIEffect | undefined {
+    if ('destination' in watch)
+      return location.href === watch.destination && document.readyState !== 'loading'
+        ? 'navigated'
+        : undefined
+    const previous = isolated.__tabnipEffect
+    const node = previous?.target.deref()
+    if (
+      !previous ||
+      !node ||
+      !node.isConnected ||
+      node.ownerDocument !== document ||
+      previous.view !== input.view ||
+      previous.href !== location.href ||
+      previous.key !== stateKey(node) ||
+      previous.account !== activeOwner() ||
+      !anchored(node, previous.anchor) ||
+      closest(node, '[aria-busy="true"],[aria-invalid="true"]') ||
+      !shown(node)
+    )
+      return
+    const { attr, prior, controls, details } = previous
+    const display = controls ? relatedPanel(node, controls) : undefined
+    if (controls && (display === undefined || display === previous.shown)) return
+    if (details) {
+      const parent = details.deref()
+      if (
+        !parent ||
+        node.parentElement !== parent ||
+        parent.open === prior ||
+        parent.querySelector(':scope > summary') !== node ||
+        (controls && display !== parent.open) ||
+        (attr && node.getAttribute(attr) !== String(parent.open))
+      )
+        return
+      return parent.open ? 'expanded' : 'collapsed'
+    }
+    if (!attr) return display ? 'panel_shown' : 'panel_hidden'
+    if (node.getAttribute(attr) !== String(!prior)) return
+    if (attr === 'aria-selected') return prior ? undefined : 'tab_selected'
+    if (attr === 'aria-pressed') return prior ? 'released' : 'pressed'
+    if (controls && display !== !prior) return
+    return prior ? 'collapsed' : 'expanded'
   }
 
   // On an unfamiliar host a new URL is not evidence by itself. An editor
@@ -3961,6 +4820,21 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     return pending
   }
 
+  if (input.mode === 'check' && input.checkEffect) {
+    const effect = observedEffect(input.checkEffect)
+    return effect ? { ok: true, effect } : { ok: true }
+  }
+  if (input.mode === 'check' && input.publication === 'rows')
+    return { ok: true, publicRows: listingEvidence() }
+  if (input.mode === 'check' && input.submission && !input.inspect) {
+    const acknowledgement = publicationProof()
+    if (input.publication === 'receipt') return { ok: true, acknowledgement }
+    if (acknowledgement) {
+      const publicRows = listingEvidence()
+      if (publicRows.some((item) => sameItem(acknowledgement, item)))
+        return { ok: true, acknowledgement, publicRows }
+    }
+  }
   if (input.mode === 'read' || input.mode === 'check') {
     if (input.mode === 'check' && input.uploadCount !== undefined && !input.inspect) {
       if (input.pinDraft && !isolated.__tabnipUpload && input.resumeUpload)
@@ -3998,9 +4872,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           status.studioVideoId !== entry.studioVideoId
         )
           return { ok: false, code: 'stale' }
-        return status
+        return bindItem(entry, status)
       }
-      if (input.submission && input.draftScope) return reserveDraft(entry, input.draftScope)
+      if (input.submission && input.draftScope)
+        return reserveDraft(entry, input.draftScope).then((result) => bindItem(entry, result))
       const result = inspectEvidence(true, entry.element) ?? { ok: true }
       if (result.ok && pinterest && creating && input.uploadCount !== undefined) {
         if (!(entry.element instanceof HTMLInputElement) || !entry.isCurrent?.())
@@ -4016,6 +4891,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   // A receipt is an explicit, read-only observation. Do not change the view
   // cache, follow links, inspect the clipboard or return a media source URL.
   if (input.mode === 'receipt') {
+    if (input.detail === 'attachments') return readAttachment()
     if (input.detail === 'field' || input.detail === 'terminal') {
       const cache = isolated.__tabnipView
       const entry = cache?.entries.get(input.ref ?? '')
@@ -4089,13 +4965,20 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       // evidence as resume to attribute success or failure to a selection.
       // Do not run the verifier's finish callback or release its reservation.
       const status = result.pin?.asset?.status
-      if (input.pinView && (status === 'uploaded' || status === 'failed')) {
+      if (
+        input.pinView &&
+        (status === 'uploaded' || status === 'failed' || (status === 'preview' && input.timing))
+      ) {
         const check = isolated.__tabnipUpload
           ? isolated.__tabnipUpload.imageName
             ? inspectUpload()
             : { ok: true }
           : pinSelection(input.pinView)
-        return Promise.resolve(check).then((pinCheck) => ({ ...result, pinCheck }))
+        return Promise.resolve(check).then((pinCheck) => ({
+          ...result,
+          pinCheck,
+          ...(input.timing && pinCheck.issues?.length ? { issues: pinCheck.issues } : {}),
+        }))
       }
       return result
     }
@@ -4450,17 +5333,15 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       const { signature } = info
       const entry: Entry = {
         element: node,
+        anchor: controlAnchor(node),
+        initialBounds: bounds,
         scope: tree.scope,
         signature,
         terminal: info.terminal,
         model: info.model,
         proxy: info.proxy,
-        dialog: dialogOf(node),
       }
-      if (
-        !input.inspect &&
-        (x || info.model || ['file', 'button', 'link', 'terminal'].includes(info.role))
-      ) {
+      if (!input.inspect) {
         account ??= { value: activeOwner() }
         entry.account = account.value
       }
@@ -4498,7 +5379,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
             files.length === 1 && files[0]!.type.startsWith('image/') && files[0]!.size > 0
               ? files[0]!.name
               : undefined
-          const before = uploadSignals(context, notice, true, imageName)
+          const video = files.length === 1 && files[0]!.type.startsWith('video/') && files[0]!.size > 0
+          const audio = files.length === 1 && files[0]!.type.startsWith('audio/') && files[0]!.size > 0
+          const videoName = video || audio ? files[0]!.name : undefined
+          const before = uploadSignals(context, notice, true, imageName, videoName)
           if (before.pin?.singleImage && before.pin.occupied && before.pin.asset.status === 'unknown')
             return
           // Clearing files asynchronously does not undo the selection.
@@ -4537,12 +5421,24 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
               !files[0]!.size)
           )
             return
+          const comparePin =
+            imageName &&
+            before.pin?.singleImage &&
+            before.pin.picker === node &&
+            !before.pin.occupied &&
+            !node.files?.length
           const proof: UploadProof = {
             ...context,
             picker: node,
             files: files.map((file) => new WeakRef(file)),
             keys,
-            video: files.length === 1 && files[0]!.type.startsWith('video/') && files[0]!.size > 0,
+            video,
+            audio,
+            file:
+              files.length === 1 && files[0]!.size > 0
+                ? { name: files[0]!.name, size: files[0]!.size }
+                : undefined,
+            videoName,
             imageName,
             wasInvalid: node.matches('[aria-invalid="true"]') || node.validity.customError,
             notice,
@@ -4550,7 +5446,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           }
           return () => {
             isolated.__tabnipUpload = proof
-            if (before.picture) proof.originalImage = imageIdentity(files[0]!)
+            if (before.picture || comparePin) proof.originalImage = imageIdentity(files[0]!)
             // A later choice (including a manual one during a handoff)
             // invalidates the association even if the site clears it again.
             const invalidate = () => {
@@ -4599,10 +5495,46 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
             : {}),
         ...(info.pinField ? { pinField: info.pinField } : {}),
         ...(info.accountSwitch ? { accountSwitch: true as const } : {}),
-        ...(input.refs && entry.dialog ? { inDialog: true as const } : {}),
+        ...(input.refs && entry.anchor.dialog ? { inDialog: true as const } : {}),
         options: info.options,
         box: bounds,
       })
+    }
+    // A missing batch label is allowed to appear later, but not in a
+    // different dialog, account or draft in this same SPA document.
+    if (
+      input.forAction &&
+      input.lookup &&
+      input.matchLabel &&
+      (!controls.length || isolated.__tabnipLookup?.key === input.lookup)
+    ) {
+      const prior = isolated.__tabnipLookup
+      const owner = activeOwner(),
+        modal = activeModal(document)
+      const drafts = JSON.stringify(
+        [modal ?? document.body, ...findControls(modal ?? document.body, identifying)]
+          .filter((el) => el.matches(identifying))
+          .filter(shown)
+          .map(identityOf),
+      )
+      if (
+        owner === null ||
+        (prior?.key === input.lookup &&
+          (prior.href !== location.href ||
+            prior.modal !== modal ||
+            prior.account !== owner ||
+            prior.drafts !== drafts))
+      )
+        return { ok: false, code: 'stale' }
+      if (controls.length) delete isolated.__tabnipLookup
+      else
+        isolated.__tabnipLookup = {
+          key: input.lookup,
+          href: location.href,
+          account: owner,
+          modal,
+          drafts,
+        }
     }
     if (input.mode === 'read' && !input.inspect) {
       delete isolated.__tabnipPointer
@@ -4623,6 +5555,14 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     return {
       ok: true,
       ...(unreadable ? { unreadable, issues: visibilityIssues() } : {}),
+      ...(input.forAction &&
+      input.matchLabel &&
+      !controls.length &&
+      !next &&
+      !incompleteControls &&
+      (observed || length)
+        ? { lookupPending: true as const }
+        : {}),
       ...(outsideViewport ? { outsideViewport } : {}),
       ...(input.mode === 'read' &&
       (incompleteText || length >= textLimit || incompleteControls || input.controlsOnly || filter)
@@ -4665,6 +5605,86 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     !(cache.entries instanceof Map)
   ) {
     return { ok: false, code: 'stale' }
+  }
+  // Read the same node through transient occlusion or motion. Once a
+  // binding exists, a similar replacement is never an acceptable target.
+  // Only Chrome's permission-checked path can wait. No event has run yet.
+  const settling = input.settle
+  const settleUntil = Math.min(input.deadline ?? Infinity, Date.now() + (settling?.budget ?? 0))
+  const nextRender = (frame: boolean) =>
+    new Promise<void>((resolve) => {
+      let id: number | undefined
+      const timer = setTimeout(
+        () => {
+          if (id !== undefined) cancelAnimationFrame(id)
+          resolve()
+        },
+        Math.max(0, Math.min(settleUntil - Date.now(), settling?.interval ?? 0)),
+      )
+      if (frame && !document.hidden && typeof requestAnimationFrame === 'function')
+        id = requestAnimationFrame(() => {
+          clearTimeout(timer)
+          resolve()
+        })
+    })
+  if (recheckOwnership && settling && !input.positioned && !pending && input.ref) {
+    const bound = cache.entries.get(input.ref)
+    if (!bound || !sameDialog(bound) || !sameAccount(bound)) return { ok: false, code: 'stale' }
+    const element = bound.element,
+      anchor = bound.proxy ?? element
+    const obstacle = (previous?: Box): PageIssue | undefined => {
+      if (element.matches(':disabled') || closest(element, '[aria-busy="true"],[aria-disabled="true"]'))
+        return 'target_busy'
+      const rect = box(anchor)
+      if (!rect) return
+      if (
+        previous &&
+        (previous.x !== rect.x ||
+          previous.y !== rect.y ||
+          previous.w !== rect.w ||
+          previous.h !== rect.h)
+      )
+        return 'target_moving'
+      if (input.mode === 'fill') return editableHit(element, rect) ? undefined : 'covered'
+      if (hitTest(element, rect, bound.proxy)) return
+      // A badge can obscure only the center. The pointer path will still
+      // revalidate the exact alternate point at every phase of the gesture.
+      if ((input.mode === 'click' || input.mode === 'hover') && pointerPoint(element, rect)) return
+      return 'covered'
+    }
+    const issue = !bound.terminal && !bound.model && obstacle(bound.initialBounds)
+    if (issue) {
+      const waitForTarget = async (problem: PageIssue): Promise<PageOutput> => {
+        while (Date.now() < settleUntil) {
+          const previous = box(anchor)
+          await nextRender(true)
+          if ((await checkAccess()) !== true) return { ok: false, code: 'scope' }
+          components.clear()
+          if (
+            isolated.__tabnipView !== cache ||
+            cache.href !== location.href ||
+            !sameDialog(bound) ||
+            !sameAccount(bound)
+          )
+            return { ok: false, code: 'stale' }
+          const obstacleNow = obstacle(previous)
+          if (!obstacleNow)
+            return execute(
+              {
+                ...input,
+                positioned: true,
+                settle: { ...settling, budget: Math.max(0, settleUntil - Date.now()) },
+              },
+              true,
+            )
+          problem = obstacleNow
+          if (problem !== 'target_busy' && description(element)?.signature !== bound.signature)
+            return { ok: false, code: 'stale' }
+        }
+        return { ok: false, code: 'blocked', issues: [problem] }
+      }
+      return waitForTarget(issue)
+    }
   }
   // Invalidate before any event can run. A page re-render cannot redirect an old ref.
   delete isolated.__tabnipView
@@ -4898,7 +5918,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       lastClick.href === cache.href &&
       lastClick.element.deref() === el &&
       lastClick.signature === found.signature &&
-      (lastClick.dialog ? lastClick.dialog.deref() === found.dialog : !found.dialog),
+      (lastClick.dialog ? lastClick.dialog.deref() === found.anchor.dialog : !found.anchor.dialog),
     )
     if (
       !pending &&
@@ -4918,12 +5938,27 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
             href: cache.href,
             element: new WeakRef(el),
             signature: found.signature,
-            ...(found.dialog ? { dialog: new WeakRef(found.dialog) } : {}),
+            ...(found.anchor.dialog ? { dialog: new WeakRef(found.anchor.dialog) } : {}),
           }
+        if (input.submission) {
+          delete isolated.__tabnipPublication
+          if (found.publication) {
+            const item = itemFor(found, input.studioVideoId)
+            if (!item || !sameItem(item, found.publication)) return { ok: false, code: 'stale' }
+            const notice =
+              typeof input.expected === 'object' && 'submitted' in input.expected
+                ? input.expected.submitted
+                : undefined
+            if (receiptFor(item, notice) || listingEvidence().some((row) => sameItem(item, row)))
+              return { ok: false, code: 'stale' }
+            isolated.__tabnipPublication = { view: input.view, item, notice }
+          }
+        }
         if (studioSubmission && input.studioVideoId)
           isolated.__tabnipStudio = { view: input.view, href: location.href, id: input.studioVideoId }
+        const effectWatch = watchControl(el)
         el.click()
-        return { ok: true, target, inputMode: 'dom' }
+        return { ok: true, target, inputMode: 'dom', ...(effectWatch ? { effectWatch } : {}) }
       }
       // Once focus can have run page code, do not second-guess its decision.
       if (embedded || !ordinary || startedFocus || problem !== 'blocked')
@@ -4982,9 +6017,43 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         mode: input.mode,
         ref: input.ref!,
       }
+    const effectWatch = !pending ? watchControl(el) : undefined
     return pending
       ? { ok: true, target: bounds, point, ...(shield ? { guarded: true as const } : {}) }
-      : { ok: true, pointer: true, ...(fallback ? { fallback: true } : {}) }
+      : {
+          ok: true,
+          pointer: true,
+          ...(effectWatch ? { effectWatch } : {}),
+          ...(fallback ? { fallback: true } : {}),
+        }
+  }
+  // Observe only. A controlled field can revert on blur, report busy,
+  // and then settle. Never dispatch another input/change while checking.
+  const settleEdit = (verify: () => PageOutput): PageOutput | Promise<PageOutput> => {
+    if (!recheckOwnership) return verify()
+    const observe = async (): Promise<PageOutput> => {
+      let matched = false
+      const unresolved: PageOutput = { ok: false, code: 'unconfirmed', issues: ['value_unstable'] }
+      do {
+        await nextRender(false)
+        if ((await checkAccess()) !== true) return { ok: false, code: 'scope' }
+        components.clear()
+        if (
+          !el.isConnected ||
+          cache.href !== location.href ||
+          !sameDialog(found) ||
+          !sameAccount(found) ||
+          el.matches('[aria-invalid="true"]') ||
+          (input.deadline !== undefined && Date.now() > input.deadline)
+        )
+          return unresolved
+        const result = closest(el, '[aria-busy="true"]') ? unresolved : verify()
+        if (!settling || (result.ok && matched)) return result
+        matched = result.ok
+      } while (Date.now() < settleUntil)
+      return unresolved
+    }
+    return observe()
   }
   const confirmChoice = (matches: () => boolean): PageOutput | Promise<PageOutput> => {
     const verify = (): PageOutput =>
@@ -4997,10 +6066,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       matches()
         ? { ok: true, target }
         : { ok: false, code: 'unknown' }
-    if (!recheckOwnership) return verify()
-    return new Promise<void>((resolve) => setTimeout(resolve, 0))
-      .then(checkAccess)
-      .then((allowed): PageOutput => (allowed === true ? verify() : { ok: false, code: 'scope' }))
+    return settleEdit(verify)
   }
   const value = input.value ?? ''
   if (input.mode === 'fill' && (current.role === 'textbox' || current.role === 'searchbox')) {
@@ -5330,11 +6396,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       }
       // Let the framework process pending paste / blur work, including an
       // immediate rollback. Background tabs may never get an animation frame.
-      if (!recheckOwnership) return confirm()
-      const access = afterRender()
-      return access.then((allowed): PageOutput =>
-        allowed === true ? confirm() : { ok: false, code: 'scope' },
-      )
+      return settleEdit(confirm)
     }
     // Concurrent React can ignore selection changes while focus is
     // rendering. Let it finish before selecting the text to be replaced.
@@ -5373,10 +6435,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           ? { ok: true, target }
           : { ok: false, code: 'unconfirmed' }
       }
-      if (!recheckOwnership) return confirm()
-      return new Promise<void>((resolve) => setTimeout(resolve, 0))
-        .then(checkAccess)
-        .then((allowed): PageOutput => (allowed === true ? confirm() : { ok: false, code: 'scope' }))
+      return settleEdit(confirm)
     }
     return confirmChoice(
       () => el.isConnected && el.type === current.role && !el.indeterminate && el.checked === desired,

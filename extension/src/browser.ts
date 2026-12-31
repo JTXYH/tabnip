@@ -436,7 +436,7 @@ async function checkWindowLimit(candidate?: number) {
   return before
 }
 
-// Only a deliberate recovery in the dashboard can retire a stale reservation.
+// Recovery is shared by an authorized start and the manual dashboard fallback.
 // Do not inspect, navigate, minimize or close the former window or any of its tabs.
 // A real standby (even a moved one) still blocks recovery, as does a pending creation.
 async function orphanedWindow() {
@@ -450,7 +450,9 @@ async function orphanedWindow() {
     slot ||
     members.size ||
     opening !== undefined ||
+    typeof taskWindowId !== 'number' ||
     !Number.isSafeInteger(taskWindowId) ||
+    taskWindowId < 0 ||
     !windows.some((w) => w.id === taskWindowId && w.type === 'normal' && !w.incognito) ||
     contexts.some((c) => !c.documentUrl || c.documentUrl.split(/[?#]/, 1)[0] === idle)
   )
@@ -970,6 +972,7 @@ export const browser: PageBridge = {
       return {
         ...result,
         documentId,
+        ...(result.ok && done.result.effectWatch ? { effectWatch: done.result.effectWatch } : {}),
         inputMode: 'cdp',
         ...(done.result.fallback ? { fallback: true as const } : {}),
       }
@@ -981,6 +984,8 @@ export const browser: PageBridge = {
         guard()
         if (tab.url !== initialUrl) throw new Unsafe('scope')
         await chrome.tabs.update(page.tab, { url })
+        if (input.watch && initialUrl && initialUrl !== url)
+          done.result!.effectWatch = { destination: url }
       })
     }
     guard()

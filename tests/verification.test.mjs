@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   Verification,
+  publicationDigest,
   pinObjectDigest,
   studioOrigin,
   taskDigest,
@@ -20,6 +21,33 @@ const failed = { ...observation, studioFailed: [video] }
 const upload = { ...original, count: 1 }
 const site = 'https://writing.example.test:8443'
 const pin = 'https://www.pinterest.com'
+
+test('cross-panel confirmation requires two stable observations and restarts on every broken link', async () => {
+  const acknowledgement = { id: 'article-123', kind: 'item', scope: 'owner-1' }
+  const task = { id: 'synthetic', origin: site, pendingSubmission: { ...publisher } }
+  task.pendingSubmission.publication = await publicationDigest(task, acknowledgement)
+  const receipt = { ...observation, acknowledgement }
+  const list = { ok: true, documentId: 'other', publicRows: [acknowledgement] }
+  const final = { kind: 'submitted', sameDraft: true, publicRow: true }
+  for (const [proof, source] of [
+    [observation, list],
+    [{ ...receipt, documentId: 'new' }, list],
+    [{ ...receipt, acknowledgement: { ...acknowledgement, id: 'other' } }, list],
+    [{ ...receipt, verified: 'uploaded' }, list],
+    [receipt, { ...list, publicRows: [] }],
+    [receipt, { ...list, publicRows: [acknowledgement, acknowledgement] }],
+    [receipt, { ...list, publicRows: [{ ...acknowledgement, scope: 'another' }] }],
+    [receipt, { ...list, publicRows: [{ ...acknowledgement, kind: 'object' }] }],
+    [receipt, { ...list, documentId: 'new' }],
+    [receipt, { ...list, ok: false }],
+  ]) {
+    const gate = new Verification(task, 'page', undefined, true, true)
+    assert.equal(await gate.observe(receipt, list), undefined)
+    assert.equal(await gate.observe(proof, source), undefined)
+    assert.equal(await gate.observe(receipt, list), undefined)
+    assert.deepEqual(await gate.observe(receipt, list), final)
+  }
+})
 
 function* combinations(...sets) {
   if (!sets.length) {
@@ -205,6 +233,18 @@ test('an upload outcome is scoped to one selection, with only a matching saved P
     }
   }
   assert.equal(positives, 20)
+})
+
+test('resuming a requested upload does not lower the evidence required to release the reservation', async () => {
+  const task = { origin: site, pendingUpload: { ...upload, completionRequired: true } }
+  const check = new Verification(task, original.documentId, undefined, true, false, true)
+  const sample = (verified) => check.observe({ ...observation, verified })
+  assert.equal(await sample('attached'), undefined)
+  assert.equal(await sample('attached'), undefined)
+  assert.equal(await sample('uploaded'), undefined)
+  assert.equal(await sample('attached'), undefined)
+  assert.equal(await sample('uploaded'), undefined)
+  assert.deepEqual(await sample('uploaded'), { kind: 'uploaded' })
 })
 
 test('a bound Pin object only narrows the original draft proof across a document change', async () => {

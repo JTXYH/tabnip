@@ -31,6 +31,128 @@ function designPicture(f, [label, upload, edit, saved], mode = 'image', root = f
   return img
 }
 
+test('Pin decodes a split creation preview without borrowing a confirmation from a different form', (t) => {
+  const f = draft(
+    t,
+    html
+      .replace(/<main[^>]*>/, '<main>')
+      .replace('<input name="title"', '<form><input name="title"')
+      .replace('</main>', '</form></main>'),
+  )
+  f.picker.remove()
+  const img = f.preview()
+  img.parentElement.setAttribute('aria-label', pinLabels[0][0])
+  f.output.textContent = '图片上传完成'
+  assert.deepEqual(f.pin().asset, savedAsset)
+  f.root.insertAdjacentHTML(
+    'beforeend',
+    '<form><input name="title" value="other"><textarea name="description"></textarea></form>',
+  )
+  assert.equal(f.pin().asset.status, 'unknown')
+})
+
+test('Pin diagnostics distinguish a named button from a decoded preview and an ambiguous selection', (t) => {
+  const f = draft(t)
+  f.root.insertAdjacentHTML('beforeend', '<button aria-label="为创建 Pin 图上传的图片"></button>')
+  f.output.textContent = '更改已保存！'
+  const check = () => structuredClone(f.run('pin', { timing: true }))
+  assert.deepEqual(check().pin.asset, { status: 'unknown' })
+  assert.deepEqual(check().issues, ['pin_preview_unreadable'])
+  f.preview()
+  f.preview()
+  assert.deepEqual(check().issues, ['pin_media_ambiguous'])
+})
+
+function pixelPin(t) {
+  const f = identified(t)
+  const w = f.doc.defaultView
+  w.createImageBitmap = async () => ({ width: 1200, height: 1600, close() {} })
+  w.OffscreenCanvas = class {
+    getContext() {
+      return {
+        drawImage(img) {
+          this.img = img
+        },
+        getImageData() {
+          return { data: new Uint8ClampedArray([this.img.pixel ?? 7]) }
+        },
+      }
+    }
+  }
+  f.picker.onchange = () => {
+    f.picker.files = []
+  }
+  const preview = () => {
+    const img = f.preview('blob:https://www.pinterest.com/example')
+    img.parentElement.setAttribute('aria-label', pinLabels[0][0])
+    return img
+  }
+  return { ...f, w, preview }
+}
+
+test('Pin compares the actual selection with its decoded preview and waits for a fresh independent receipt', async (t) => {
+  const f = pixelPin(t)
+  assert.equal((await f.select()).code, 'unknown')
+  const img = f.preview()
+  f.output.textContent = '更改已保存！'
+  const r = await f.run('pin', { timing: true, pinView: 'a', resumeUpload: true, uploadCount: 1 })
+  assert.deepEqual(structuredClone(r.pin.asset), { status: 'preview', width: 1200, height: 1600 })
+  assert.ok(r.issues.includes('pin_pixels_match'))
+  assert.equal((await f.resume()).verified, undefined)
+  f.output.textContent = '图片上传完成！'
+  img.pixel = 8
+  assert.equal((await f.resume()).verified, undefined)
+  img.pixel = 7
+  assert.equal((await f.resume()).verified, undefined)
+  f.output.textContent = ''
+  await f.resume()
+  f.output.textContent = '图片上传完成！'
+  assert.equal((await f.resume()).verified, 'uploaded')
+  assert.equal((await f.select('b')).code, 'duplicate_file')
+})
+
+test('Pin pixel recovery stops on a changed editor, image, ownership or unreadable pixels', async (t) => {
+  for (const mode of [
+    'account',
+    'draft',
+    'late-url',
+    'new-picker',
+    'blocked',
+    'different',
+    'busy',
+    'ambiguous',
+    'stale-completion',
+    'source-swap',
+    'reselected',
+    'multiple',
+    'prior-file',
+  ]) {
+    const f = pixelPin(t)
+    if (mode === 'multiple') f.picker.multiple = true
+    if (mode === 'prior-file') f.picker.files = [new f.w.File(['prior'], 'prior.png')]
+    if (mode === 'stale-completion') {
+      f.output.textContent = 'Upload complete'
+      assert.equal((await f.select()).code, 'stale')
+      continue
+    }
+    assert.equal((await f.select()).code, 'unknown')
+    const img = f.preview()
+    f.output.textContent = 'Upload complete'
+    if (mode === 'account') f.root.dataset.activeAccount = 'other'
+    if (mode === 'draft') f.root.dataset.draftId = 'other'
+    if (mode === 'late-url') f.w.history.pushState({}, '', '/pin-creation-tool/?draft=another')
+    if (mode === 'new-picker') f.picker.replaceWith(f.picker.cloneNode())
+    if (mode === 'blocked') f.w.OffscreenCanvas = undefined
+    if (mode === 'different') img.pixel = 0
+    if (mode === 'busy') img.setAttribute('aria-busy', 'true')
+    if (mode === 'ambiguous') f.preview()
+    if (mode === 'reselected') f.picker.dispatchEvent(new f.w.Event('change'))
+    const check = f.resume()
+    if (mode === 'source-swap') img.src = 'blob:https://www.pinterest.com/replacement'
+    assert.equal((await check).verified, undefined, mode)
+  }
+})
+
 test('Pin creation reads the decoded upload inside localized controls without upgrading a save to an upload', (t) => {
   for (const labels of pinLabels) {
     for (const mode of ['image', 'control', 'container', 'picker', 'edit']) {

@@ -556,7 +556,7 @@ function connect(user = false) {
           (msg.args.name === undefined || safeAgentName(msg.args.name)) &&
           typeof msg.args.interact === 'boolean'
         )
-          await configureWindow('automatic').catch(() => {})
+          await configureWindow('demand').catch(() => {})
       }
       if (port !== host || connection !== 'connected') return
     }
@@ -729,8 +729,12 @@ async function syncStandby(discover = false) {
   await checkingSlot
 }
 
-async function configureWindow(action: 'prepare' | 'release' | 'automatic' | 'finish', expected?: Slot) {
-  const auto = action === 'automatic'
+async function configureWindow(
+  action: 'prepare' | 'release' | 'automatic' | 'demand' | 'finish',
+  expected?: Slot,
+) {
+  const auto = action === 'automatic' || action === 'demand'
+  const source = host
   const create = action === 'prepare' || auto
   // Concurrent starts share the same preparation, including one started in Settings.
   if (auto && preparing) return preparing
@@ -740,8 +744,24 @@ async function configureWindow(action: 'prepare' | 'release' | 'automatic' | 'fi
   await prepareWindow(async () => {
     await checkingSlot
     if (auto && (connection !== 'connected' || standby())) return
-    if (create) await prepareSlot(auto)
-    else if (action === 'finish') {
+    if (create) {
+      try {
+        await prepareSlot(auto)
+      } catch (error) {
+        // Only a real start or an approval can retire a lost reservation.
+        // A settings change, doctor or passive reconnect never does this.
+        const safe = () =>
+          action === 'demand' &&
+          source === host &&
+          connection === 'connected' &&
+          !disconnecting &&
+          !tasks.list.some((t) => t.page || t.phase !== 'approval')
+        if (!(error instanceof Error) || error.message !== 'window' || !safe()) throw error
+        const recover = await planWindowRecovery()
+        if (!recover) throw error
+        await recover(safe)
+      }
+    } else if (action === 'finish') {
       const safe = () => standby() === expected && autoCloseWindow && !tasks.busy && !taskTabs()
       if (safe()) await releaseSlot(safe)
     } else await releaseSlot()
@@ -1271,7 +1291,7 @@ chrome.runtime.onConnect.addListener((port) => {
     if (op === 'approve') {
       // The user may have closed the empty window while reviewing this request.
       // Keep their approval tied to this exact task and control round.
-      if (!standby()) await configureWindow('automatic').catch(() => {})
+      if (!standby()) await configureWindow('demand').catch(() => {})
       if (connection !== 'connected' || !views.has(port) || tasks.get(task)?.task !== current)
         return fail()
       if (preparing || !prepared()) return fail('window')

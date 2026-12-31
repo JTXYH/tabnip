@@ -29,7 +29,7 @@ export function summarize({ format, rounds, events, samples }) {
     verifying = 0,
     late = 0,
     recoveredUploads = 0,
-    recoveredAttachments = 0
+    automaticAttachments = 0
   for (const e of events) {
     assert.equal(typeof e.ok, 'boolean')
     assert.ok(Number.isFinite(e.ms) && e.ms >= 0)
@@ -41,7 +41,10 @@ export function summarize({ format, rounds, events, samples }) {
     if (e.op === 'read' && e.ok && e.state === 'verify') verifying++
     if (e.op === 'expect' && e.ok && e.outcome === 'submitted') late++
     if (e.op === 'expect' && e.ok && e.outcome === 'uploaded') recoveredUploads++
-    if (e.op === 'expect' && e.ok && e.outcome === 'attached') recoveredAttachments++
+    if (e.scenario === 'confirmed' && e.op === 'upload' && e.ok && e.outcome === 'attached')
+      automaticAttachments++
+    if (e.scenario === 'confirmed' && e.op === 'expect')
+      assert.deepEqual([e.ok, e.code], [false, 'stale'])
     if (e.scenario === 'post-link-timeout' || e.scenario === 'post-empty')
       assert.equal(e.submission, undefined)
     if (!e.ok) count(errors, e.code)
@@ -57,9 +60,11 @@ export function summarize({ format, rounds, events, samples }) {
   assert.equal(verifying, rounds)
   assert.equal(late, rounds)
   assert.equal(recoveredUploads, rounds)
-  assert.equal(recoveredAttachments, rounds)
+  assert.equal(automaticAttachments, rounds)
   assert.deepEqual(errors, {
-    unknown: 7 * rounds,
+    unknown: 6 * rounds,
+    // The attachment was verified by upload. Nothing remains to resume.
+    stale: rounds,
     upload_failed: rounds,
     unconfirmed: rounds,
     duplicate: 2 * rounds,
@@ -67,11 +72,11 @@ export function summarize({ format, rounds, events, samples }) {
   })
   assert.deepEqual(transitions, {
     'selected → uploaded': rounds,
+    'selected → attached': rounds,
     'dispatched → ready': 4 * rounds + 1,
     committed: rounds,
     'committed → committed → committed → saved': rounds,
     // One rolled-back input and one blocked repeat with a new ID.
-    'selected → failed': rounds,
     unknown: 2 * rounds,
     'dispatched → submitted': rounds,
     'dispatched → timeout': rounds + 1,
@@ -88,7 +93,7 @@ export function summarize({ format, rounds, events, samples }) {
     inspectedWhileWaiting: verifying,
     resumedWithoutReplay: late,
     recoveredUploads,
-    recoveredAttachments,
+    automaticAttachments,
   }
 }
 

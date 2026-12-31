@@ -4,6 +4,64 @@ use crate::Result;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+fn valid_attachment(value: &Value, compare: bool, ok: bool) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    if obj.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "kind" | "status" | "width" | "height" | "duration" | "pixels"
+        )
+    }) {
+        return false;
+    }
+    let kind = value["kind"].as_str();
+    let preview = value["status"] == "preview";
+    let picture = matches!(kind, Some("image" | "canvas" | "background"));
+    let dimensions = preview && (picture || kind == Some("video"));
+    let timed = preview && matches!(kind, Some("audio" | "video"));
+    if (compare && ok && !(preview && picture && value["pixels"] == "match"))
+        || (!compare && obj.contains_key("pixels"))
+        || (compare
+            && !ok
+            && !matches!(value["pixels"].as_str(), Some("unavailable" | "different")))
+    {
+        return false;
+    }
+    let shape = match value["status"].as_str() {
+        Some("preview") => picture || timed,
+        Some("empty" | "ambiguous") => !obj.contains_key("kind"),
+        Some("busy" | "unavailable") => {
+            !obj.contains_key("kind")
+                || matches!(
+                    kind,
+                    Some(
+                        "image" | "canvas" | "video" | "audio" | "control" | "background" | "file"
+                    )
+                )
+        }
+        _ => false,
+    };
+    shape
+        && ["width", "height"].iter().all(|&key| {
+            if dimensions {
+                value[key]
+                    .as_u64()
+                    .is_some_and(|n| n > 0 && n <= u32::MAX as u64)
+            } else {
+                !obj.contains_key(key)
+            }
+        })
+        && if timed {
+            value["duration"]
+                .as_f64()
+                .is_some_and(|v| v.is_finite() && v > 0.0)
+        } else {
+            !obj.contains_key("duration")
+        }
+}
+
 fn valid_field(field: &Value) -> bool {
     let Some(object) = field.as_object() else {
         return false;
@@ -162,6 +220,9 @@ fn uncertain_write(reply: &mut Value) {
             "currentUrl",
             "selected",
             "alreadyFinished",
+            "publicRow",
+            "unresolved",
+            "effect",
         ] {
             obj.remove(key);
         }
@@ -248,6 +309,47 @@ fn confirmed_post(reply: &Value) -> bool {
         .is_some_and(|u| u.len() == 1 && u[0].as_str().is_some_and(post_link))
 }
 
+// A UI effect proves only the bound navigation or control transition.
+// A partial gesture, an unrelated read or a business receipt cannot supply it.
+fn ui_effect(op: &str, value: &Value) -> bool {
+    if [
+        "pointerPhase",
+        "upload",
+        "submission",
+        "selected",
+        "urls",
+        "visibility",
+        "sameDraft",
+        "videoId",
+        "issues",
+    ]
+    .iter()
+    .any(|key| value.get(key).is_some())
+    {
+        return false;
+    }
+    let effect = value["effect"].as_str();
+    if op == "open" {
+        return effect == Some("navigated")
+            && value.get("inputMode").is_none()
+            && value.get("fallback").is_none();
+    }
+    let cdp = value["inputMode"] == "cdp";
+    matches!(op, "click" | "cdpClick" | "hover")
+        && (cdp || (op == "click" && value["inputMode"] == "dom"))
+        && value
+            .get("fallback")
+            .is_none_or(|v| v == true && cdp && op == "click")
+        && match effect {
+            Some("navigated") => op != "hover",
+            Some(
+                "expanded" | "collapsed" | "pressed" | "released" | "tab_selected" | "panel_shown"
+                | "panel_hidden",
+            ) => true,
+            _ => false,
+        }
+}
+
 fn confirmed_batch(args: &Value, reply: &Value) -> bool {
     let Some(plan) = args["steps"].as_array() else {
         return false;
@@ -281,7 +383,10 @@ fn confirmed_batch(args: &Value, reply: &Value) -> bool {
     let mut last = "ready";
     for (i, step) in plan.iter().enumerate() {
         let received = &steps[i];
-        if received["op"] != step[0] {
+        if received["op"] != step[0]
+            || (received.get("effect").is_some()
+                && !matches!(step[0].as_str(), Some("click" | "hover" | "open")))
+        {
             return false;
         }
         let required = match step[0].as_str() {
@@ -291,15 +396,38 @@ fn confirmed_batch(args: &Value, reply: &Value) -> bool {
                 if forced && received["inputMode"] != "cdp" {
                     return false;
                 }
-                let Some(next) = plan.get(i + 1).filter(|n| n[0] == "expect") else {
-                    return false;
-                };
-                if (step[0] == "hover" || forced)
-                    && !(next[1].is_string() || next[1]["control"].is_string())
-                {
-                    return false;
+                if let Some(next) = plan.get(i + 1).filter(|n| n[0] == "expect") {
+                    if received.get("effect").is_some()
+                        || received.get("pointerPhase").is_some()
+                        || ((step[0] == "hover" || forced)
+                            && !(next[1].is_string() || next[1]["control"].is_string()))
+                    {
+                        return false;
+                    }
+                    "dispatched"
+                } else if received["phase"] == "submitted" {
+                    if forced
+                        || step[0] != "click"
+                        || received["inputMode"] != "dom"
+                        || received.get("effect").is_some()
+                        || received.get("pointerPhase").is_some()
+                        || !confirmed_post(reply)
+                        || plan.iter().skip(i + 1).any(|s| s[0] != "read")
+                    {
+                        return false;
+                    }
+                    "submitted"
+                } else {
+                    let op = if forced {
+                        "cdpClick"
+                    } else {
+                        step[0].as_str().unwrap()
+                    };
+                    if !ui_effect(op, received) {
+                        return false;
+                    }
+                    "ready"
                 }
-                "dispatched"
             }
             Some("fill" | "select") => "committed",
             Some("expect") if step[1]["submitted"].is_string() => {
@@ -350,12 +478,27 @@ pub fn check(
         && crate::terminal::valid(&reply["terminal"]);
     if let Some(o) = reply.as_object_mut() {
         o.remove("terminalFrame");
+        o.remove("sample");
         if !allow_text {
             o.remove("terminal");
         }
     }
     if op == "receipt" {
         match args["detail"].as_str() {
+            Some("attachments") if reply["ok"] == true || reply.get("attachment").is_some() => {
+                if !valid_attachment(
+                    &reply["attachment"],
+                    args["compare"] == true,
+                    reply["ok"] == true,
+                ) || reply.get("selected").is_some()
+                    || reply.get("urls").is_some()
+                    || reply
+                        .get("outcome")
+                        .is_some_and(|s| s != "ready" && s != "unknown" && s != "failed")
+                {
+                    *reply = json!({"ok":false,"code":"unknown","outcome":"unknown"});
+                }
+            }
             Some("field") if reply["ok"] == true || reply.get("field").is_some() => {
                 if !valid_field(&reply["field"]) {
                     *reply = json!({"ok":false,"code":"unknown","outcome":"unknown"});
@@ -387,6 +530,7 @@ pub fn check(
         op,
         "click"
             | "cdpClick"
+            | "hover"
             | "enter"
             | "open"
             | "fill"
@@ -416,7 +560,19 @@ pub fn check(
             || (op == "finish" && code == "ended" && reply["alreadyFinished"] == true)
             || (op == "stop" && code == "stopped")
     });
-    if (reply["code"] == "ended" && (pending || reply.get("state").is_some_and(|s| s != "ended")))
+    if (reply.get("publicRow").is_some()
+        && !(reply["publicRow"] == true
+            && ok
+            && reply.get("urls").is_none()
+            && reply["outcome"] == "submitted"
+            && confirmed_post(reply)))
+        || (reply.get("unresolved").is_some()
+            && !(op == "finish"
+                && ok
+                && matches!(reply["unresolved"].as_str(), Some("upload" | "submission"))
+                && (args["closeUnconfirmed"] == true || reply["alreadyFinished"] == true)))
+        || (reply["code"] == "ended"
+            && (pending || reply.get("state").is_some_and(|s| s != "ended")))
         || (pending && reply["kept"] == false)
         || (ok && (mutation || op == "stop") && !success_code)
         || (mutation
@@ -425,7 +581,8 @@ pub fn check(
                 || (rejected && reply.get("outcome").is_some_and(|p| p != "failed"))
                 || (!ok && positive)
                 || (publication && (!ok || reply["outcome"] != "submitted"))
-                || (reply["outcome"] == "submitted" && !matches!(op, "expect" | "batch"))))
+                || (reply["outcome"] == "submitted"
+                    && !matches!(op, "expect" | "batch" | "click"))))
     {
         uncertain_write(reply);
         return Ok(());
@@ -456,7 +613,24 @@ pub fn check(
                         && reply.get("alreadyFinished").is_none_or(Value::is_boolean)))
                 && reply.get("state").is_none_or(|state| state == "ended")
         }
-        "click" | "cdpClick" | "hover" | "enter" | "open" => false,
+        "click" if phase == Some("submitted") => {
+            reply["code"] == "ready"
+                && reply["inputMode"] == "dom"
+                && reply.get("pointerPhase").is_none()
+                && reply.get("effect").is_none()
+                && reply.get("issues").is_none()
+                && reply["dispatched"] == json!([1])
+                && confirmed_post(reply)
+                && reply["steps"]
+                    == json!([{"op":"click","phase":"dispatched","inputMode":"dom"},{"op":"expect","phase":"submitted"}])
+        }
+        "click" | "cdpClick" | "hover" | "open" => {
+            phase == Some("ready")
+                && reply["code"] == "ready"
+                && reply["dispatched"] == json!([1])
+                && ui_effect(op, reply)
+        }
+        "enter" => false,
         "terminal" => crate::terminal::valid(&reply["terminal"]) && phase == Some("ready"),
         "fill" if reply["committed"].is_array() && phase.is_none() => true, // checked tag receipt
         "fill" | "select" => phase == Some("committed"),
@@ -473,15 +647,27 @@ pub fn check(
                 && reply["urls"].is_null()
                 && reply["selected"].as_u64() == Some(file_count as u64)
                 && file_count > 0
-                && phase
-                    == Some(if args["expected"].is_object() {
-                        "uploaded"
-                    } else {
-                        "selected"
-                    })
+                && if args["expected"].is_object() {
+                    phase == Some("uploaded")
+                } else if phase == Some("selected") {
+                    reply["code"].is_null()
+                } else {
+                    // Only an actual, matching two-step receipt may promote
+                    // a consumed picker. A bare positive outcome is insufficient.
+                    reply["code"] == "ready"
+                        && (phase == Some("uploaded")
+                            || (phase == Some("attached") && file_count == 1))
+                        && reply["steps"]
+                            == json!([
+                                {"op": "upload", "phase": "selected"},
+                                {"op": "expect", "phase": phase}
+                            ])
+                }
         }
         "expect" => {
             reply["code"] == "ready"
+                && (args.get("from").is_none()
+                    || (reply["publicRow"] == true && phase == Some("submitted")))
                 && match phase {
                     Some("ready") => true,
                     None => args["resume"] != true,
@@ -604,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_cdp_requires_step_evidence_and_never_confirms_a_standalone_click() {
+    fn explicit_cdp_requires_an_observed_effect_or_step_evidence() {
         let mut ack = json!({"ok":true, "code":"ready", "outcome":"ready", "inputMode":"cdp"});
         check("cdpClick", "task", &json!({}), &mut ack, 0).unwrap();
         assert_eq!(ack["ok"], false);
@@ -621,6 +807,99 @@ mod tests {
         assert!(confirmed_batch(&plan, &result));
         plan["steps"][1][1] = json!({"account":"Other"});
         assert!(!confirmed_batch(&plan, &result));
+    }
+
+    #[test]
+    fn a_bound_ui_effect_is_neither_a_partial_gesture_nor_a_publication() {
+        let ui = json!({"ok":true,"code":"ready","outcome":"ready","effect":"expanded","dispatched":[1],"inputMode":"cdp"});
+        for (key, value) in [
+            ("effect", json!("saved")),
+            ("dispatched", json!([])),
+            ("inputMode", json!("dom")),
+            ("pointerPhase", json!("move")),
+            ("issues", json!(["unknown"])),
+            ("submission", json!("submitted")),
+        ] {
+            let mut invalid = ui.clone();
+            invalid[key] = value;
+            check("cdpClick", "t", &json!({}), &mut invalid, 0).unwrap();
+            assert_eq!(invalid["ok"], false, "{key}");
+            assert_eq!(invalid["outcome"], "unknown");
+        }
+        let mut valid = ui;
+        check("cdpClick", "t", &json!({}), &mut valid, 0).unwrap();
+        assert_eq!(valid["ok"], true);
+    }
+
+    #[test]
+    fn image_match_is_only_an_observation_of_one_decoded_preview() {
+        let preview =
+            json!({"status":"preview","kind":"image","width":1000,"height":1500,"pixels":"match"});
+        assert!(valid_attachment(&preview, true, true));
+        assert!(!valid_attachment(&preview, false, true));
+        let args = json!({"detail":"attachments","compare":true});
+        for (key, value) in [
+            ("width", json!(0)),
+            ("kind", json!("control")),
+            ("pixels", json!("different")),
+            ("src", json!("local")),
+        ] {
+            let mut invalid = json!({"ok":true,"attachment":preview,"sample":"unexpected"});
+            invalid["attachment"][key] = value;
+            check("receipt", "t", &args, &mut invalid, 0).unwrap();
+            assert_eq!(
+                invalid,
+                json!({"ok":false,"code":"unknown","outcome":"unknown"})
+            );
+        }
+        let mut valid =
+            json!({"ok":true,"attachment":preview,"upload":"unknown","outcome":"ready"});
+        check("receipt", "t", &args, &mut valid, 0).unwrap();
+        assert_eq!(valid["ok"], true);
+        assert_eq!(valid["upload"], "unknown");
+    }
+
+    #[test]
+    fn cross_task_evidence_requires_a_public_row_and_never_a_link_alone() {
+        let args = json!({"resume":true,"from":"read"});
+        let receipt = json!({"ok":true,"code":"ready","outcome":"submitted","publicRow":true,"submission":"submitted","sameDraft":true});
+        for remove in ["publicRow", "sameDraft", "submission"] {
+            let mut invalid = receipt.clone();
+            invalid.as_object_mut().unwrap().remove(remove);
+            check("expect", "t", &args, &mut invalid, 0).unwrap();
+            assert_eq!(invalid["ok"], false, "{remove}");
+        }
+        let mut wrong = json!({"ok":true,"code":"ready","outcome":"submitted","publicRow":true,"submission":"submitted","urls":["https://x.com/one/status/7"]});
+        check("expect", "t", &args, &mut wrong, 0).unwrap();
+        assert_eq!(wrong["ok"], false);
+        let mut valid = receipt;
+        check("expect", "t", &args, &mut valid, 0).unwrap();
+        assert_eq!(valid["ok"], true);
+    }
+
+    #[test]
+    fn explicit_close_reports_uncertainty_without_releasing_an_unconfirmed_end_marker() {
+        let end = json!({"ok":true,"unresolved":"submission","kept":false});
+        for (explicit, prior) in [(false, false), (false, true), (true, false)] {
+            let mut value = end.clone();
+            if prior {
+                value["alreadyFinished"] = json!(true);
+            }
+            check(
+                "finish",
+                "t",
+                &json!({"closeUnconfirmed":explicit}),
+                &mut value,
+                0,
+            )
+            .unwrap();
+            assert_eq!(value["ok"], prior || explicit);
+            if prior || explicit {
+                assert_eq!(value["unresolved"], "submission");
+            } else {
+                assert!(value.get("kept").is_none());
+            }
+        }
     }
 
     #[test]

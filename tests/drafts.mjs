@@ -169,9 +169,10 @@ async function localizedImages({ ctx, scenario, html, out }) {
         })
       }, labels)
       const [picker] = (await cli('refs', 'file')).controls
-      assert.equal((await cli('upload', picker.ref, 'photo', png)).upload, 'unknown')
-      assert.equal((await cli('finish')).kept, true)
+      const first = await cli('upload', picker.ref, 'photo', png)
       if (mode === 'conflict') {
+        assert.equal(first.upload, 'unknown')
+        assert.equal((await cli('finish')).kept, true)
         const uncertain = await cli('expect', '--resume', '1')
         assert.equal(uncertain.upload, 'unknown')
         assert.doesNotMatch(JSON.stringify(uncertain), /blob:/)
@@ -182,7 +183,7 @@ async function localizedImages({ ctx, scenario, html, out }) {
           el.setAttribute('aria-label', 'Remove sample.png')
         })
       }
-      const result = await cli('expect', '--resume', '3')
+      const result = mode === 'conflict' ? await cli('expect', '--resume', '3') : first
       assert.deepEqual(
         [result.ok, result.outcome, result.selected],
         [true, 'attached', 1],
@@ -210,7 +211,136 @@ async function localizedImages({ ctx, scenario, html, out }) {
   }
 }
 
+// Recreate three lost selection acknowledgements through the real CLI. Only
+// the disposable browser sees these routes and each input must change once.
+async function lateMedia({ ctx, scenario, html, out }) {
+  const split = pin.replace('recovery', 'pixels')
+  await ctx.route(
+    split,
+    html(
+      form.replace(
+        "e.target.value=''\n  render()",
+        `const original=URL.createObjectURL(e.target.files[0])
+     e.target.value=''
+     e.target.remove()
+     root.insertAdjacentHTML('beforeend','<button aria-label="为创建 Pin 图上传的图片"><img alt=""></button><button>编辑 Pin 图</button>')
+     root.querySelector('img').src=original
+     output.textContent='更改已保存！'`,
+      ),
+    ),
+  )
+  await scenario('pin-pixels', split, async ({ page, cli }) => {
+    const file = join(out, 'portrait.png')
+    const png = await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 1000
+      canvas.height = 1500
+      const g = canvas.getContext('2d')
+      g.fillStyle = '#17327d'
+      g.fillRect(0, 0, 1000, 1500)
+      g.fillStyle = '#3294ec'
+      g.fillRect(999, 1499, 1, 1)
+      return canvas.toDataURL().split(',')[1]
+    })
+    await writeFile(file, Buffer.from(png, 'base64'))
+    const [picker] = (await cli('refs', 'file')).controls
+    const pending = await cli('upload', picker.ref, 'once', file)
+    assert.equal(pending.upload, 'unknown')
+    assert.deepEqual(pending.issues, ['upload_picker_removed', 'pin_pixels_match', 'upload_unconfirmed'])
+    assert.match(pending.message, /expect TASK --resume/)
+    const inspection = await cli('pin', '--timing')
+    assert.deepEqual(
+      inspection.pin?.asset,
+      { status: 'preview', width: 1000, height: 1500 },
+      JSON.stringify(inspection),
+    )
+    assert.ok(inspection.issues?.includes('pin_pixels_match'), JSON.stringify(inspection))
+    assert.equal(inspection.upload, 'unknown')
+    const comparison = await cli('attachments', '--match', file)
+    assert.equal(comparison.attachment?.pixels, 'match', JSON.stringify(comparison))
+    assert.equal(comparison.upload, 'unknown')
+    assert.equal((await cli('expect', '--resume', '1')).upload, 'unknown')
+    assert.equal((await cli('finish')).kept, true)
+    await page.locator('output').evaluate((el) => (el.textContent = '图片上传完成！'))
+    const restored = await cli('expect', '--resume', '3')
+    assert.equal(restored.outcome, 'uploaded', JSON.stringify(restored))
+    assert.equal(await page.evaluate(() => sessionStorage.uploads), '1')
+  })
+  const checks = studio + '?state=checked'
+  const studioClip = join(out, 'receipt.mp4')
+  await writeFile(studioClip, Buffer.alloc(525000, 29))
+  const body = `<!doctype html><meta charset="utf-8">
+    <span data-active-account="sample">@sample</span>
+    <div role="dialog" data-draft-id="draft">
+      <input type="file" hidden aria-label="Clip"><textarea aria-label="Description"></textarea>
+      <button onclick="window.posts++">Post</button><section></section>
+    </div><script>
+      window.posts=window.changes=0
+      document.querySelector('input').onchange=({target})=>{
+        window.changes++
+        const file=target.files[0], area=document.querySelector('section')
+        target.value=''
+        if(file.type==='video/mp4'){
+          area.innerHTML='<span>'+file.name+'</span><span>已保存为私享视频</span><span id="state">正在检查：21% ... 还剩 4 分钟</span><a href="https://www.youtube.com/shorts/AbCdEf12345">视频链接</a>'
+        }else{
+          area.innerHTML='<video muted preload="metadata"></video><button aria-label="移除媒體">移除媒體</button><span id="state">'+file.name+': 上傳中 (0%)</span><div role="progressbar" aria-label="Character count"></div>'
+          area.querySelector('video').src=URL.createObjectURL(file)
+        }
+      }
+    </script>`
+  for (const [name, url, file, finalText, phase] of [
+    ['studio-finished-checks', checks, studioClip, '检查完毕。未发现任何问题。', 'uploaded'],
+    [
+      'x-ready-caption',
+      post + '?state=ready',
+      join('tests', 'fixtures', 'portrait.webm'),
+      'portrait.webm: 已備妥',
+      'attached',
+    ],
+  ]) {
+    await ctx.route(url, html(body))
+    await scenario(name, url, async ({ cli, page }) => {
+      const [picker] = (await cli('refs', 'file')).controls
+      const lost = await cli(
+        'upload',
+        picker.ref,
+        'once',
+        ...(url === checks ? ['--expect', '上传完毕'] : []),
+        file,
+      )
+      assert.equal(lost.upload, 'unknown', name + ' ' + JSON.stringify(lost))
+      assert.deepEqual(lost.issues, ['upload_picker_cleared', 'video_processing'])
+      assert.match(lost.message, /expect TASK --resume/)
+      const waiting = await cli('expect', '--resume', '1')
+      assert.equal(waiting.upload, 'unknown')
+      assert.ok(waiting.issues?.includes('video_processing'), JSON.stringify(waiting))
+      assert.equal((await cli('finish')).kept, true)
+      if (phase === 'attached') {
+        const [media] = (await cli('media')).media
+        assert.deepEqual([media.width, media.height, media.duration], [1080, 1920, 16.5])
+        assert.ok(
+          await page
+            .locator('section button')
+            .evaluate((el) => el.getBoundingClientRect().top > innerHeight),
+        )
+      }
+      await page.locator('#state').evaluate((el, label) => (el.textContent = label), finalText)
+      const restored = await cli('expect', '--resume', '3')
+      assert.deepEqual(
+        [restored.outcome, restored.submission],
+        [phase, undefined],
+        JSON.stringify(restored),
+      )
+      const fresh = (await cli('refs', 'file')).controls[0]
+      assert.equal((await cli('upload', fresh.ref, 'repeat', file)).code, 'duplicate_file')
+      assert.deepEqual(await page.evaluate(() => [window.changes, window.posts, scrollY]), [1, 0, 0])
+    })
+  }
+  console.log('Late Pin, Studio and X receipts passed with one selection per task and no submissions')
+}
+
 export async function draftChecks({ ctx, scenario, html, image, out }) {
+  await lateMedia({ ctx, scenario, html, out })
   await localizedImages({ ctx, scenario, html, out })
   await ctx.route(studio, html(movie))
   await ctx.route(pin, html(form))
@@ -289,8 +419,9 @@ export async function draftChecks({ ctx, scenario, html, image, out }) {
   )
   await scenario('ordinary-editor', generic, async ({ page, cli, batch }) => {
     const [picker] = (await cli('refs', 'file')).controls
-    assert.equal((await cli('upload', picker.ref, 'once', image)).upload, 'unknown')
-    assert.equal((await cli('expect', '--resume', '3')).outcome, 'attached')
+    const attached = await cli('upload', picker.ref, 'once', image)
+    assert.equal(attached.outcome, 'attached', JSON.stringify(attached))
+    assert.equal((await cli('expect', '--resume', '3')).code, 'stale')
     const result = await batch('send', [
       ['click', 'Post'],
       ['expect', { submitted: 'Published' }, 3],
@@ -387,15 +518,16 @@ export async function draftChecks({ ctx, scenario, html, image, out }) {
         const [picker] = (await cli('refs', 'file')).controls
         return cli('upload', picker.ref, id, file)
       }
-      assert.equal((await send('photo')).upload, 'unknown')
-      assert.equal((await cli('finish')).kept, true)
+      const first = await send('photo')
       if (mode === 'wrong' || mode === 'large') {
+        assert.equal(first.upload, 'unknown')
+        assert.equal((await cli('finish')).kept, true)
         const rejected = await cli('expect', '--resume', '1')
         assert.equal(rejected.upload, 'unknown', JSON.stringify(rejected))
         assert.equal((await send('another')).code, 'unknown')
         await page.evaluate(() => window.restore())
       }
-      const result = await cli('expect', '--resume', '3')
+      const result = mode === 'wrong' || mode === 'large' ? await cli('expect', '--resume', '3') : first
       assert.deepEqual(
         [result.ok, result.outcome, result.selected, result.submission],
         [true, mode === 'complete' ? 'uploaded' : 'attached', 1, undefined],

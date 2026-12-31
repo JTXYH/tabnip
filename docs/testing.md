@@ -34,6 +34,8 @@ The isolated browser suite runs `tests/publishing.mjs` alongside another active 
 
 The [draft scenarios](../tests/drafts.mjs) exercise a restored Studio editor with seven tags and a related video, and a Pinterest draft with a decoded image. Check the site's stored model, the original video's public row and the count of actual clicks and selections after reload. The [X account checks](../tests/x-accounts.mjs) distinguish menu choices from the signed-in sidebar account. All requests use local fixtures. The [Pin bridge tests](../tests/pin-draft.integration.mjs) restart the native host and restore a saved task against a replacement document.
 
+Check three delayed receipts through the CLI in `draftEvents`. In `pin-pixels`, the same 1000 × 1500 PNG and a draft save must stay pending until a new upload notice arrives. In `studio-finished-checks`, keep the original task through 21% and require two consistent readings of the private save, file, link and final checks. In `x-ready-caption`, the removal control lies below the viewport. Verify the filename, ready caption, decoded video and unchanged scroll position. Count one selection per task and no submissions.
+
 Use the separate `draftEvents` log for the one-off checks. For `image-labels-A`, `B` and `C`, use the same 32 × 32 PNG and clear the picker after one change. Vary only the filenames in the preview, Edit and Remove labels. Require `attached` and no submission. Check that conflicting labels keep the task open. In `pin-design`, check the decoded image in the localized upload control and a three-layer overlay without borrowing fields or notices behind it. In `saved-pin`, switch assets and draft IDs after reload. Only the original may resolve the selection. The covered Studio list must make exactly one new GET and no second Publish click. Check both public observations in the [driver tests](../tests/stability.test.mjs). Exercise a consumed PNG, a same-size replacement differing only at the final pixel of a multi-tile image, a late Pin image without a placeholder after document completion, and a generic editor on a custom port. Verify the original image, event counts, and duplicate protection after reload. The [state tests](../tests/verification.test.mjs) enumerate interrupted and contradictory observations.
 
 For Pinterest, run the rich editor, receipt and driver tests. With a local controlled Draft.js editor, compare the model after blur against the requested multiline value, including blank lines and replacement of existing text. Count paste events and verify that a rollback stops a publish batch. On an authorized existing Pin, compare `links TASK` and `pin TASK` with the visible detail. In an authorized interactive task, reopen **Edit Pin** and expand **More options** to check the same URL, the actual fields and both disclosure states. Record unavailable fields separately from empty ones. Do not save, toggle or publish to obtain a receipt.
@@ -139,6 +141,12 @@ For a manual tab selection check, start two tasks in the minimized window. Verif
 
 Headless verification has limits. Before a public release, manually check installation and update warnings, restricted site access, desktop focus, Mission Control, reduced motion, VoiceOver and both processor architectures on devices you control. Use separate profiles and disposable pages. Do not assume browser-level prompts can be suppressed.
 
+### Operation recovery
+
+Run `TABNIP_ISOLATED_TEST=1 TABNIP_PACKAGE=1 npm run test:recovery` with the same disposable HOME. The [recovery fixture](../tests/recovery.e2e.mjs) pairs an isolated profile and uses the installed CLI link. It exercises a delayed label, a covered control, a delayed field update, navigation, automatic window preparation and a one-pixel image mismatch. Counters must show zero page interactions for a local image comparison, and one write for each authorized publish scenario.
+
+Check both direct and batch clicks. A new action ID must not repeat a confirmed write. For a modal, keep the original dialog open throughout two observations of the independent list. Change the account, port and row count to confirm that the reservation survives mismatches. Ordinary finish must preserve unknown work. An explicit close must retain the unresolved category on a repeated query, spare an unrelated tab and close the task window only when empty and enabled. These fixtures are synthetic. They never post to an external service.
+
 ### Repeated stability checks
 
 With the same isolated setup, run the [browser scenarios](../tests/stability.mjs) for multiple rounds. Sample output and the assertions behind it are in the [stability matrix](stability.md).
@@ -201,6 +209,8 @@ Review the actual archive, permissions and state transitions even if every check
 常规测试不打开浏览器。仅在获准运行独立测试浏览器时，才执行上面的可选实测。各模式使用原始权限清单。先检查安装时仅声明的 HTTP 和 HTTPS 网站权限，确认全新配置配对后首次访问两种协议直接运行。用测试配置切换逐次审批，再验证保存自动执行范围后多次访问带端口的测试页无需再次授权。重新加载测试只在临时配置打开开发者模式，所有测试站点由本地模拟。实测不接触日常浏览器。每次运行前先检查工作目录和构建产物，确认扩展已声明 `debugger` 权限，未声明历史、Cookie 或全局注入权限。
 
 在 `draftEvents` 中单独检查旧列表刷新、单图和普通站点。Studio 有成功弹窗时只允许一次列表 GET 和一次发布点击。核对同尺寸换图不会通过，Pinterest 延迟恢复的预览能读到素材编号和固有尺寸，普通端口与自定义端口不会串稿。逐项检查文件选择、提交和关闭次数。
+
+`pin-pixels` 比对 1000 × 1500 的原图和预览，草稿已保存时仍要等上传完成提示。`studio-finished-checks` 先读到检查进度 21%，再连续核对两次原视频、私享保存及检查通过。`x-ready-caption` 核对带文件名的「已備妥」、可解码竖屏视频和屏幕下方的移除按钮，页面不能发生滚动。三项各选择一次文件，均无发布操作。
 
 用同一张 32 × 32 PNG 跑 `image-labels-A`、`B`、`C`。一次选择后清空文件框，只改变预览、编辑和移除控件中的文件名。三组都应返回 `attached`，发布次数为零。故意写错文件名时任务须保持打开。`pin-design` 核对中英文预览、三个图层按钮和弹窗后的表单隔离。`saved-pin` 刷新后依次换素材、换草稿，只有原素材和原稿的回执可以解除保护。
 

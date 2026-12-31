@@ -104,9 +104,9 @@ tabnip --version
 - **交还后最小化窗口**　交还时收起因接管而展开的窗口。关闭并保存后，从下次交还起窗口会保持展开，包括你正在接管的任务。
 - **任务完成后自动关闭窗口**　最后一个任务成功执行 `finish` 后，Tabnip 会关掉空闲窗口。想复用窗口就关闭此选项并保存。用 `stop` 留下的页面会保留。
 
-**每个 Chrome 配置同时最多开一个任务窗口。** 这个上限固定，多个任务可以分组并行。如果能核实 `stop` 留下的标签，新任务会复用原窗口，保留页不受影响。如果无法核实原窗口，发起任务不会自动另开窗口。请先确认没有进行中的任务，再把无关标签移出原窗口。也可以保存好需要的内容后自行关闭原窗口，下次发起任务会按需重建。
+**每个 Chrome 配置同时最多有一个在用的任务窗口。** 多个任务可以分组并行。如果能核实 `stop` 留下的标签，新任务会复用原窗口，保留页不受影响。若发现多个待命页、原待命页被移动、窗口混入未登记标签或仍有任务依赖原窗口，Tabnip 不会接管或关闭这些标签。先检查 `tabnip status`，保留其他任务。
 
-如果更新后原窗口还在，待命页却丢失了，请先确认任务数为零，点管理页的「提前准备窗口」。找不到任何待命页时，可点「重新准备」保留原窗口和全部标签，让 Tabnip 改用新的空任务窗口。取消会维持原状。这个操作不会改变自动执行或网站权限。
+如果更新后原窗口还在，待命页却丢失了，直接发起一次正常任务即可。发起或批准时，Tabnip 会再次确认原窗口编号、待命页确已丢失且没有在用的任务标签，然后创建最小化的新任务窗口。原窗口和全部标签保持原样。`doctor`、`status` 和重连不会触发这项替换。若仍需手动处理，可在没有任务时点击管理页的「提前准备窗口」，按提示选择「重新准备」。恢复窗口不会扩大网站权限。
 
 如果更新后待命页变成了普通新标签页，请先确认没有任务、没有其他待命窗口，且原窗口只剩一个空白标签。复制管理页的地址，把末尾的 `options.html` 换成 `idle.html`，在原空白标签里打开这个地址，再点「收起」。请勿覆盖日常标签。
 
@@ -223,9 +223,9 @@ The extension has two independent window options under **Settings → General**.
 - **Minimize the window on return** minimizes a window that Tabnip restored for a takeover. Turn it off and save to keep the window visible the next time you return control, even for a task you already control.
 - **Close the window after tasks finish** closes the empty task window after the final successful `finish`. Turn it off and save to reuse the window. Pages kept with `stop` stay open.
 
-**Tabnip opens at most one task window per Chrome profile at a time.** This limit is fixed. Tasks can run in parallel in separate groups. If Tabnip can verify the tabs kept by `stop`, new tasks reuse the window and leave those tabs untouched. If Tabnip cannot verify the existing window, starting a task will not open another one. First check that no tasks are running, then move unrelated tabs out of the task window. You can also save your work and close the task window yourself. The next task will open one if needed.
+**Tabnip uses one active task window per Chrome profile.** Parallel tasks use separate groups. If Tabnip can verify tabs kept by `stop`, new tasks reuse the window and leave those tabs untouched. A moved or duplicate standby page, unrelated tabs in a recognized window or tasks still using a lost window can block recovery. Check `tabnip status` and leave other tasks alone.
 
-If a window survives an update but its standby page is missing, check that there are no active tasks and click **Prepare window now** on the dashboard. When there is no standby page, **Prepare new window** leaves the original window and its tabs untouched and uses a fresh, empty task window. Cancel to keep the current setup. Neither option changes automatic access or site permissions.
+If an update removes the standby page but leaves its window open, start a task as usual. On start or approval, Tabnip can prepare a minimized replacement after checking the old window ID, the absence of a standby page and the absence of live task tabs twice. The old window and all its tabs stay untouched. Reconnecting, `doctor` and `status` do not trigger this replacement. With no remaining tasks, **Prepare window now → Prepare new window** on the dashboard is a manual fallback. Recovery leaves site permissions unchanged.
 
 If an update replaced the standby page with a regular New Tab, you can restore the original window. Check that there are no active tasks or other standby windows and that the original window contains only one blank tab. Copy the dashboard address, change the final `options.html` to `idle.html`, open that address in the blank tab and click **Minimize**. Leave personal tabs alone.
 

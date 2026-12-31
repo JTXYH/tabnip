@@ -54,7 +54,7 @@ tabnip snapshot TASK text
 tabnip finish TASK
 ```
 
-- `tabnip start URL SUMMARY [--interact] [--agent NAME] [--name NAME]` 生成 12 位任务号。每个任务默认只读，有效期由用户设置，默认 2 小时。摘要最多 96 个 UTF-16 单元，请避免网址、个人信息和机密。普通任务会按需创建并最小化本地待命窗口。关掉空闲窗口后，下次发起任务时会自动重建。新配置首次配对后，HTTP 和 HTTPS 普通任务默认直接运行。返回 `running` 时跳过示例中的 `wait`。返回 `approval` 时，等待用户在插件中处理。
+- `tabnip start URL SUMMARY [--interact] [--agent NAME] [--name NAME]` 生成 12 位任务号。每个任务默认只读，有效期由用户设置，默认 2 小时。摘要最多 96 个 UTF-16 单元，请避免网址、个人信息和机密。普通任务会按需创建并最小化本地待命窗口。关掉空闲窗口后，下次发起任务时会自动重建。新配置首次配对后，HTTP 和 HTTPS 普通任务默认直接运行。返回 `running` 时跳过示例中的 `wait`。返回 `approval` 时，等待用户在插件中处理。 如果更新后旧窗口仍在却丢了待命页，发起或批准任务时会再查一次。确认没有在用任务页、其他待命页或正在创建的窗口后，自动准备新窗口并保留旧窗。`doctor` 和 `status` 只读取状态。
 - 弹窗用 `--name` 指定的标签组短名作任务标题。省略 `--name` 时，标题使用任务说明 `SUMMARY`。弹窗按网站图标、域名和任务进度区分各项，不显示 `--agent` 指定的助手名。把鼠标悬停在标题上可查看完整说明。上例的标题是「示例页」，任务说明是「查看公开示例」。
 - 任务运行时，悬停提示还可显示已授权同源标签的网页标题。去掉首尾空白后，标题须为非空单行，最多 96 个 UTF-16 单元，不能含受限控制字符或隐藏格式字符。符合条件的标题不按内容脱敏。
 - 扩展支持指定鼠标点击时，`start` 加 `--interact` 成功后会在顶层返回一次 `inputHint`，提示助手选择自动点击、指定 CDP 点击或悬停，再在同一批次中用 `expect` 核对结果。只读任务省略该字段。
@@ -74,6 +74,7 @@ tabnip finish TASK
 - 插件「设置 → 常用设置」里的「交还后最小化窗口」默认开启，按 Chrome 配置保存。只有插件为接管展开窗口，且交还最后一组时仍选中该组，窗口才会收起。关闭后窗口保持原状。保存后从下次交还生效，包括正在接管的任务。此选项不影响任务完成后自动关闭窗口。
 - `cancel TASK` 只在 `verify` 时取消本次等待和后续步骤，保留任务、已用的动作编号和页面。原请求返回 `cancelled`。未在等待时返回 `not_verifying`。
 - `finish TASK` 复核任务授权、窗口、待命页和标签组归属，只移除该任务持有的标签。即使网页一直加载，也无需读取网页或等待页面可用。只有确认标签已消失才返回 `ok: true` 和 `kept: false`。并发调用共用一次移除，重复结束会查当前浏览器会话内近期的关闭回执，命中时附加 `alreadyFinished: true`。找不到任务本身不能证明关闭成功。最后一个任务成功完成后，默认自动关闭只剩待命页的任务窗口。可在「设置 → 常用设置」关闭「任务完成后自动关闭窗口」以复用窗口。
+- 只有用户明确要求“即使没确认也关掉”才用 `finish TASK --close-unconfirmed`，详见[通用验证与恢复](#通用验证与恢复)。
 - 传输中、已接管、上传或提交结果不明时保留页面。此时不要循环 `finish`。先核对 `status TASK`、页面和原有回执。`stop TASK` 结束该任务的访问授权并保留页面。任务结束、拒绝或过期后不能自动重建。
 - 跳出授权范围后，`status TASK` 会显示 `state: "paused"` 和 `reason: "scope"`。读写仍返回 `manual`。若只需清理，可直接 `finish TASK`，无需接管。扩展会核对原授权、待命页、窗口成员、标签组和任务页身份，不读取跳转后的网页。已接管、身份变化或权限失效的标签不适用。
 
@@ -152,9 +153,9 @@ JSON
 
 ### 等待目标出现
 
-`state` 表示谁在控制任务，`outcome` 表示本次操作查到了什么，`steps` 逐步列出批次结果。`running` 时网页可能仍在加载。单独执行悬停、点击、跳转，或批次内有这些动作未经核对时，会返回 `ok: false`、`code: "dispatched"`、`outcome: "unknown"`，进程以非零状态退出。请保留输出并继续观察，切勿把退出码当成重发指令。末尾补一次 `read` 不能确认之前的动作。
+`state` 表示谁在控制任务，`outcome` 表示本次操作查到了什么，`steps` 逐步列出批次结果。`running` 时网页可能仍在加载。悬停、点击或跳转后，能确认绑定的界面变化时返回 `ready` 和 `effect`。若只能证明动作发出，返回 `ok: false`、`code: "dispatched"`、`outcome: "unknown"`，进程以非零状态退出。请保留输出并继续观察。单独的 `read` 无法证明之前的动作成功，非零退出码也不能作为重发依据。
 
-紧跟操作放一个 `expect`，核对通过才执行下一步。`ready` 只说明指定文字、控件或账号标记已就绪。`committed` 表示控件保留了输入或已生成标签。`selected` 表示文件已选入，`attached` 表示媒体已附到草稿，`uploaded` 表示已核对上传完成提示。`saved` 需要新的保存提示和字段比对。`submitted` 需要提交提示及对应的新作品链接，YouTube Studio 则核对同一视频的公开状态。`loading`、`failed`、`cancelled`、`timeout`、`unknown` 均不能作为成功依据。
+要核对指定条件，把 `expect` 紧跟在操作后面。`ready` 只说明指定目标或实际报告的界面变化已就绪。`committed` 表示控件保留了输入或已生成标签。`selected` 表示文件已选入，`attached` 表示媒体已附到草稿，`uploaded` 表示已核实本次上传完成。`saved` 需要新的保存提示和字段比对。`submitted` 需要能绑定原稿件的提交证据，例如唯一的新作品链接，或原页面的新回执加连续两次一致的公开记录。`loading`、`failed`、`cancelled`、`timeout`、`unknown` 均不能作为成功依据。
 
 账号检查识别选择器外可见的 `data-active-account`、`data-current-account` 或带 `aria-current="true"` 的 `data-account`。X 还识别侧边栏账号按钮里唯一可见的账号名。按提示核对保存、上传或提交时，状态区、提醒、实时消息区或 `output` 中的文字必须完全匹配。目标已存在时可能在写入前返回 `stale`。站点没有可靠标记时，单独核对实际账号和作品。
 
@@ -212,6 +213,41 @@ JSON
 
 若 `start` 发出后断线，收到 `outcome: "unknown"` 或 `"timeout"` 及原来的 `profile` 和 `task` 时，重连后用 `tabnip --profile PROFILE status TASK` 查询。只继续原任务，避免重复建页。
 
+## 通用验证与恢复
+
+每次操作先核对任务、来源、页面和控件。批量操作可在当前等待时间内等唯一标签出现。同名目标冲突、换账号、换稿件、换弹窗或换文档时停止。已有的 `REF` 失效后不能跟着同名按钮移动。控件暂时被遮挡或正在加载时可等待，操作一旦发出就只观察结果。
+
+- 填写或选择后，Tabnip 在页面更新后再次检查控件值。遇到 `value_unstable`，先取新引用，用 `field` 读实际值。不要直接重填。
+- 导航只有实际到达指定的同源地址才返回 `effect: "navigated"`。原按钮状态或它明确关联的面板连续两次符合时，可返回 `expanded`、`collapsed`、`pressed`、`released`、`tab_selected`、`panel_shown`、`panel_hidden`。这些变化不能证明已保存、已上传或已发布。
+- 没有写 `expect` 时，网站清空或移除了刚收到选择事件的文件框，或最后的普通发布点击已经发出，Tabnip 会短暂等待可核实的证据。自动观察最多使用当前核对时长中的 3 秒。用 `--expect` 指定上传完成时，按设置中的核对时长等待，默认 10 秒。显式条件优先。超时、断线、接管和恢复都不会补发原动作。
+- 本机程序、命令行、扩展来自不同构建时，先升级到同一构建。旧版没有记录的对象身份无法事后补造。
+
+**核对已保存的附件。** 在原任务或另开授权的只读任务中，先打开目标草稿并核对账号。无需再次选择文件。
+
+```sh
+tabnip attachments TASK
+tabnip attachments TASK --match ./original.png
+```
+
+`attachment.status` 区分 `preview`（唯一可读预览）、`busy`、`empty`、`ambiguous` 和 `unavailable`。预览可带类型、固有尺寸或时长。有上传按钮、背景图或编辑入口却读不到原像素时，不能据此确认同一文件。`--match` 支持 PNG、JPEG、WebP 和 AVIF，通过扩展后台比对解码尺寸和全部像素，网页收不到本地文件。只有 `pixels: "match"` 证明当前预览与原图逐像素相同，`different` 或 `unavailable` 都不能作为重传理由。视频、音频只提供可见信息。此命令不会解除待核验标记，也无法恢复已经结束的任务。
+
+**确认弹窗挡住列表时。** 先让原任务保持原样。在相同 Chrome 配置下另开一个同源只读任务，访问网站自己的内容列表。按上文的规则展示或复用进度卡。确认同一个账号或工作区后，把下面的 `TASK` 换成原任务，`READ_TASK` 换成列表任务。
+
+```sh
+tabnip expect TASK --resume --from READ_TASK 20
+tabnip finish READ_TASK
+```
+
+只读任务须处于运行状态，协议、主机、有效端口相同，标签不同。只核对本次提交前已绑定的对象。原文档须有新的同编号确认，列表中须有唯一、可见、明确公开且无冲突的记录。两边连续两次一致后返回 `outcome: "submitted"` 和 `publicRow: true`。核对过程不关弹窗、不刷新、不点击。只有同名标题、日期、链接或进度 100% 均不够。不同来源的公开页可以单独核对，不能用作 `--from`。
+
+| 线索 | 下一步 |
+| --- | --- |
+| `publication_receipt_missing` | 原任务没有可核验的新回执或对象绑定。保留未确认状态。 |
+| `public_row_missing` | 查看只读任务是否仍在正确账号、工作区和列表，等公开状态稳定。 |
+| `source_changed` | 核对只读任务的授权、来源和控制权。不得拿其他任务的记录替代。 |
+
+**未确认也要关页时。** 普通 `finish TASK` 仍保留页面。仅当用户明确要求结束并放弃原任务的后续核对，且任务仍在运行、没有传输、核对或人工接管时，使用 `tabnip finish TASK --close-unconfirmed`。扩展核实归属后只关自有任务标签。返回 `ok: true, kept: false` 表示确认关页，`unresolved: "upload"` 或 `"submission"` 表示原操作仍未知。再次查询近期关闭回执也保留这个分类。已有历史记录按用户设置保留。关页不会替你保存草稿，未保存的网页内容可能丢失。要留现场请用 `stop`。
+
 ## 逐条操作
 
 以下命令省略 `tabnip` 前缀。`read` 的 `page.view`、`page.controls[].ref` 和 `refs` 的 `controls[].ref` 是临时标识。`read`、`find`、`refs`、`snapshot` 重新观察页面，旧引用随即失效。写入或交接后也要重新获取。每次写入前重新读取，给每个动作分配独立的 ID，例如 `save1`。
@@ -225,7 +261,7 @@ JSON
 | `field TASK REF` | 用最近一次 `refs` 或 `read` 返回的引用回读当前控件。可核对文本、开关、已生成的标签和文件数量。`empty` 仅表示读到了空控件。`unavailable` 或引用失效时不能推断为空。 |
 | `upload TASK REF ID [--expect TEXT] FILE [FILE ...]` | 传入本机文件路径，选择一个或多个文件。详见[上传文件](#上传文件)。 |
 | `scroll TASK VIEW ID up` | 方向可换为 down。返回值见下方滚动结果。 |
-| `hover TASK REF ID` / `click TASK REF ID [--cdp]` / `open TASK VIEW ID URL` | `dispatched` 表示动作已发出。任务仍为 `running`。先检查实际结果，或用 `expect` 核对。 |
+| `hover TASK REF ID` / `click TASK REF ID [--cdp]` / `open TASK VIEW ID URL` | 先看 `outcome` 和 `effect`。仅有 `dispatched` 时只能确认动作已发出。 |
 | `expect TASK TEXT [SECONDS]` | 单步命令只等新文字，出现后返回 `ready`。可设为 1–1,000 秒，省略时使用「等待操作结果」的设置，默认 10 秒。文档发生变化时可匹配新页面视口外的可见文字。未等到时返回 `timeout`，可以留在原任务核对结果。等待控件请用[批量命令](#等待目标出现)。 |
 | `expect TASK --resume [SECONDS]` | 在原任务复核原有条件、提交、X 账号切换或[未确认的上传](#上传文件)，不重发。Studio 在安全条件下可刷新一次原列表。 |
 
@@ -399,14 +435,26 @@ tabnip upload TASK REF album1 "./封面.png" "./内页.png"
 tabnip read TASK
 ```
 
-`upload` 是独立命令，整个过程计一次写操作。CLI 按块传输内容，网页收到文件名、修改时间和文件内容。扩展根据文件后缀推断类型，无法判断时留空。文件框触发 `input` 和 `change` 事件后，网站可能立刻开始上传，也可能先展示预览。默认成功仅表示文件已选入控件。若网站有明确的完成提示，首次上传就用 `tabnip upload TASK REF album1 --expect "上传完成" "./封面.png"`。核对本次文件及新提示后返回 `uploaded`。文件框标记为无效时可返回 `upload_failed`。不要为了补核对再次上传。返回 `file` 时，检查本机文件路径和读取权限。返回 `blocked` 时，检查目标文件框是否支持多选。
+`upload` 是独立命令，整个过程计一次写操作。CLI 按块传输内容，网页收到文件名、修改时间和文件内容。扩展根据文件后缀推断类型，无法判断时留空。文件框触发 `input` 和 `change` 事件后，网站可能立刻开始上传，也可能先展示预览。文件仍在原控件时，`selected` 只表示本地选择。网站取走文件后，会自动观察能否确认 `attached` 或 `uploaded`。若网站有明确的完成提示，首次上传就用 `tabnip upload TASK REF album1 --expect "上传完成" "./封面.png"`。核对本次文件及新提示后返回 `uploaded`。文件框标记为无效时可返回 `upload_failed`。不要为了补核对再次上传。返回 `file` 时，检查本机文件路径和读取权限。返回 `blocked` 时，检查目标文件框是否支持多选。
 
 **上传回执丢失或迟到时，别重新选文件。** 先用 `tabnip status TASK` 查看原任务。若断线，重连并等控制权交还、状态恢复为 `running`。看到 `upload: "unknown"` 时，即使首次没传 `--expect`，也可用 `tabnip expect TASK --resume [SECONDS]` 只读复查。扩展在原文档中核对本次文件、当前草稿和新出现的证据。
 
-- YouTube Studio 出现「上传完毕」和唯一的新视频链接，可返回 `uploaded`。私享链接也可能在发布前生成。
-- X 的有效视频预览和新「移除媒体」按钮可确认视频已附加。X 及其他有相同控件的编辑器，单图需有唯一的新预览、可用的编辑和移除控件，且原图和预览解码后的尺寸及像素逐块一致。支持同一附件区内带文件名的预览和操作，如 `Preview of sample.png`、`Edit sample.png` 和 `Remove sample.png`。文件名须与原文件完全一致。`attached` 只确认已附到稿件。若另有本次上传的明确完成提示，单图可返回 `uploaded`。仅有 `Preview`、`Edit`、`Remove`，或预览被缩放、替换、无法读取像素时，不能核实原图。
+- YouTube Studio 出现「上传完毕」和唯一的新视频链接，可返回 `uploaded`。若提示已经消失，`--resume` 也可以在同一编辑器中连续两次核对原文件名、同一个新视频编号、新出现的「已保存为私享视频」和「检查完毕。未发现任何问题。」。仅有 100% 或私享链接时不能确认。处理或检查仍在进行时继续保留任务。
+- X 的有效视频预览和新「移除媒体」按钮可确认视频已附加。出现带文件名的状态后，必须逐字匹配原文件名并显示已就绪，例如 `sample.mp4: 已備妥`。状态消失、仍在上传或文件名不符，均保留任务。X 及其他有相同控件的编辑器，单图需有唯一的新预览、可用的编辑和移除控件，且原图和预览解码后的尺寸及像素逐块一致。支持同一附件区内带文件名的预览和操作，如 `Preview of sample.png`、`Edit sample.png` 和 `Remove sample.png`。文件名须与原文件完全一致。`attached` 只确认已附到稿件。若另有本次上传的明确完成提示，单图可返回 `uploaded`。仅有 `Preview`、`Edit`、`Remove`，或预览被缩放、替换、无法读取像素时，不能核实原图。
 - 普通文件框仍保留原文件对象时，可用原先指定的完成提示核验。未指定提示的恢复核验要求同一编辑区出现明确的新上传完成提示。网站已清空文件框时，必须另有能关联原文件的证据。
-- Pinterest 单图草稿用新出现的素材标识和完成提示核实上传。刷新后，仅当原来是有明确草稿编号的空单图上传框、网址、草稿和可见账号标识均匹配，才允许用恢复的证据核验。原页面已识别新素材时，换图后继续保护。`pin TASK` 只读回执，`expect TASK --resume` 才可解除对应保护。明确失败返回 `upload_failed`。已显示图片的单图上传框会拦截重复选择，明确的替换入口除外。正在恢复预览、存在多个候选或提示冲突时，先重新读取 `pin TASK`，不要再次选图。
+- Pinterest 单图草稿用新出现的素材标识和完成提示核实上传。尚未绑定素材编号时，原文档可在原先为空的单图编辑器内，逐块比对原文件和预览的完整像素，并要求同一编辑器出现新的上传完成提示。此时 `pin.asset` 仍可为 `preview`，以 `expect TASK --resume` 的 `outcome` 判断上传结果。刷新后，仅当原来是有明确草稿编号的空单图上传框、网址、草稿和可见账号标识均匹配，才允许用恢复的证据核验。原页面已识别新素材时，换图后继续保护。`pin TASK` 只读回执，`expect TASK --resume` 才可解除对应保护。明确失败返回 `upload_failed`。已显示图片的单图上传框会拦截重复选择，明确的替换入口除外。正在恢复预览、存在多个候选或提示冲突时，先重新读取 `pin TASK`，不要再次选图。
+
+查看 `upload`、`pin TASK --timing` 或 `expect TASK --resume` 超时回复中的 `issues` 定位未确认的原因。保留原任务和原页面，不要通过刷新或重选文件尝试修复。
+
+| 回执中的标记 | 含义 |
+| --- | --- |
+| `upload_picker_cleared`、`upload_picker_removed` | 网站在收到选择事件后清空或移除了文件框。上传可能已经开始，不能据此判定成功或失败。 |
+| `upload_record_missing`、`upload_context_changed`、`upload_file_changed` | 原选择记录缺失、编辑环境变化或文件对象被替换。 |
+| `upload_busy`、`video_processing` | 编辑器仍忙，或上传、处理、检查尚在进行。 |
+| `video_mismatch` | 视频文件名、编号或数量无法与原选择对应。 |
+| `pin_media_ambiguous`、`pin_preview_missing`、`pin_preview_unreadable` | 素材有歧义、未找到预览或只有控件而没有可解码的图片。 |
+| `pin_pixels_differ`、`pin_pixels_unavailable` | 原图和预览不同，或浏览器无法读取完整像素。 |
+| `pin_pixels_match`、`upload_unconfirmed` | 像素比对通过仍需独立的上传完成证据。`upload_unconfirmed` 也可能单独出现，表示证据不足。 |
 
 核验只解除对应的上传保护。发布结果仍须单独核对。在同一草稿中再次选择与刚恢复的文件同名、同大小、同修改时间的文件，会返回 `duplicate_file`。若无法关联原文件、文档或草稿，或证据不足，上传仍为未知，请保留页面，勿换编号重传或强行关闭。
 
