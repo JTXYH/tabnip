@@ -1,9 +1,15 @@
 import { Unsafe, type Guard, type PageBridge } from './browser.js'
 import { compact, runBatch } from './batch.js'
 import { checkpoint, conclude, lastActionStep, phaseOf, unverified } from './outcome.js'
-import type { PageInput } from './page.js'
+import type { PageInput, PageOutput } from './page.js'
 import { isUploadChunk } from './upload.js'
-import { Verification, studioOrigin, taskDigest, videoIdPattern } from './verification.js'
+import {
+  Verification,
+  pinObjectDigest,
+  studioOrigin,
+  taskDigest,
+  videoIdPattern,
+} from './verification.js'
 import { motionFor, setMotion, type Motion } from './motion.js'
 import {
   deadline,
@@ -56,6 +62,7 @@ import {
 
 interface Hooks {
   limits?(): Limits
+  minimizeOnReturn?(): boolean
   access?(target: URL): 'auto' | 'ask' | 'attention' | 'blocked'
   save(task: Task | undefined): Promise<void>
   record?(task: Task, step: Step): void
@@ -101,6 +108,15 @@ function why(e: unknown): Reason {
   return e instanceof Unsafe ? e.reason : 'unknown'
 }
 
+function mouseEvidence(result: MouseInput): MouseInput {
+  if (!result.inputMode) return {}
+  return {
+    inputMode: result.inputMode,
+    ...(result.fallback ? { fallback: true } : {}),
+    ...(result.pointerPhase ? { pointerPhase: result.pointerPhase } : {}),
+  }
+}
+
 export function safeAgentName(value: unknown): value is string {
   // Keep the allowed character set in sync with Rust char::is_alphanumeric.
   return (
@@ -110,7 +126,8 @@ export function safeAgentName(value: unknown): value is string {
 }
 
 function controlKind(role: string): Box['kind'] {
-  if (role === 'searchbox' || role === 'textbox' || role === 'file') return 'input'
+  if (role === 'searchbox' || role === 'textbox' || role === 'terminal' || role === 'file')
+    return 'input'
   if (role === 'radio' || role === 'checkbox') return 'check'
   if (role === 'button' || role === 'link' || role === 'select') return role
   return undefined
@@ -608,7 +625,7 @@ export class Driver {
           guard()
           await this.pages.show(t.page, guard)
         } else if (intent.op === 'give' && t.phase === 'human' && t.page) {
-          await this.pages.minimize(t.page, t.origin, guard)
+          await this.pages.minimize(t.page, t.origin, guard, this.hooks.minimizeOnReturn?.())
           guard()
           t.phase = 'returned'
           t.reason = undefined
@@ -683,7 +700,17 @@ export class Driver {
       )
         return Promise.resolve(fail('request'))
     } else if (message.args.inputMode !== undefined) return Promise.resolve(fail('request'))
-    const raw: Request = message.op === 'cdpClick' ? { ...message, op: 'click' } : message
+    // Older hosts must reject terminal reads before they can forward a raw frame.
+    if (message.op === 'terminal') {
+      if (typeof message.args.ref !== 'string' || Object.keys(message.args).length !== 1)
+        return Promise.resolve(fail('request'))
+    } else if (message.args.detail === 'terminal') return Promise.resolve(fail('request'))
+    const raw: Request =
+      message.op === 'cdpClick'
+        ? { ...message, op: 'click' }
+        : message.op === 'terminal'
+          ? { ...message, op: 'receipt', args: { detail: 'terminal', ref: message.args.ref } }
+          : message
     const task = this.task
     const writes = task?.actions.length
     // Only the first frame reserves an action. Subsequent frames of that
@@ -705,6 +732,7 @@ export class Driver {
         'open',
         'click',
         'hover',
+        'enter',
         'fill',
         'select',
         'upload',
@@ -874,7 +902,9 @@ export class Driver {
           t.page,
           { ...input, deadline },
           valid,
-          input.detail === 'field' ? this.observation?.documentId : undefined,
+          input.detail === 'field' || input.detail === 'terminal'
+            ? this.observation?.documentId
+            : undefined,
         ),
         limit,
       ])
@@ -908,12 +938,58 @@ export class Driver {
     }
   }
 
+  // Only the original document can bind a pending selection to its first
+  // decoded object. Store a task-scoped digest, never the image URL or ID.
+  private async rememberPinObject(t: Task, result: PageOutput & { documentId: string }, guard: Guard) {
+    const upload = t.pendingUpload
+    const object = result.pinObject
+    if (
+      !upload ||
+      upload === true ||
+      !upload.pinDraft ||
+      !/^[a-f0-9]{64}$/.test(upload.pinDraft) ||
+      upload.pinAssetDigest !== undefined ||
+      !object ||
+      !result.ok ||
+      result.code ||
+      result.verified ||
+      t.pendingSubmission ||
+      !/^https:\/\/(?:www\.)?pinterest\.com$/.test(t.origin) ||
+      upload.count !== 1 ||
+      upload.view !== object.view ||
+      upload.documentId !== result.documentId ||
+      typeof object.id !== 'string' ||
+      !/^[a-f0-9]{32}$/.test(object.id) ||
+      (result.pin &&
+        (result.pin.view !== 'create' ||
+          !result.pin.asset ||
+          !('id' in result.pin.asset) ||
+          result.pin.asset.id !== object.id))
+    )
+      return
+    const digest = await pinObjectDigest(t, upload.view, object.id)
+    guard()
+    if (upload !== t.pendingUpload || upload.pinAssetDigest !== undefined) return
+    upload.pinAssetDigest = digest
+    await this.save(false)
+    guard()
+  }
+
   // A title can appear well before the description. Re-read only this
   // document, never interact or merge fields from different observations.
   private async inspectPin(t: Task, input: PageInput, signal: AbortSignal): Promise<Reply> {
     const generation = this.fence
     const guard = this.guard(t, generation)
     input.view = random(8)
+    const upload = t.pendingUpload
+    let verification: Verification | undefined
+    if (upload && upload !== true && upload.count === 1) {
+      verification = new Verification(t, upload.documentId, undefined, true, false)
+      input.pinView = upload.view
+      input.pinDraft = upload.pinDraft
+      input.uploadCount = upload.count
+      input.resumeUpload = true
+    }
     const started = Date.now()
     const end = started + this.pageBudget
     const timing: PinTiming | undefined = input.timing
@@ -975,6 +1051,18 @@ export class Driver {
         )
           return fail('pin_changed')
         first.view ??= pin?.view
+      }
+      // Concurrent inspections must not race the serialized verifier's save.
+      if (t.phase === 'running' && result.pinObject) await this.rememberPinObject(t, result, guard)
+      const asset = pin?.asset
+      if (upload && pin && (asset?.status === 'uploaded' || asset?.status === 'failed')) {
+        const check = result.pinCheck
+        const decision = check && (await verification?.observe({ ...check, documentId }))
+        guard()
+        if (asset.status === 'uploaded') {
+          if (decision?.kind !== 'uploaded' || !asset.id || check?.pinObject?.id !== asset.id)
+            asset.status = 'preview'
+        } else if (decision?.kind !== 'failed') pin.asset = { status: 'unknown' }
       }
       if (timing) {
         timing.firstDocumentMs ??= Math.max(0, Date.now() - started)
@@ -1102,12 +1190,23 @@ export class Driver {
     const { detail, offset } = args
     const input: PageInput = { mode, view: '', origin: t.origin, inspect: true }
     if (mode === 'receipt') {
-      if (detail !== 'links' && detail !== 'media' && detail !== 'pin' && detail !== 'field')
+      if (
+        detail !== 'links' &&
+        detail !== 'media' &&
+        detail !== 'pin' &&
+        detail !== 'field' &&
+        detail !== 'terminal'
+      )
         return fail('request')
-      if (detail === 'field') {
+      if (detail === 'field' || detail === 'terminal') {
         const seen = this.observation
         if (!seen || typeof args.ref !== 'string' || !seen.page.controls.some((c) => c.ref === args.ref))
           return fail('stale')
+        if (
+          (detail === 'terminal') !==
+          seen.page.controls.some((c) => c.ref === args.ref && c.role === 'terminal')
+        )
+          return fail('blocked')
         input.ref = args.ref
         input.view = seen.page.view
       }
@@ -1128,6 +1227,16 @@ export class Driver {
       if (!result) return fail('timeout')
       if (!result.ok) return fail(result.code ?? 'unknown')
       if (mode === 'receipt') {
+        if (detail === 'terminal') {
+          if (
+            !result.terminalFrame ||
+            !result.documentId ||
+            result.documentId !== this.observation?.documentId ||
+            input.view !== this.observation?.page.view
+          )
+            return fail('stale')
+          return { ...this.status(), terminalFrame: result.terminalFrame }
+        }
         if (detail === 'field') {
           const field = result.field
           if (
@@ -1200,9 +1309,7 @@ export class Driver {
           steps.push({
             op,
             phase: phaseOf(op, reply),
-            ...((op === 'click' || op === 'hover') && reply.inputMode
-              ? { inputMode: reply.inputMode, ...(reply.fallback ? { fallback: true as const } : {}) }
-              : {}),
+            ...(op === 'click' || op === 'hover' ? mouseEvidence(reply) : {}),
           }),
       )
       if (!result.ok && result.at && steps.length < result.at && this.progress)
@@ -1420,7 +1527,9 @@ export class Driver {
           }
           if (
             reason === 'unknown' &&
-            ['upload', 'click', 'hover', 'fill', 'select', 'open', 'scroll', 'finish'].includes(raw.op)
+            ['upload', 'click', 'hover', 'enter', 'fill', 'select', 'open', 'scroll', 'finish'].includes(
+              raw.op,
+            )
           ) {
             this.show(t)
             return answer({ ...this.status(), ...fail('unknown') })
@@ -1663,9 +1772,13 @@ export class Driver {
   private async act(t: Task, m: Request, guard: Guard): Promise<Reply> {
     if (!t.interact || !t.page) return fail('scope')
     const op = m.op as Action
-    if (!['click', 'hover', 'fill', 'select', 'scroll', 'open'].includes(op)) return fail('request')
+    if (!['click', 'hover', 'enter', 'fill', 'select', 'scroll', 'open'].includes(op))
+      return fail('request')
     // A hover may only address a control from this task's last observation.
-    if (op === 'hover' && Object.keys(m.args).some((key) => key !== 'action' && key !== 'ref'))
+    if (
+      (op === 'hover' || op === 'enter') &&
+      Object.keys(m.args).some((key) => key !== 'action' && key !== 'ref')
+    )
       return fail('request')
     const { view, ref, value, action, direction, url, commit } = m.args
     if (commit !== undefined && (op !== 'fill' || (commit !== 'enter' && commit !== 'comma')))
@@ -1685,6 +1798,14 @@ export class Driver {
       if (!control) return fail('stale')
       if ((op === 'fill' || op === 'select') && !safeValue(value)) return fail('scope')
       if (!allowsRole(op, control.role)) return fail('scope')
+      if (
+        control.role === 'terminal' &&
+        (this.batching ||
+          commit !== undefined ||
+          (op === 'fill' &&
+            (typeof value !== 'string' || !value || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value))))
+      )
+        return fail('blocked')
       if (op === 'select' && control.role !== 'select' && !control.options?.includes(String(value)))
         return fail('scope')
     }
@@ -1761,8 +1882,8 @@ export class Driver {
     t.actions.push(action)
     await this.save(false)
     guard()
-    this.show(t, op === 'scroll' ? (direction === 'down' ? 'down' : 'up') : op)
-    if (op === 'fill') this.fillId = random(12)
+    this.show(t, op === 'scroll' ? (direction === 'down' ? 'down' : 'up') : op === 'enter' ? 'fill' : op)
+    if (op === 'fill' || op === 'enter') this.fillId = random(12)
     const result = await this.pages
       .execute(
         t.page,
@@ -1789,10 +1910,11 @@ export class Driver {
         this.fillId = undefined
       })
     guard()
-    const mouse: MouseInput = result.inputMode
-      ? { inputMode: result.inputMode, ...(result.fallback ? { fallback: true } : {}) }
-      : {}
-    const receipt = op === 'fill' ? tagReceipt(value, result, commit, control?.label) : undefined
+    const mouse = mouseEvidence(result)
+    const receipt =
+      op === 'fill' && control?.role !== 'terminal'
+        ? tagReceipt(value, result, commit, control?.label)
+        : undefined
     const tags = receipt?.tags
     // For clicks these rejections happen before el.click(). Never clear a
     // reservation on a transport failure or on an ambiguous later response.
@@ -1815,7 +1937,8 @@ export class Driver {
       return { ...this.status(), scroll: result.scroll }
     }
     const index = this.progress?.step ?? 1
-    const dispatched = op === 'click' || op === 'hover' || op === 'open'
+    const terminal = control?.role === 'terminal'
+    const dispatched = terminal || op === 'click' || op === 'hover' || op === 'open'
     t.lastOperation = {
       op,
       phase: submission
@@ -1841,6 +1964,11 @@ export class Driver {
     }
     this.record(t, op === 'scroll' ? (direction === 'down' ? 'down' : 'up') : op)
     if (!this.progress) this.hooks.changed('activity')
+    if (terminal) {
+      // An empty helper, a prompt or arbitrary page text is never command evidence.
+      this.baseline = undefined
+      return { ...this.status(), code: 'dispatched' }
+    }
     if (dispatched || expected) {
       // Keep only the evidence needed if the caller chooses to run expect.
       this.baseline = {
@@ -1994,6 +2122,7 @@ export class Driver {
               end,
             )
             guard()
+            if (result?.pinObject) await this.rememberPinObject(t, result, guard)
             const decision = await verification.observe(result)
             guard()
             if (Date.now() > end) return

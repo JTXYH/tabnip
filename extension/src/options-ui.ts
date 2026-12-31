@@ -86,6 +86,11 @@ const labels: Record<string, [string, string]> = {
   http: ['仅 HTTP', 'HTTP only'],
   insecure: ['HTTP 传输不加密，请勿输入敏感信息。', 'HTTP is unencrypted. Avoid sensitive data.'],
   notify: ['需要我时提醒', 'Notify me when needed'],
+  minimizeOnReturn: ['交还后最小化窗口', 'Minimize the window on return'],
+  minimizeOnReturnHint: [
+    '保存后从下次交还生效，包括正在接管的任务。',
+    'Applies the next time you return control, including for a task you already control.',
+  ],
   autoCloseWindow: ['任务完成后自动关闭窗口', 'Close the window after tasks finish'],
   autoCloseHint: [
     '最后一个任务完成后关闭空窗口。下次有任务时自动打开。',

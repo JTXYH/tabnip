@@ -16,6 +16,7 @@ const kinds = new Set<Step>([
   'open',
   'click',
   'hover',
+  'enter',
   'fill',
   'upload',
   'select',

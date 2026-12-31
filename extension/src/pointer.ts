@@ -23,9 +23,10 @@ export async function drivePointer(
   if (!api || active.has(page.tab)) return { ok: false, code: 'blocked' }
   const target = { tabId: page.tab }
   let attached = false,
-    cancelled = false,
-    sent = false
-  const failure = (): PageOutput => ({ ok: false, code: sent ? 'unknown' : 'blocked' })
+    cancelled = false
+  let sent: Phase | undefined
+  const failure = (): PageOutput =>
+    sent ? { ok: false, code: 'unknown', pointerPhase: sent } : { ok: false, code: 'blocked' }
   let cancel!: () => void
   const stop = new Promise<PageOutput>((resolve) => {
     cancel = () => {
@@ -75,7 +76,7 @@ export async function drivePointer(
       )
         return failure()
       start = point
-      sent = true
+      sent = phase
       try {
         await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', {
           type: phase === 'move' ? 'mouseMoved' : phase === 'press' ? 'mousePressed' : 'mouseReleased',

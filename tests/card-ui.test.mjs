@@ -11,7 +11,7 @@ const html = JSON.parse(
         jsonrpc: '2.0',
         id: 1,
         method: 'resources/read',
-        params: { uri: 'ui://tabnip/progress-v5.html' },
+        params: { uri: 'ui://tabnip/progress-v6.html' },
       }) + '\n',
     encoding: 'utf8',
     timeout: 5000,
@@ -327,6 +327,35 @@ const reading = { index: 1, phase: 'running', round: 2, activity: 'read', count:
 const login = { index: 2, phase: 'manual', round: 3, reason: 'login', button: handoff.button }
 const confirm = { ...login, index: 3, reason: 'confirm', round: 7, button: 'c'.repeat(24) }
 const ended = (index) => ({ index, phase: 'ended' })
+test('multiple tasks open immediately and keep the user’s choice across polls and reconnects', async (t) => {
+  const f = fixture(t)
+  await f.begin(group(reading, login))
+  const toggle = f.el('toggle')
+  const expanded = (value) => {
+    assert.equal(f.el('toggle'), toggle)
+    assert.equal(toggle.getAttribute('aria-expanded'), String(value))
+    assert.equal(f.el('tasks').hidden, !value)
+  }
+  expanded(true)
+  toggle.click()
+  expanded(false)
+  await f.next(0)
+  await f.reply(group(reading, login, confirm))
+  expanded(false)
+  assert.equal(toggle.textContent, 'Tabnip · 3 个任务')
+  await f.next(900)
+  await f.next(8000)
+  assert.equal(f.el('toggle'), null)
+  await f.next(1800)
+  await f.reply(group(ended(1), login, confirm))
+  expanded(false)
+  toggle.click()
+  expanded(true)
+  await f.next(900)
+  await f.reply(group(ended(1), ended(2), confirm))
+  expanded(true)
+  assert.ok(f.messages.every((m) => m.params?.name !== 'tabnip_card_request'))
+})
 test('only the selected running group member can be previewed and a stale click cannot take over', async (t) => {
   const f = fixture(t, 'en-US')
   const running = { ...reading, preview: 'e'.repeat(24) }
@@ -336,6 +365,8 @@ test('only the selected running group member can be previewed and a stale click 
   const requests = () => f.messages.filter((m) => m.params?.name === 'tabnip_card_request')
   assert.equal(preview.getAttribute('aria-label'), 'Preview Task 1')
   assert.ok(f.el('preview').hidden)
+  f.el('toggle').click()
+  assert.ok(f.el('tasks').hidden)
   f.click(preview)
   assert.equal(requests().length, 0)
   f.el('toggle').click()
@@ -360,6 +391,7 @@ test('one card discovers later tasks after idle, without polling a task per row'
   await f.begin(group(reading))
   assert.equal(f.el('step').textContent, '正在读取页面')
   assert.equal(f.el('toggle'), null)
+  assert.ok(f.el('tasks').hidden)
   await f.next(0)
   await f.reply(group(ended(1)))
   assert.equal(f.el('step').textContent, '任务已结束')
@@ -370,9 +402,7 @@ test('one card discovers later tasks after idle, without polling a task per row'
   assert.equal(f.el('step').textContent, 'Tabnip · 3 个任务')
   assert.match(f.el('count').textContent, /待接管 1.*进行中 1.*已结束 1/)
   assert.equal(f.el('mark').dataset.motion, 'login')
-  assert.ok(f.el('take').hidden && f.el('track').hidden && f.el('tasks').hidden)
-  assert.equal(f.el('toggle').getAttribute('aria-expanded'), 'false')
-  f.el('toggle').click()
+  assert.ok(f.el('take').hidden && f.el('track').hidden)
   assert.ok(!f.el('tasks').hidden)
   assert.equal(f.el('toggle').getAttribute('aria-expanded'), 'true')
   assert.match(f.row(1).textContent, /已记录 3 步/)
@@ -408,6 +438,8 @@ test('individual takeovers stay bound to their row across polls, hiding and retu
   const chosen = f.row(3).querySelector('button')
   assert.equal(chosen.getAttribute('aria-label'), 'Take over Task 3')
   const sent = () => f.messages.filter((m) => m.params?.name === 'tabnip_card_request')
+  f.el('toggle').click()
+  assert.ok(f.el('tasks').hidden)
   f.click(chosen)
   f.el('toggle').click()
   assert.ok(f.row(1).querySelector('button').hidden)
@@ -472,7 +504,7 @@ test('a timed-out group request refreshes the original list without replaying th
     name: 'tabnip_card_request',
     arguments: { session: base.session, round: 0, button: login.button },
   })
-  f.el('toggle').click()
+  assert.ok(!f.el('tasks').hidden)
   await f.next(8000)
   assert.match(f.el('step').textContent, /重新连接/)
   assert.ok(f.el('tasks').hidden && f.el('take').hidden)
@@ -486,7 +518,7 @@ test('a timed-out group request refreshes the original list without replaying th
 test('earlier ended tasks count toward the total without changing live row numbers', async (t) => {
   const f = fixture(t)
   await f.begin({ ...group(reading, ended(301), { ...login, index: 302 }), total: 302 })
-  f.el('toggle').click()
+  assert.ok(!f.el('tasks').hidden)
   assert.equal(f.el('step').textContent, 'Tabnip · 302 个任务')
   assert.match(f.el('count').textContent, /待接管 1.*进行中 1.*已结束 300/)
   assert.match(f.el('earlier').textContent, /299 项较早结束/)

@@ -476,6 +476,32 @@ test('explicit CDP takes no coordinates, shares ordinary click IDs and uses just
   assert.deepEqual(f.calls, ['create', 'read', 'click'])
 })
 
+test('a partial mouse gesture keeps its phase and never retries the click', async (t) => {
+  const f = setup(t)
+  await f.ready()
+  const execute = f.pages.execute
+  f.pages.execute = async (page, input, ...rest) => {
+    const reply = await execute(page, input, ...rest)
+    return input.mode === 'click'
+      ? { ...reply, ok: false, code: 'unknown', inputMode: 'cdp', pointerPhase: 'move' }
+      : reply
+  }
+  const plan = {
+    batch: 'sidebar',
+    steps: [
+      ['click', 'Query'],
+      ['expect', 'New results'],
+    ],
+  }
+  const result = await f.cmd('batch', plan)
+  assert.deepEqual([result.code, result.state, result.done], ['unknown', 'running', 0])
+  assert.deepEqual(result.steps, [
+    { op: 'click', phase: 'unknown', inputMode: 'cdp', pointerPhase: 'move' },
+  ])
+  assert.equal((await f.cmd('batch', plan)).code, 'duplicate')
+  assert.deepEqual(f.calls, ['create', 'read', 'click'])
+})
+
 test('hover consumes one fresh ref and action, without claiming a menu opened', async (t) => {
   const f = setup(t)
   await f.ready()

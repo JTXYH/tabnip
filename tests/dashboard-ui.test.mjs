@@ -79,9 +79,11 @@ test('auto-close defaults on for upgrades, survives settings changes and respect
   trigger('settings')
   receive({ type: 'sites', blocked: [], revision: 4 })
   assert.equal(get('autoCloseWindow').checked, true)
+  assert.equal(get('minimizeOnReturn').checked, true)
   get('autoCloseWindow').checked = false
   trigger('save')
   assert.equal(sent.at(-1).autoCloseWindow, false)
+  assert.equal(sent.at(-1).minimizeOnReturn, true)
   receive({ type: 'saved' })
   receive({
     type: 'settings',
@@ -90,6 +92,35 @@ test('auto-close defaults on for upgrades, survives settings changes and respect
   trigger('settings')
   receive({ type: 'sites', blocked: [], revision: 5 })
   assert.equal(get('autoCloseWindow').checked, false)
+})
+test('return minimization can be disabled independently during a takeover', async (t) => {
+  const { get, receive, trigger, sent } = await setup(t, {
+    minimizeOnReturn: 'false',
+    busy: true,
+    taskCount: 1,
+    phase: 'human',
+  })
+  trigger('settings')
+  receive({ type: 'sites', blocked: [], revision: 4 })
+  const toggle = get('minimizeOnReturn')
+  assert.equal(toggle.checked, true, 'malformed preferences fall back to the default')
+  assert.equal(toggle.disabled, false)
+  assert.match(toggle.closest('label').textContent, /交还后最小化窗口/)
+  toggle.checked = false
+  trigger('save')
+  assert.equal(toggle.disabled, true)
+  assert.equal(sent.at(-1).minimizeOnReturn, false)
+  assert.equal(sent.at(-1).autoCloseWindow, true)
+  receive({ type: 'saved' })
+  receive({
+    type: 'settings',
+    value: { connection: 'connected', language: 'en', days: 7, revision: 5, minimizeOnReturn: false },
+  })
+  trigger('settings')
+  receive({ type: 'sites', blocked: [], revision: 5 })
+  assert.match(toggle.closest('label').textContent, /Minimize the window on return/)
+  assert.equal(toggle.checked, false)
+  assert.equal(get('autoCloseWindow').checked, true)
 })
 test('disconnect confirms exact counts, starts checked and permits keeping the pages', async (t) => {
   const { get, receive, trigger, sent } = await setup(t, { busy: true, taskCount: 2 })

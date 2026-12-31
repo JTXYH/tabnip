@@ -132,7 +132,16 @@ for (const file of inventory) {
     } else assert.doesNotMatch(text, /(?:chrome|browser)\.debugger\b|\.sendCommand\b/)
     // Chat progress travels over the authenticated native connection only.
     assert.doesNotMatch(text, /\bfetch\s*\(|\bcaptureVisibleTab\b|\.getDisplayMedia\s*\(/)
-    assert.doesNotMatch(text, /\.getUserMedia\s*\(|(?:chrome|browser)\.(?:tabCapture|offscreen)\b/)
+    assert.doesNotMatch(
+      text,
+      /\.getUserMedia\s*\(|(?:chrome|browser)\.(?:tabCapture|offscreen)\b|\bMediaRecorder\b/,
+    )
+    // A terminal can request one repaint of its own WebGL text layer.
+    // No continuous capture, tab recorder or other stream source.
+    if (path === 'extension/src/page.ts') {
+      assert.equal(text.match(/\.captureStream\b/g)?.length, 1)
+      assert.match(text, /canvas\.captureStream\(0\)/)
+    } else assert.doesNotMatch(text, /\.captureStream\b/)
     assert.doesNotMatch(
       text,
       /\beval\s*\(|new\s+Function\s*\(|\.innerHTML\s*=|\.outerHTML\s*=|\.insertAdjacentHTML\s*\(|new WebSocket|XMLHttpRequest|\bsetInterval\s*\(/,

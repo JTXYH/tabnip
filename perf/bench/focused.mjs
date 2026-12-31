@@ -46,6 +46,20 @@ try {
     assert.ok(second.page.controls.some((c) => c.label === result.controls[0].label && c.role === role))
     record(role, [first, second], [result])
   }
+  // Compare equal control lists. Each observation issues fresh opaque refs.
+  const ordinary = await s.cmd('refs')
+  const brief = await s.brief('refs')
+  assert.equal(brief.next, ordinary.next)
+  assert.equal(brief.more, ordinary.more)
+  assert.equal(ordinary.controls.length, 40)
+  assert.deepEqual(
+    brief.controls.map(([role, label, ref]) => {
+      assert.ok(ref)
+      return [role, label]
+    }),
+    ordinary.controls.map(({ role, label }) => [role, label]),
+  )
+  record('briefRefs', [ordinary], [brief])
   const text = await s.cmd('find', '已处理订单')
   assert.equal(text.text, '已处理订单')
   assert.ok(first.page.text.includes(text.text))

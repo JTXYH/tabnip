@@ -338,6 +338,19 @@ pub fn check(
         *reply = json!({"ok": false, "code": "unknown", "outcome": "unknown"});
         return Ok(());
     }
+    // Do not forward unsolicited terminal output or a host's raw frame,
+    // including through an error response from an older or mixed install.
+    let allow_text = op == "terminal"
+        && reply["ok"] == true
+        && reply["outcome"] == "ready"
+        && matches!(reply["state"].as_str(), Some("running" | "verify"))
+        && crate::terminal::valid(&reply["terminal"]);
+    if let Some(o) = reply.as_object_mut() {
+        o.remove("terminalFrame");
+        if !allow_text {
+            o.remove("terminal");
+        }
+    }
     if op == "receipt" {
         match args["detail"].as_str() {
             Some("field") if reply["ok"] == true || reply.get("field").is_some() => {
@@ -369,7 +382,15 @@ pub fn check(
     }
     let mutation = matches!(
         op,
-        "click" | "cdpClick" | "open" | "fill" | "select" | "upload" | "expect" | "finish"
+        "click"
+            | "cdpClick"
+            | "enter"
+            | "open"
+            | "fill"
+            | "select"
+            | "upload"
+            | "expect"
+            | "finish"
     ) || (op == "batch" && args["steps"][0][0] != "read");
     let pending = reply["upload"] == "unknown" || reply["submission"] == "unknown";
     let ok = reply["ok"] == true;
@@ -432,7 +453,8 @@ pub fn check(
                         && reply.get("alreadyFinished").is_none_or(Value::is_boolean)))
                 && reply.get("state").is_none_or(|state| state == "ended")
         }
-        "click" | "cdpClick" | "hover" | "open" => false,
+        "click" | "cdpClick" | "hover" | "enter" | "open" => false,
+        "terminal" => crate::terminal::valid(&reply["terminal"]) && phase == Some("ready"),
         "fill" if reply["committed"].is_array() && phase.is_none() => true, // checked tag receipt
         "fill" | "select" => phase == Some("committed"),
         "scroll" => {

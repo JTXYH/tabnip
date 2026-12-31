@@ -311,3 +311,31 @@ test('hiding detaches the animated edge and disconnect removes both surfaces for
   assert.equal(w[Symbol.for('Tabnip.strip')], undefined)
   assert.equal(d.querySelector('html > div'), null)
 })
+
+test('the input guard opens only on takeover, seals immediately on return and releases on disconnect', (t) => {
+  const { w, d, port, send, get, click, hide } = fixture(t)
+  const key = Symbol.for('Tabnip.inputShield')
+  const shield = get('.shield')
+  for (const phase of ['running', 'verify', 'paused', 'manual', 'returned']) {
+    send(phase)
+    assert.equal(shield.hidden, false)
+  }
+  send('human')
+  assert.ok(shield.hidden)
+  click('.main')
+  assert.equal(shield.hidden, false)
+  send('human', { error: 'Try again' })
+  assert.ok(shield.hidden)
+  send('running', { round: 2 })
+  const until = Date.now() + 2000
+  assert.equal(w[key].permit(d.body, 1, 2, 'release', until), true)
+  assert.ok(shield.style.clipPath)
+  w[key].close(until)
+  assert.equal(shield.style.clipPath, '')
+  hide(true)
+  assert.equal(w[key], undefined)
+  hide(false)
+  assert.ok(w[key])
+  port.close()
+  assert.equal(w[key], undefined)
+})

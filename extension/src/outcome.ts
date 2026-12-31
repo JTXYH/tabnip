@@ -31,6 +31,7 @@ export function phaseOf(op: Operation, reply: Reply): OperationPhase {
   switch (op) {
     case 'click':
     case 'hover':
+    case 'enter':
     case 'open':
       return 'dispatched'
     case 'fill':

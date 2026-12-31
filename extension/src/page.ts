@@ -1,4 +1,5 @@
 import type { PrepareUpload, UploadChunk } from './upload.js'
+import type { InputShield } from './strip.js'
 import type {
   Action,
   Box,
@@ -13,6 +14,7 @@ import type {
   ScrollResult,
   Snapshot,
   TagReceipt,
+  TerminalFrame,
 } from './protocol.js'
 
 export interface PageInput {
@@ -24,7 +26,7 @@ export interface PageInput {
   refreshId?: string
   retryView?: string
   // Internal re-check only. The native protocol never accepts a pixel position.
-  pointerPhase?: 'move' | 'press' | 'release'
+  pointerPhase?: MouseInput['pointerPhase']
   deadline?: number
   checkOwnership?: boolean
   viewport?: boolean
@@ -37,13 +39,14 @@ export interface PageInput {
   matchLabel?: string
   expected?: Expectation
   mode: 'read' | 'check' | 'receipt' | 'upload' | 'refreshStudio' | Action
-  detail?: 'links' | 'media' | 'pin' | 'field'
+  detail?: 'links' | 'media' | 'pin' | 'field' | 'terminal'
   timing?: boolean
   inspect?: boolean
   upload?: UploadChunk
   uploadCount?: number
   resumeUpload?: boolean
   pinDraft?: string
+  pinView?: string
   origin: string
   view: string
   ref?: string
@@ -56,6 +59,7 @@ export interface PageInput {
 export interface PageOutput extends TagReceipt, MouseInput {
   ok: boolean
   pointer?: true
+  guarded?: true
   point?: { x: number; y: number }
   scroll?: ScrollResult
   // Internal candidates for the worker's navigation policy, never CLI data.
@@ -86,14 +90,18 @@ export interface PageOutput extends TagReceipt, MouseInput {
     | 'upload_failed'
     | 'no_media'
     | 'media_unavailable'
+    | 'terminal_unavailable'
   urls?: string[]
   sameDraft?: true
   field?: FieldReceipt
+  terminalFrame?: TerminalFrame
   verified?: 'account' | 'submitted' | 'saved' | 'uploaded' | 'attached'
   currentUrl?: string
   pin?: PinReceipt
   // Internal, bound to a single selection. Never forwarded to the CLI.
   pinDraft?: string
+  pinObject?: { view: string; id: string }
+  pinCheck?: Pick<PageOutput, 'ok' | 'code' | 'verified' | 'pinDraft' | 'pinObject'>
   expanded?: boolean
   assetLoading?: true
   assetSettling?: true
@@ -113,16 +121,61 @@ export interface PageOutput extends TagReceipt, MouseInput {
   lines?: Box[]
 }
 
+// A bound action can reuse the code already installed by its read. Chrome
+// targets the exact document, and the function below still checks permission,
+// task ownership and the live element. Never retry a missing binding.
+export function executeBound(input: PageInput): PageOutput | Promise<PageOutput> {
+  const world = globalThis as typeof globalThis & { [key: symbol]: typeof execute | undefined }
+  const run = world[Symbol.for('Tabnip.executor')]
+  return run ? run({ ...input, checkOwnership: true }) : { ok: false, code: 'stale' }
+}
+
 // Chrome serializes this function. Keep all runtime helpers inside its body,
 // never reference worker variables, and never evaluate page-supplied code.
 export function execute(input: PageInput, recheckOwnership = false): PageOutput | Promise<PageOutput> {
   if (input.deadline !== undefined && Date.now() > input.deadline) return { ok: false, code: 'stale' }
+  const inputShield = () =>
+    (globalThis as typeof globalThis & { [key: symbol]: InputShield | undefined })[
+      Symbol.for('Tabnip.inputShield')
+    ]
+  // The debugger's own infobar animates the visible viewport. Wait only on
+  // this path, before the first input, and recheck ownership after the wait.
+  async function stableViewport() {
+    if (input.pointerPhase !== 'move' || !inputShield() || !input.deadline) return true
+    const size = () => innerWidth + 'x' + innerHeight
+    let last = size(),
+      stable = 0
+    while (stable < 2 && !document.hidden && Date.now() < input.deadline) {
+      await new Promise<void>((resolve) => {
+        const frame = requestAnimationFrame(() => {
+          clearTimeout(timer)
+          resolve()
+        })
+        const timer = setTimeout(
+          () => {
+            cancelAnimationFrame(frame)
+            resolve()
+          },
+          Math.max(0, input.deadline! - Date.now()),
+        )
+      })
+      const next = size()
+      stable = last === next ? stable + 1 : 0
+      last = next
+    }
+    return stable >= 2 && Date.now() < input.deadline
+  }
   // A delayed injection can arrive after the user asked to take over. Ask Chrome
   // about this exact sender before touching the document. No page data leaves.
   const checkAccess = () =>
     chrome.runtime.sendMessage({ op: 'task-access', fillId: input.fillId, refreshId: input.refreshId })
   if (input.checkOwnership) {
-    return checkAccess().then((allowed): PageOutput | Promise<PageOutput> => {
+    const access =
+      input.pointerPhase === 'move'
+        ? stableViewport().then((ready) => (ready ? checkAccess() : null))
+        : checkAccess()
+    return access.then((allowed): PageOutput | Promise<PageOutput> => {
+      if (input.pointerPhase === 'move' && allowed === null) return { ok: false, code: 'blocked' }
       if (allowed !== true) return { ok: false, code: 'scope' }
       if (
         (input.mode === 'check' || input.mode === 'read' || input.mode === 'receipt') &&
@@ -130,6 +183,15 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           (document.readyState === 'loading' && !(input.mode === 'receipt' && input.detail === 'pin')))
       )
         return { ok: false, code: 'loading' }
+      if (
+        input.mode === 'read' &&
+        !input.inspect &&
+        window.top === window &&
+        location.origin === input.origin
+      ) {
+        const world = globalThis as typeof globalThis & { [key: symbol]: typeof execute | undefined }
+        world[Symbol.for('Tabnip.executor')] = execute
+      }
       return execute({ ...input, checkOwnership: false }, true)
     })
   }
@@ -143,6 +205,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   }
   type Entry = {
     element: HTMLElement
+    terminal?: Terminal
+    model?: CodeEditor
     studioVideoId?: string
     account?: string | null
     signature: string
@@ -176,7 +240,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     recovered?: true
     previousCompletionGone?: true
     video: boolean
-    image: boolean
+    imageName?: string
+    pinObject?: string
     originalImage?: ReturnType<typeof imageIdentity>
     mismatchedCompletion?: true
     rejected?: true
@@ -206,6 +271,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     __tabnipSubmitted?: WeakMap<Element, { href: string; signature: string }>
     __tabnipStudio?: { view: string; href: string; id: string }
     __tabnipUpload?: UploadProof
+    __tabnipMaskImages?: true
     __tabnipPinSelection?: { view: string; account?: string }
     __tabnipDraft?: {
       probe: string
@@ -269,8 +335,25 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   const width = innerWidth,
     height = innerHeight
   const clip = (text: string, limit: number) => text.slice(0, limit).replace(/[\ud800-\udfff]/gu, '')
+  // Use the raw label only inside this document. A consumed picker may
+  // echo the selected name in alt text, button names and timeout snapshots.
+  const privateImage = isolated.__tabnipUpload?.imageName
+  const imageFileLabel = /\.(?:png|jpe?g|webp|gif|avif|heic|svg)(?:\s*(?:的\s*)?(?:预览|預覽))?\s*$/iu
+  const maskImage = (text: string) => {
+    if (!isolated.__tabnipMaskImages) return text
+    const safe = privateImage ? text.replaceAll(privateImage, '[file]') : text
+    // Hide conflicting names too, including after a manual change invalidates
+    // the proof. This is for display only. The verifier uses the raw names.
+    if (!imageFileLabel.test(safe)) return safe
+    const action =
+      /^(?:(?:edit|remove|preview|(?:image|media|photo) preview)(?=[:：\s])|编辑|編輯|移除|删除|刪除|预览|預覽)/iu.exec(
+        safe.trim(),
+      )
+    if (action) return action[0] + ' [file]'
+    return /(?:预览|預覽)\s*$/u.test(safe) ? '[file]' : safe
+  }
   const mask = (text: string): string =>
-    text
+    maskImage(text)
       // Start at the beginning of each run. Retrying the same long word
       // at every character is costly when masking a whole document node.
       .replace(/(?:https?:\/\/|www\.)\S+|(?<![\w./-])[\w./-]+[?#][^\s=]*=\S*/giu, '[url]')
@@ -301,6 +384,29 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (w < 1 || h < 1) return
     return { x: x / width, y: y / height, w: w / width, h: h / height }
   }
+  function insertText(el: HTMLElement, text: string) {
+    const lock = inputShield()
+    if (lock) lock.edit = el
+    try {
+      return document.execCommand('insertText', false, text)
+    } finally {
+      if (lock?.edit === el) delete lock.edit
+    }
+  }
+  function pageHit(x: number, y: number, pointer = false) {
+    let top = document.elementFromPoint(x, y)
+    // A browser gesture may look through the guard, never through its controls.
+    const overlays = globalThis as typeof globalThis & { [key: symbol]: HTMLElement | undefined }
+    const strip = overlays[Symbol.for('Tabnip.strip')]
+    if (
+      strip &&
+      top === strip &&
+      (strip.parentNode === document.documentElement || inputShield()?.mounted(strip)) &&
+      (!pointer || inputShield()?.covers(x, y))
+    )
+      top = document.elementsFromPoint(x, y).find((hit) => hit !== strip) ?? null
+    return top
+  }
   function hitTest(
     el: HTMLElement,
     target: Box,
@@ -309,14 +415,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   ) {
     const x = point?.x ?? (target.x + target.w / 2) * innerWidth
     const y = point?.y ?? (target.y + target.h / 2) * innerHeight
-    let top = document.elementFromPoint(x, y)
-    // Skip only the original strip host registered in this extension's isolated
-    // world. The first page element underneath still has to belong to the target.
-    const overlays = globalThis as typeof globalThis & { [key: symbol]: HTMLElement | undefined }
-    const strip = overlays[Symbol.for('Tabnip.strip')]
-    if (!point && strip && top === strip && strip.parentNode === document.documentElement) {
-      top = document.elementsFromPoint(x, y).find((hit) => hit !== strip) ?? null
-    }
+    let top = pageHit(x, y, !!point)
     // document.elementFromPoint returns the host for a shadow tree hit.
     // Re-check the topmost element inside each open root on the path.
     while (top?.shadowRoot && !el.contains(top)) {
@@ -343,6 +442,23 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const nested = top.closest(actionTarget)
     return !nested || nested === proxy || !proxy.contains(nested)
   }
+  // Editors often have inline validation tips at the center. An alternative
+  // point must still belong to this editor, never another interactive child.
+  function editableHit(el: HTMLElement, bounds: Box) {
+    if (hitTest(el, bounds)) return true
+    for (const [u, v] of [
+      [0.2, 0.25],
+      [0.8, 0.25],
+      [0.2, 0.75],
+      [0.8, 0.75],
+    ] as const) {
+      const x = (bounds.x + bounds.w * u) * width,
+        y = (bounds.y + bounds.h * v) * height
+      if (hitTest(el, bounds, undefined, { x, y })) return true
+    }
+    return false
+  }
+
   // A small badge or clipping edge can cover just the center. Only accept
   // a point where the browser itself hits this control. Never hide an
   // overlay, click through one, or transfer the click to a nested action.
@@ -355,8 +471,10 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       [0.5, 0.75],
     ] as const) {
       const point = {
-        x: (bounds.x + bounds.w * u) * width,
-        y: (bounds.y + bounds.h * v) * height,
+        // Normalized boxes can drift by an ulp when the debugger resizes
+        // the viewport. Compare and send the same CSS subpixel we hit-tested.
+        x: Math.round((bounds.x + bounds.w * u) * width * 64) / 64,
+        y: Math.round((bounds.y + bounds.h * v) * height * 64) / 64,
       }
       if (hitTest(el, bounds, undefined, point)) return point
     }
@@ -364,7 +482,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   }
   // A wrapping label may contain the initial contents of a textarea, or
   // private option values. Never use those descendants to name a control.
-  const excludeLabel = omit + ',input,textarea,select,' + editor
+  const codeWidgets = '.CodeMirror,.monaco-editor,.ace_editor'
+  const excludeLabel = omit + ',input,textarea,select,.xterm,' + codeWidgets + ',' + editor
   function labelText(el: Element | null) {
     if (!el || el.closest(excludeLabel)) return ''
     if (!el.querySelector(excludeLabel))
@@ -546,13 +665,19 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     return matches
   }
   const draftKeyOf = (root: Element) => root.getAttribute('data-draft-id') ?? root.id
-  function pinRegions() {
+  const editPinLabel = /^(?:edit pin|编辑\s*pin(?:\s*图)?|編輯\s*pin(?:\s*圖)?)$/iu
+  const creationImageLabel =
+    /^(?:(?:image|photo) uploaded (?:for pin creation|(?:for creating|to create) (?:a |the )?pin)|uploaded (?:image|photo) for (?:pin creation|creating (?:a )?pin)|[为為](?:创建|建立|創建)\s*pin\s*[图圖]?(?:而)?(?:上传|上傳)的(?:图片|圖片|图像|圖像))$/iu
+  const creationImage = (el: HTMLElement) =>
+    creationImageLabel.test(el.getAttribute('alt')?.trim() ?? '') ||
+    creationImageLabel.test(el.getAttribute('aria-label')?.trim() ?? '') ||
+    (el.hasAttribute('aria-labelledby') && creationImageLabel.test(controlLabel(el)))
+  function pinRegions(readMedia = false) {
     const dialogs = find(document.body, dialogSelector).filter(shown)
     const edits = dialogs.filter(
       (dlg) =>
         dlg.querySelector(editMarker) ||
-        (/^(?:edit pin|编辑\s*pin\s*图|編輯\s*pin\s*圖)$/iu.test(controlLabel(dlg)) &&
-          !!dlg.querySelector(textControl)),
+        (editPinLabel.test(controlLabel(dlg)) && !!dlg.querySelector(textControl)),
     )
     if (!edits.length && dialogs.length === 1) {
       const dialog = dialogs[0]!
@@ -564,6 +689,22 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         (available('destination') || available('altText'))
       )
         edits.push(dialog)
+    }
+    // The design overlay can contain only the image and layer controls.
+    // This exception is for a read-only preview. It cannot bind a selection
+    // or borrow fields, upload notices or a draft ID from the form behind it.
+    let design = false
+    if (readMedia && creating && !edits.length && dialogs.length === 1) {
+      const dialog = dialogs[0]!
+      if (
+        inPinEditor(dialog, document.body, false) &&
+        findControls(dialog, 'img[alt],[aria-label],[aria-labelledby]').some(
+          (el) => creationImage(el) && inPinEditor(el, dialog, false) && displayedImage(el),
+        )
+      ) {
+        edits.push(dialog)
+        design = true
+      }
     }
     const view = creating ? 'create' : edits.length ? 'edit' : 'detail'
     const liveDraft = (el: HTMLElement) => shown(el) && inPinEditor(el, document.body, false)
@@ -579,7 +720,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (creating) roots.push(document.body)
       else roots.push(...find(document.body, '[data-test-id="closeup-body"]').filter(shown))
     }
-    return { dialogs, edits, view, roots } as const
+    return { dialogs, edits, view, roots, design } as const
   }
   const pinQuery = (key: string) =>
     /^(?:sent|sender|utm_(?:source|medium|campaign|content|term))$/.test(key)
@@ -646,7 +787,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   const xRow = xSwitch + ',[data-testid="UserCell"],[data-account]'
   const xCandidates =
     xSwitch + ',:is(' + xMenu + ') :is(' + xRow + '),:is(' + xList + ') > :is(div,li,button)'
-  const controlTarget = x ? actionTarget + ',' + xCandidates : actionTarget
+  const controlTarget = (x ? actionTarget + ',' + xCandidates : actionTarget) + ',.xterm,' + codeWidgets
   function xHandle(el: HTMLElement) {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
     const handles = new Set<string>()
@@ -686,7 +827,618 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (el.closest('form,a[href],:disabled,[aria-busy="true"]')) return false
     return xHandle(el) || false
   }
+  // These editors keep the actual document in a model. A tiny, often
+  // transparent textarea only routes keyboard input to that model.
+  function codeEditor(root: HTMLElement) {
+    const kind = root.matches('.CodeMirror')
+      ? 'codemirror'
+      : root.matches('.monaco-editor')
+        ? 'monaco'
+        : 'ace'
+    const [inputSelector, layerSelector, line] =
+      kind === 'codemirror'
+        ? ['textarea', '.CodeMirror-code', '.CodeMirror-line']
+        : kind === 'monaco'
+          ? ['textarea.inputarea', '.view-lines', '.view-line']
+          : ['textarea.ace_text-input', '.ace_text-layer', '.ace_line']
+    const inputs = root.querySelectorAll<HTMLTextAreaElement>(inputSelector)
+    const layers = root.querySelectorAll<HTMLElement>(layerSelector)
+    const sink = inputs[0],
+      layer = layers[0]
+    if (
+      !sink ||
+      !layer ||
+      inputs.length !== 1 ||
+      layers.length !== 1 ||
+      sink.closest(codeWidgets) !== root ||
+      layer.closest(codeWidgets) !== root ||
+      sink.matches(':disabled,[hidden],[readonly],[aria-readonly=true]') ||
+      sink.closest('[inert],[aria-disabled=true]') ||
+      root.matches('.readonly,.ace_read-only,[aria-readonly=true]') ||
+      !visible(root) ||
+      !visible(layer, '[hidden],[inert],script,style,template')
+    )
+      return
+    const prev = root.previousElementSibling
+    const source =
+      kind === 'codemirror' && prev instanceof HTMLTextAreaElement && !visible(prev) ? prev : undefined
+    const parent = root.parentElement
+    const adjacent =
+      prev?.matches('label,legend') && visible(prev as HTMLElement) ? labelText(prev) : undefined
+    const label =
+      root.getAttribute('aria-label') ||
+      (root.hasAttribute('aria-labelledby') && controlLabel(root, 'textbox', 'Code editor')) ||
+      (source && controlLabel(source, '', '')) ||
+      (parent?.querySelectorAll(codeWidgets).length === 1 && parent.getAttribute('aria-label')) ||
+      adjacent ||
+      (kind !== 'ace' && controlLabel(sink)) ||
+      'Code editor'
+    return { root, layer, sink, line, kind, label, source }
+  }
+  type CodeEditor = NonNullable<ReturnType<typeof codeEditor>>
+  // Keep whitespace that innerText drops in terminal cells and highlighted
+  // syntax. Never read nested controls, concealed text or injected markup.
+  function readableLine(row: HTMLElement) {
+    if (
+      row.querySelector(
+        'input,select,textarea,button,[contenteditable],[hidden],[inert],script,style,template,[aria-hidden="true"]',
+      )
+    )
+      return false
+    for (const part of row.querySelectorAll('*')) {
+      if (
+        part.childNodes.length &&
+        part.checkVisibility &&
+        !part.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+      )
+        return false
+    }
+    return true
+  }
+  function modelText(model: CodeEditor) {
+    // Compare the rendered lines, never the helper's current selection.
+    const rows = model.layer.querySelectorAll<HTMLElement>(model.line)
+    if (
+      !rows.length ||
+      model.root.querySelector('.CodeMirror-foldmarker,.ace_fold,.view-overlays .folded')
+    )
+      return
+    // A virtualized viewport can contain the exact requested prefix.
+    // The backing scroller or spacer still represents the whole document.
+    const first = rows[0]!,
+      last = rows[rows.length - 1]!
+    if (model.kind === 'codemirror') {
+      const size = model.layer.closest<HTMLElement>('.CodeMirror-sizer')
+      const lines = model.layer.closest<HTMLElement>('.CodeMirror-lines')
+      if (size && lines && size.offsetHeight > lines.offsetHeight + 1) return
+    } else if (model.kind === 'monaco') {
+      const viewport = model.layer.closest<HTMLElement>('.monaco-scrollable-element')
+      const end = last.offsetTop + last.offsetHeight
+      // Default Monaco adds one viewport minus a line to the document.
+      if (
+        first.offsetTop > 0 ||
+        (viewport &&
+          model.layer.offsetHeight > end + 1 &&
+          (end >= viewport.clientHeight ||
+            model.layer.offsetHeight > end + viewport.clientHeight - first.offsetHeight + 1))
+      )
+        return
+    } else {
+      const spacer = model.root.querySelector<HTMLElement>('.ace_scrollbar-v > :first-child')
+      if (
+        first.offsetTop > 0 ||
+        (spacer && parseFloat(spacer.style.height) > last.offsetTop + last.offsetHeight + 1)
+      )
+        return
+    }
+    const result: string[] = []
+    for (const row of rows) {
+      if (!visible(row, '[hidden],[inert],script,style,template') || !readableLine(row)) return
+      result.push(row.textContent.replaceAll('\u00a0', ' ').replace(/^\u200b$/u, ''))
+    }
+    return result.join('\n')
+  }
+  function sameModel(entry: Entry) {
+    components.clear()
+    const old = entry.model,
+      live = description(entry.element)
+    return (
+      !!old &&
+      entry.account !== null &&
+      entry.account === activeOwner() &&
+      live?.signature === entry.signature &&
+      live.model?.sink === old.sink &&
+      live.model.layer === old.layer &&
+      live.model.source === old.source &&
+      sameDialog(entry)
+    )
+  }
+  async function fillModel(entry: Entry, href: string): Promise<PageOutput> {
+    const model = entry.model,
+      value = input.value?.replace(/\r\n?/g, '\n')
+    if (
+      !model ||
+      input.mode !== 'fill' ||
+      input.commit ||
+      input.expected ||
+      value === undefined ||
+      typeof ClipboardEvent !== 'function' ||
+      typeof DataTransfer !== 'function'
+    )
+      return { ok: false, code: 'blocked' }
+    const { root, sink, layer } = model
+    const current = () => {
+      if (
+        href !== location.href ||
+        !sameModel(entry) ||
+        root.ownerDocument !== document ||
+        root.closest('[aria-busy=true]') ||
+        (input.deadline !== undefined && Date.now() >= input.deadline)
+      )
+        return
+      const b = box(root)
+      return b && editableHit(root, b) ? b : undefined
+    }
+    const focused = () => (sink.getRootNode() as Document | ShadowRoot).activeElement === sink
+    const allowed = async () => !recheckOwnership || (await checkAccess()) === true
+    if (!current()) root.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' })
+    const target = current()
+    if (!target) return { ok: false, code: 'blocked' }
+    const before = modelText(model)
+    HTMLElement.prototype.focus.call(sink, { preventScroll: true })
+    if (recheckOwnership) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    if (!(await allowed())) return { ok: false, code: 'scope' }
+    if (!focused() || !current() || before !== modelText(model)) return { ok: false, code: 'stale' }
+    // A synthetic shortcut has no browser default. Only proceed when the
+    // editor consumed Select All. Never overwrite its DOM or its input sink.
+    const key = {
+      key: 'a',
+      code: 'KeyA',
+      metaKey: true,
+      keyCode: 65,
+      which: 65,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    }
+    const handled = !sink.dispatchEvent(new KeyboardEvent('keydown', key))
+    if (!focused() || !current()) return { ok: false, code: 'stale' }
+    sink.dispatchEvent(new KeyboardEvent('keyup', key))
+    if (!handled) return { ok: false, code: 'blocked' }
+    if (!(await allowed())) return { ok: false, code: 'scope' }
+    if (!focused() || !current() || before !== modelText(model)) return { ok: false, code: 'stale' }
+    if (value) {
+      const data = new DataTransfer()
+      data.setData('text/plain', value)
+      sink.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        }),
+      )
+    } else {
+      // Pasting an empty string is a no-op in many code editors.
+      const del = {
+        key: 'Backspace',
+        code: 'Backspace',
+        keyCode: 8,
+        which: 8,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      }
+      sink.dispatchEvent(new KeyboardEvent('keydown', del))
+      if (focused() && current()) sink.dispatchEvent(new KeyboardEvent('keyup', del))
+    }
+    // Monaco queues its paint. Wait solely for a model update or the
+    // injection deadline. Never replay a paste that the app may have handled.
+    if (recheckOwnership && input.deadline && current() && modelText(model) !== value) {
+      const left = input.deadline - Date.now()
+      if (left > 0)
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            observer.disconnect()
+            clearTimeout(timer)
+            resolve()
+          }
+          const observer = new MutationObserver(() => {
+            if (!current() || modelText(model) === value) done()
+          })
+          const timer = setTimeout(done, left)
+          observer.observe(layer, { childList: true, subtree: true, characterData: true })
+        })
+    }
+    if (!(await allowed())) return { ok: false, code: 'scope' }
+    if (focused() && current()) HTMLElement.prototype.blur.call(sink)
+    if (recheckOwnership) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    if (!(await allowed())) return { ok: false, code: 'scope' }
+    return current() &&
+      modelText(model) === value &&
+      !root.matches('[aria-invalid=true]') &&
+      !sink.matches('[aria-invalid=true]')
+      ? { ok: true, target }
+      : { ok: false, code: 'unconfirmed' }
+  }
+
+  // xterm's textarea is a transient keyboard sink. It is never the transcript,
+  // an ordinary text field, or a target for a click selected from the page.
+  function terminalFor(root: HTMLElement) {
+    if (
+      !root.matches('.xterm') ||
+      !visible(root) ||
+      root.querySelector('.xterm') ||
+      root.closest('a[href],button,form,[contenteditable="true"]') ||
+      !root.querySelector(':scope > .xterm-viewport')
+    )
+      return
+    const screens = root.querySelectorAll<HTMLElement>(
+      ':scope > .xterm-screen,:scope > .xterm-scrollable-element > .xterm-screen',
+    )
+    const screen = screens[0]
+    const inputs = root.querySelectorAll<HTMLTextAreaElement>('textarea.xterm-helper-textarea')
+    const sink = inputs[0]
+    if (
+      screens.length !== 1 ||
+      !screen ||
+      !visible(screen) ||
+      inputs.length !== 1 ||
+      !sink ||
+      !screen.querySelector(':scope > .xterm-helpers > textarea.xterm-helper-textarea') ||
+      sink.form ||
+      sink.matches('[hidden],:disabled') ||
+      sink.closest('[inert]')
+    )
+      return
+    const render = screen.querySelectorAll<HTMLElement>(
+      ':scope > .xterm-rows,:scope > canvas.xterm-text-layer,:scope > canvas:not([class]),:scope > canvas[class=""]',
+    )
+    const layer = render[0]
+    if (
+      render.length !== 1 ||
+      !layer ||
+      (layer instanceof HTMLCanvasElement &&
+        !layer.matches('.xterm-text-layer') &&
+        !screen.querySelector(':scope > canvas.xterm-link-layer'))
+    )
+      return
+    const trees = root.querySelectorAll<HTMLElement>(
+      ':scope > .xterm-accessibility > .xterm-accessibility-tree[role="list"]',
+    )
+    if (trees.length > 1) return
+    const tree = trees[0]
+    const panel = root.closest('[data-session-id],[data-terminal-id],[role="tabpanel"]')
+    const session = [
+      panel?.id,
+      panel?.getAttribute('data-session-id'),
+      panel?.getAttribute('data-terminal-id'),
+      root.getAttribute('data-session-id'),
+      root.getAttribute('data-terminal-id'),
+    ]
+    return { root, screen, sink, layer, tree, panel, session }
+  }
+  type Terminal = NonNullable<ReturnType<typeof terminalFor>>
+  function terminalBounds(entry: Entry) {
+    const old = entry.terminal
+    if (
+      !old ||
+      !sameDialog(entry) ||
+      old.root.ownerDocument !== document ||
+      old.root.closest('[aria-busy="true"],[aria-disabled="true"]') ||
+      entry.account === null ||
+      entry.account !== activeOwner()
+    )
+      return
+    const term = terminalFor(entry.element)
+    if (
+      !term ||
+      term.sink !== old.sink ||
+      term.screen !== old.screen ||
+      term.layer !== old.layer ||
+      term.panel !== old.panel ||
+      term.tree !== old.tree ||
+      description(entry.element)?.signature !== entry.signature
+    )
+      return
+    const bounds = box(term.screen)
+    return bounds && hitTest(term.root, bounds) ? bounds : undefined
+  }
+  function terminalCanvas(canvas: HTMLCanvasElement, frame?: ImageBitmap): TerminalFrame | undefined {
+    // One bit per pixel fits in the authenticated 256 KiB native frame.
+    // No tab or screen capture, page-world script, external URL or disk.
+    const r = canvas.getBoundingClientRect()
+    const w = canvas.width,
+      h = canvas.height
+    if (
+      !w ||
+      !h ||
+      !visible(canvas, hidden) ||
+      !r.width ||
+      !r.height ||
+      (frame && (frame.width !== w || frame.height !== h))
+    )
+      return
+    const sx = Math.max(0, Math.ceil((-r.left * w) / r.width))
+    const sy = Math.max(0, Math.ceil((-r.top * h) / r.height))
+    const sw = Math.min(w, Math.floor(((innerWidth - r.left) * w) / r.width)) - sx
+    const sh = Math.min(h, Math.floor(((innerHeight - r.top) * h) / r.height)) - sy
+    if (sw < 1 || sh < 1) return
+    const scale = Math.min(1, 2048 / sw, 2048 / sh, Math.sqrt(1310720 / (sw * sh)))
+    const columns = Math.floor(sw * scale),
+      rows = Math.floor(sh * scale)
+    if (!columns || !rows) return
+    try {
+      const ctx = new OffscreenCanvas(columns, rows).getContext('2d', { willReadFrequently: true })
+      if (!ctx) return
+      ctx.drawImage(frame ?? canvas, sx, sy, sw, sh, 0, 0, columns, rows)
+      const rgba = ctx.getImageData(0, 0, columns, rows).data
+      // Estimate a background per scanline from a small color histogram.
+      // This works for both dark and light themes, including colored prompts.
+      const packed = new Uint8Array(Math.ceil((rows * columns) / 8))
+      const frequency = new Uint16Array(4096)
+      let ink = 0
+      for (let y = 0; y < rows; y++) {
+        if (input.deadline !== undefined && Date.now() >= input.deadline) return
+        let mode = 0,
+          bg = 4 * y * columns
+        frequency.fill(0)
+        for (let x = 0; x < columns; x++) {
+          const p = (y * columns + x) * 4
+          const bucket = ((rgba[p]! >> 4) << 8) | ((rgba[p + 1]! >> 4) << 4) | (rgba[p + 2]! >> 4)
+          const n = frequency[bucket]! + 1
+          frequency[bucket] = n
+          if (n > mode) {
+            mode = n
+            bg = p
+          }
+        }
+        for (let x = 0; x < columns; x++) {
+          const idx = y * columns + x,
+            p = idx * 4
+          const distance = Math.max(
+            Math.abs(rgba[p]! - rgba[bg]!),
+            Math.abs(rgba[p + 1]! - rgba[bg + 1]!),
+            Math.abs(rgba[p + 2]! - rgba[bg + 2]!),
+            Math.abs(rgba[p + 3]! - rgba[bg + 3]!),
+          )
+          if (distance < 60 || !rgba[p + 3]) continue
+          ink++
+          packed[idx >> 3] = packed[idx >> 3]! | (1 << (idx & 7))
+        }
+      }
+      if (!ink) return
+      let raw = ''
+      for (let i = 0; i < packed.length; i += 8192)
+        raw += String.fromCharCode(...packed.subarray(i, i + 8192))
+      return {
+        source: 'canvas',
+        width: columns,
+        height: rows,
+        bits: btoa(raw),
+        truncated: sw !== w || sh !== h,
+      }
+    } catch {
+      return
+    }
+  }
+  // A non-preserved WebGL buffer is normally blank after compositing. On
+  // explicit request only, take one natural repaint of the same canvas.
+  // No page input, redraw, tab capture, recorder or continuous frame rate.
+  async function terminalRepaint(entry: Entry, cache: Cache): Promise<PageOutput> {
+    const canvas = entry.terminal?.layer
+    const unavailable: PageOutput = { ok: false, code: 'terminal_unavailable' }
+    if (
+      !(canvas instanceof HTMLCanvasElement) ||
+      canvas.className ||
+      typeof ImageCapture !== 'function' ||
+      !visible(canvas, hidden) ||
+      !box(canvas) ||
+      !input.deadline ||
+      !recheckOwnership
+    )
+      return unavailable
+    // Keep half the injection budget for ownership checks and pixel packing.
+    const remaining = Math.floor((input.deadline - Date.now()) / 2)
+    if (remaining <= 0) return unavailable
+    let stream: MediaStream | undefined, timer: ReturnType<typeof setTimeout> | undefined
+    let bitmap: ImageBitmap | undefined,
+      closed = false
+    try {
+      stream = canvas.captureStream(0)
+      const track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined
+      if (!track) return unavailable
+      const capture = new ImageCapture(track) as ImageCapture & {
+        grabFrame?: () => Promise<ImageBitmap>
+      }
+      if (typeof capture.grabFrame !== 'function') return unavailable
+      const waiting = capture.grabFrame().then((image) => {
+        if (!closed) return image
+        image.close()
+        return undefined
+      })
+      track.requestFrame()
+      bitmap = await Promise.race([
+        waiting,
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(resolve, remaining)
+        }),
+      ])
+      if (!bitmap || Date.now() >= input.deadline) return unavailable
+      track.stop()
+      if ((await checkAccess()) !== true) return { ok: false, code: 'scope' }
+      components.clear()
+      if (cache !== isolated.__tabnipView || location.href !== cache.href || !terminalBounds(entry))
+        return { ok: false, code: 'stale' }
+      const terminalFrame = terminalCanvas(canvas, bitmap)
+      return terminalFrame ? { ok: true, terminalFrame } : unavailable
+    } catch {
+      return unavailable
+    } finally {
+      closed = true
+      clearTimeout(timer)
+      bitmap?.close()
+      stream?.getTracks().forEach((track) => track.stop())
+    }
+  }
+  function terminalOutput(term: Terminal): TerminalFrame | undefined {
+    const { layer, tree, screen } = term
+    if (
+      !(layer instanceof HTMLCanvasElement) &&
+      !visible(layer, '[hidden],[inert],script,style,template')
+    )
+      return
+    const rows = layer instanceof HTMLCanvasElement ? tree : layer
+    if (rows && !rows.closest('[hidden],[inert]')) {
+      const lines: string[] = []
+      const area = screen.getBoundingClientRect()
+      let truncated = false,
+        total = 0
+      for (const row of rows.children) {
+        if (
+          !(row instanceof HTMLElement) ||
+          row.hidden ||
+          row.matches('[aria-hidden="true"]') ||
+          (rows === tree && !row.matches('[role="listitem"]')) ||
+          row.querySelector('input,select,textarea,script,style,[contenteditable]')
+        )
+          continue
+        if (rows !== tree) {
+          const rect = row.getBoundingClientRect()
+          if (rect.bottom <= Math.max(0, area.top) || rect.top >= Math.min(innerHeight, area.bottom)) {
+            truncated = true
+            continue
+          }
+          if (!visible(row, '[hidden],[inert],script,style,template')) continue
+        }
+        // xterm 4 renders a space as an individual, empty-looking span.
+        // innerText drops these and can change the meaning of a command.
+        if (!readableLine(row)) {
+          truncated = true
+          continue
+        }
+        const raw = row.textContent.replaceAll('\u00a0', ' ').trimEnd()
+        const clean = mask(raw)
+        const line = clean === raw.trim().replace(/\s+/gu, ' ') ? raw : clean
+        total += line.length + 1
+        if (total > 12000) {
+          truncated = true
+          break
+        }
+        lines.push(line)
+      }
+      const text = lines.join('\n').trimEnd()
+      if (text.trim()) return { source: rows === tree ? 'accessibility' : 'rows', text, truncated }
+    }
+    return
+  }
+  // xterm schedules its accessibility tree separately. In a background
+  // tab even a painted canvas may still have empty list items. Give that
+  // same tree one chance to paint before transcribing the pixels.
+  async function terminalPending(entry: Entry, cache: Cache): Promise<PageOutput> {
+    const term = entry.terminal!
+    const { layer, tree } = term
+    const rows = layer instanceof HTMLCanvasElement ? tree : layer
+    if (recheckOwnership && rows && input.deadline) {
+      const remaining = Math.floor((input.deadline - Date.now()) / 2)
+      if (remaining > 0)
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            observer.disconnect()
+            clearTimeout(timer)
+            resolve()
+          }
+          const observer = new MutationObserver(done)
+          const timer = setTimeout(done, remaining)
+          observer.observe(rows, { subtree: true, characterData: true, childList: true })
+        })
+      if ((await checkAccess()) !== true) return { ok: false, code: 'scope' }
+      components.clear()
+      if (
+        cache !== isolated.__tabnipView ||
+        location.href !== cache.href ||
+        Date.now() >= input.deadline ||
+        !terminalBounds(entry)
+      )
+        return { ok: false, code: 'stale' }
+      const terminalFrame = terminalOutput(term)
+      if (terminalFrame) return { ok: true, terminalFrame }
+    }
+    const frame = layer instanceof HTMLCanvasElement ? terminalCanvas(layer) : undefined
+    return frame ? { ok: true, terminalFrame: frame } : terminalRepaint(entry, cache)
+  }
+  function terminalInput(entry: Entry, href: string): PageOutput | Promise<PageOutput> {
+    const term = entry.terminal
+    const enter = input.mode === 'enter'
+    const value = input.value
+    if (
+      !term ||
+      input.expected ||
+      input.commit ||
+      input.submission ||
+      (enter
+        ? value !== undefined
+        : input.mode !== 'fill' || !value || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value))
+    )
+      return { ok: false, code: 'blocked' }
+    const { sink, screen } = term
+    const valid = () => {
+      components.clear()
+      if (
+        href !== location.href ||
+        sink.readOnly ||
+        sink.closest('[aria-readonly="true"]') ||
+        screen.querySelector('.composition-view.active') ||
+        (input.deadline !== undefined && Date.now() >= input.deadline)
+      )
+        return
+      return terminalBounds(entry)
+    }
+    if (!box(screen))
+      screen.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' })
+    if (!valid()) return { ok: false, code: 'stale' }
+    HTMLElement.prototype.focus.call(sink, { preventScroll: true })
+    const dispatch = (): PageOutput => {
+      const target = valid()
+      const focused = () => (sink.getRootNode() as ShadowRoot | Document).activeElement === sink
+      if (!target || !focused()) return { ok: false, code: 'stale' }
+      if (enter) {
+        const key = {
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          which: 13,
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        }
+        sink.dispatchEvent(new KeyboardEvent('keydown', key))
+        if (valid() && focused()) sink.dispatchEvent(new KeyboardEvent('keyup', key))
+      } else {
+        if (typeof ClipboardEvent !== 'function' || typeof DataTransfer !== 'function')
+          return { ok: false, code: 'blocked' }
+        const clipboardData = new DataTransfer()
+        clipboardData.setData('text/plain', value!)
+        sink.dispatchEvent(
+          new ClipboardEvent('paste', {
+            clipboardData,
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+          }),
+        )
+      }
+      return { ok: true, target }
+    }
+    return recheckOwnership
+      ? checkAccess().then((ok): PageOutput => (ok === true ? dispatch() : { ok: false, code: 'scope' }))
+      : dispatch()
+  }
   function description(el: HTMLElement) {
+    const model = el.matches(codeWidgets) ? codeEditor(el) : undefined
+    if (!model && el.closest(codeWidgets)) return
+    const terminal = el.matches('.xterm') ? terminalFor(el) : undefined
+    if (!terminal && el.closest('.xterm,.xterm-helper-textarea')) return
     const file = el instanceof HTMLInputElement && el.type === 'file'
     const account = x ? xChoice(el) : undefined
     if (account === false) return
@@ -727,7 +1479,9 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     let caption: string | undefined
     let route: string | undefined
     let method: string | undefined
-    if (el instanceof HTMLInputElement) {
+    if (model) role = 'textbox'
+    else if (terminal) role = 'terminal'
+    else if (el instanceof HTMLInputElement) {
       if (el.type === 'hidden' || el.type === 'password') return
       if (file) role = 'file'
       else if (['submit', 'image', 'reset', 'button'].includes(el.type)) {
@@ -773,7 +1527,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         if (!route) return
       }
     }
-    const label = account ?? controlLabel(el, role, caption, pin?.pinField)
+    const label = model
+      ? model.label
+      : terminal
+        ? el.getAttribute('aria-label') || terminal.sink.getAttribute('aria-label') || 'Terminal'
+        : (account ?? controlLabel(el, role, caption, pin?.pinField))
     // Only the label is sent to the client. Bind a choice to its original
     // identity so that a replacement with the same text cannot inherit a ref.
     const choices =
@@ -781,6 +1539,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     return {
       role,
       label: clip(mask(label) || pin?.pinField || role, 96),
+      terminal,
+      model,
       accountSwitch: !!account,
       submitter: /^(?:submit|publish|post|send)$/iu.test(el.getAttribute('data-action') ?? '')
         ? (true as const)
@@ -799,6 +1559,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       signature: JSON.stringify([
         role,
         el.id,
+        terminal?.session,
+        model?.kind,
         account,
         pin?.pinField,
         el.getAttribute('name'),
@@ -841,19 +1603,18 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       return unavailable('redacted')
     return { status: 'value', value }
   }
-  const readText = (el: HTMLElement, detail = false): PinField => {
-    if (
-      /(?:passw(?:or)?d|passcode|(?:^|\W)(?:otp|cvv|cvc)(?:\W|$)|(?:one.time|security|verification).?code|secret|token|api.?key|cc-(?:number|csc)|密码|验证码|密钥)/iu.test(
-        [
-          el.id,
-          el.getAttribute('name'),
-          el.getAttribute('aria-label'),
-          el.getAttribute('autocomplete'),
-          !detail && controlLabel(el),
-        ].join(' '),
-      )
+  const sensitiveField = (el: HTMLElement, label: string | false = '') =>
+    /(?:passw(?:or)?d|passcode|(?:^|\W)(?:otp|cvv|cvc)(?:\W|$)|(?:one.time|security|verification).?code|secret|token|api.?key|cc-(?:number|csc)|密码|验证码|密钥)/iu.test(
+      [
+        el.id,
+        el.getAttribute('name'),
+        el.getAttribute('aria-label'),
+        el.getAttribute('autocomplete'),
+        label,
+      ].join(' '),
     )
-      return unavailable('redacted')
+  const readText = (el: HTMLElement, detail = false): PinField => {
+    if (sensitiveField(el, !detail && controlLabel(el))) return unavailable('redacted')
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (el instanceof HTMLInputElement && !['text', 'search'].includes(el.type))
         return unavailable('unsupported')
@@ -1197,7 +1958,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   // reads, mix editor and detail evidence, or inspect recommendation cards.
   function readPin(currentUrl?: string, parsing = false): PageOutput {
     if (!pinterest || (!currentUrl && !creating)) return { ok: false, code: 'not_pin' }
-    const { dialogs, edits, view, roots } = pinRegions()
+    const { dialogs, edits, view, roots, design } = pinRegions(true)
     // Do not read an editor or choose between still-mounting regions early.
     if (parsing && (dialogs.length || view !== 'detail' || roots.length !== 1))
       return { ok: false, code: 'pin_unavailable', currentUrl }
@@ -1434,7 +2195,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           }
     }
     const readInput = pinInputs(root)
-    const media = creating ? pinAsset(root) : undefined
+    const media = creating ? pinAsset(root, design) : undefined
     if (media && input.inspect && input.view) {
       const draft = media.draftKey
       const prior = isolated.__tabnipDraft
@@ -1492,6 +2253,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       ok: true,
       ...(currentUrl ? { currentUrl } : {}),
       pin,
+      ...(media?.pinObject ? { pinObject: media.pinObject } : {}),
       ...(expanded ? { expanded } : {}),
       ...(media?.loading ? { assetLoading: true } : {}),
       ...(media?.settling ? { assetSettling: true } : {}),
@@ -1630,7 +2392,23 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
 
   // An image picker, alt text or an "Uploaded image" button alone is not
   // proof of an upload. Inspect only the draft's own decoded preview.
-  function pinAsset(root: HTMLElement) {
+  function pinAsset(
+    root: HTMLElement,
+    design = false,
+  ): {
+    root: HTMLElement
+    draftKey: string
+    asset: NonNullable<PinReceipt['asset']>
+    pinObject?: PageOutput['pinObject']
+    failedId?: string
+    picker?: HTMLElement
+    loading: boolean
+    settling: boolean
+    singleImage: boolean
+    images: number
+    completed: number
+    occupied: boolean
+  } {
     // Older restored drafts omit the draft wrapper. Only narrow the media
     // search when one editor owns both named fields, never the whole feed.
     if (root === document.body) {
@@ -1650,7 +2428,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         (el) =>
           dialogOf(el) === dialogOf(root) &&
           inPinEditor(el, root, false) &&
-          !closest(el, 'article,[role="menu"],[role="listbox"],' + editor),
+          !closest(
+            el,
+            'article,[role="menu"],[role="listbox"],[data-grid-item],[data-test-id*="related" i],[data-test-id*="recommend" i],' +
+              editor,
+          ),
       )
     const pickers = here('input[type="file"]')
     const picker = pickers.length === 1 ? pickers[0] : undefined
@@ -1658,6 +2440,17 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       /^(?:(?:uploaded|edit) (?:image|photo)|(?:pin |image )?preview|pin image|已上传的?图片|已上傳的?圖片|编辑图片|編輯圖片|图片预览|圖片預覽|预览|預覽)$/iu
     const previewRegion =
       '[data-test-id="pin-draft-image"],[data-test-id="media-preview"],[data-test-id="uploaded-image"],[data-test-id="pin-image-preview"],[data-test-id="pin-draft-media"],[data-test-id="story-pin-media"],[data-test-id="story-pin-image"],[data-test-id="pin-builder-image"]'
+    const uploadLabel = /^(?:upload (?:an? )?(?:image|photo)|上传(?:图片|照片)|上傳(?:圖片|相片))$/iu
+    const buttons = here('button,[role="button"]')
+      .filter(shown)
+      .map((el) => ({ el, label: controlLabel(el) }))
+    const edits = buttons.filter(({ label }) => editPinLabel.test(label))
+    const uploads = buttons.filter(({ label }) => uploadLabel.test(label))
+    const pair =
+      root !== document.body && edits.length === 1 && uploads.length === 1
+        ? [edits[0]!.el, uploads[0]!.el]
+        : []
+    const owned = new Set<HTMLElement>()
     const images = here('img').filter((el) => {
       if (
         !(el instanceof HTMLImageElement) ||
@@ -1668,13 +2461,31 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       )
         return false
       const button = closest(el, 'button,[role="button"]')
+      const label = button instanceof HTMLElement ? controlLabel(button) : ''
+      // The layer list can repeat the original alt text on every thumbnail.
+      // Ignore actual layer controls, not independent images on the canvas.
+      if (/^(?:layer\s*\d+|[图圖][层層]\s*\d+|第\s*\d+\s*[层層])$/iu.test(label)) return false
+      const frame =
+        el.parentElement && closest(el.parentElement, '[role="img"],[aria-label],[aria-labelledby]')
+      const forPin =
+        creationImage(el) ||
+        creationImageLabel.test(label) ||
+        (frame instanceof HTMLElement && frame !== root && creationImage(frame))
+      // Either half of the upload/edit pair can contain the image. An
+      // empty action next to an unrelated picture is never sufficient.
+      const inPicker =
+        pair.some((action) => action === button) && pair.every((action) => formOf(action) === formOf(el))
       if (
+        forPin ||
+        inPicker ||
         closest(el, previewRegion) ||
         imageLabel.test(el.alt) ||
         imageLabel.test(el.getAttribute('aria-label') ?? '') ||
-        (button instanceof HTMLElement && imageLabel.test(controlLabel(button)))
-      )
+        imageLabel.test(label)
+      ) {
+        if (!design || forPin) owned.add(el)
         return true
+      }
       // A restored draft may render a plain CDN picture next to the editor
       // and omit the picker and its upload button entirely.
       return !button && !!pinImageId(el) && root !== document.body
@@ -1703,12 +2514,28 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const mixedForms = new Set([...pickers, ...visible, ...alerts].map(formOf)).size > 1
     const ambiguous = mixedForms || pickers.length > 1 || visible.length > 1 || (failed && !!completed)
     let asset: NonNullable<PinReceipt['asset']> = { status: 'unknown' }
+    let pinObject: PageOutput['pinObject']
     if (!busy && !ambiguous) {
       if (failed) asset = { status: 'failed' }
-      else if (decodedImage(img)) {
+      else if (decodedImage(img) && (!design || owned.has(img))) {
         const id = pinImageId(img)
+        let bound = !!id && owned.has(img) && !design && root !== document.body
+        // A fresh ID can arrive before the confirmation. Keep the first
+        // object with its selection, even when the site later reuses the
+        // same <img> and switches to a different canonical resource.
+        const proof = isolated.__tabnipUpload
+        const prior = proof?.before.pin
+        if (
+          proof?.imageName &&
+          prior &&
+          (!proof.recovered || proof.view === (input.pinView ?? input.view)) &&
+          !proof.rejected
+        ) {
+          if (bound && id) pinObject = selectedPinObject(proof, root, img, picker, id)
+          bound = !!pinObject && (!prior.completed || !!proof.previousCompletionGone)
+        }
         asset = {
-          status: id && completed === 1 ? 'uploaded' : 'preview',
+          status: bound && completed === 1 ? 'uploaded' : 'preview',
           width: img.naturalWidth,
           height: img.naturalHeight,
           ...(id ? { id } : {}),
@@ -1717,7 +2544,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
     const saved =
       !!root.getAttribute('data-draft-id') ||
-      messages.some((s) => /^(?:draft saved|草稿已保存|已保存草稿|草稿已儲存)[.!。！]?$/iu.test(s))
+      messages.some((s) =>
+        /^(?:draft saved|changes saved|草稿已保存|已保存草稿|草稿已儲存|更改已保存|變更已儲存)[.!。！]?$/iu.test(
+          s,
+        ),
+      )
     const mounting =
       !visible.length &&
       here(previewRegion).some((el) => shown(el) && (closest(el, '[aria-busy="true"]') || saved))
@@ -1725,6 +2556,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       root,
       draftKey: draftKeyOf(root),
       asset,
+      pinObject,
+      failedId: failed && decodedImage(img) ? pinImageId(img) : undefined,
       picker,
       // readyState describes the document, not a lazily restored preview.
       loading:
@@ -1733,7 +2566,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         (mounting ||
           !!busy ||
           (img instanceof HTMLImageElement && (!img.complete || (!img.currentSrc && !img.src)))),
-      settling: asset.status === 'unknown' && !ambiguous && !images.length && saved,
+      settling:
+        asset.status === 'unknown' && !ambiguous && !decodedImage(img) && (saved || !!pair.length),
       singleImage:
         picker instanceof HTMLInputElement &&
         !picker.multiple &&
@@ -1746,6 +2580,51 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       completed,
       occupied: !!(images.length || failed || completed || busy || mounting || ambiguous),
     }
+  }
+
+  function selectedFiles(proof: UploadProof) {
+    const live = proof.picker.files
+    if (
+      !live ||
+      (live.length &&
+        (live.length !== proof.files.length || proof.files.some((file, i) => file.deref() !== live[i])))
+    )
+      return undefined
+    return live
+  }
+
+  function selectedPinObject(
+    proof: UploadProof,
+    root: HTMLElement,
+    img: HTMLImageElement,
+    picker: HTMLElement | undefined,
+    id: string,
+  ): PageOutput['pinObject'] {
+    const prior = proof.before.pin
+    const owner = activeOwner()
+    if (
+      !prior ||
+      prior.root !== root ||
+      prior.draftKey !== draftKeyOf(root) ||
+      proof.href !== location.href ||
+      owner === null ||
+      proof.before.account !== owner ||
+      !selectedFiles(proof) ||
+      proof.picker.ownerDocument !== document ||
+      proof.picker.type !== 'file' ||
+      !sameEditor(img, proof) ||
+      prior.picker !== proof.picker ||
+      (picker !== proof.picker && (picker || proof.picker.isConnected || proof.draft !== root))
+    )
+      return
+    const previous = prior.asset
+    if (
+      prior.images &&
+      (prior.images !== 1 || !('id' in previous) || !previous.id || previous.id === id)
+    )
+      return
+    proof.pinObject ??= id
+    return proof.pinObject === id ? { view: proof.view, id } : undefined
   }
 
   function draftAsset() {
@@ -1779,13 +2658,14 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       (draft.picker instanceof HTMLInputElement && draft.picker.files?.length)
     )
       return pending
-    if (!id || !/^[\w-]{1,128}$/.test(id) || !crypto.subtle) return pending
     const account = activeOwner()
-    if (account === null) return pending
+    if (account === null) return picker ? { ok: false, code: 'stale' } : pending
+    // Keep the empty-picker guard even if this draft cannot survive a reload.
+    if (picker) isolated.__tabnipPinSelection = { view, account }
+    // A draft ID alone cannot bind an upload across signed-in accounts.
+    if (!id || !/^[\w-]{1,128}$/.test(id) || !crypto.subtle || !account?.trim()) return pending
     const href = location.href
-    const binding = new TextEncoder().encode(
-      JSON.stringify(account ? [view, href, id, account] : [view, href, id]),
-    )
+    const binding = new TextEncoder().encode(JSON.stringify([view, href, id, account]))
     const digest = await crypto.subtle.digest('SHA-256', binding)
     components.clear()
     const current = draftAsset()
@@ -1796,18 +2676,22 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       current.draftKey !== id ||
       current.picker !== draft.picker ||
       current.occupied !== draft.occupied ||
+      current.failedId !== draft.failedId ||
       JSON.stringify(current.asset) !== JSON.stringify(asset)
     )
       return picker ? { ok: false, code: 'stale' } : pending
     const pinDraft = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('')
-    if (picker) {
-      isolated.__tabnipPinSelection = { view, account }
-      return { ok: true, pinDraft }
-    }
+    if (picker) return { ok: true, pinDraft }
     if (pinDraft !== input.pinDraft) return pending
-    return asset.status === 'uploaded'
-      ? { ok: true, verified: 'uploaded', pinDraft }
-      : { ok: false, code: 'upload_failed', pinDraft }
+    if (asset.status === 'failed')
+      return {
+        ok: false,
+        code: 'upload_failed',
+        pinDraft,
+        ...(draft.failedId ? { pinObject: { view, id: draft.failedId } } : {}),
+      }
+    if (asset.status !== 'uploaded' || !asset.id) return pending
+    return { ok: true, verified: 'uploaded', pinDraft, pinObject: { view, id: asset.id } }
   }
 
   // A cleared picker no longer exposes a File. Compare the decoded content
@@ -1848,45 +2732,97 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
   }
 
-  function imageSignals(scoped: (selector: string) => HTMLElement[], before: boolean) {
+  function imageSignals(scoped: (selector: string) => HTMLElement[], before: boolean, name: string) {
     const attachments = '[data-testid="attachments"]'
     const regions = attachments + ',[data-testid="mediaPreview"],[data-testid="tweetPhoto"]'
+    const region = (el: HTMLElement) =>
+      closest(el, attachments) ?? closest(el, regions + ',figure,[role="group"]')
     const active = (el: HTMLElement) =>
       !closest(el, 'article,[data-testid="UserCell"],[data-testid*="avatar" i],' + omitEvidence) &&
       (before || (displayedImage(el) && !closest(el, '[aria-busy="true"]')))
-    const preview = /^(?:preview|(?:image|media|photo) preview|预览|預覽|图片预览|圖片預覽)$/iu
-    const controls = scoped('button,[role="button"]').filter(
-      (el) => active(el) && (before || !disabledSwitch(el)),
-    )
-    const buttons = (label: RegExp) => controls.filter((el) => label.test(controlLabel(el)))
-    const edits = buttons(
-      /^(?:edit(?: image| photo| media)?|编辑(?:图片|照片|媒体)?|編輯(?:圖片|相片|媒體)?)$/iu,
-    )
-    const removals = buttons(
-      /^(?:remove(?: image| photo| media)?|(?:移除|删除|刪除)(?:图片|圖片|照片|相片|媒体|媒體)?)$/iu,
-    )
-    const images = scoped('img').filter(
-      (el) =>
-        active(el) &&
-        (closest(el, regions + ',[aria-label="Preview" i],[aria-label="预览"],[aria-label="預覽"]') ||
-          preview.test(el.getAttribute('alt') ?? '') ||
-          preview.test(el.getAttribute('aria-label') ?? '')),
-    )
+    // Parse the whole accessible label. A filename is a literal, case-sensitive
+    // suffix, never a regex, a clipped ref label, or a substitute for pixel proof.
+    const edit = /^(?:edit(?: image| photo| media)?|编辑(?:图片|照片|媒体)?|編輯(?:圖片|相片|媒體)?)$/iu
+    const remove =
+      /^(?:remove(?: image| photo| media)?|(?:移除|删除|刪除)(?:图片|圖片|照片|相片|媒体|媒體)?)$/iu
+    const preview =
+      /^(?:preview|(?:image|media|photo) preview|预览|預覽|图片预览|圖片預覽|预览图片|預覽圖片)$/iu
+    const matches = (label: string, action: RegExp) => {
+      if (action.test(label)) return true
+      if (!name || !label.endsWith(name)) return false
+      const prefix = label.slice(0, -name.length)
+      if (!/[\s:：\p{Script=Han}]$/u.test(prefix)) return false
+      const verb = prefix
+        .trimEnd()
+        .replace(/[:：]$/u, '')
+        .trimEnd()
+      return action.test(verb) || (action === preview && /^preview of$/iu.test(verb))
+    }
+    const previewLabel = (label: string) =>
+      matches(label, preview) ||
+      (label.startsWith(name) && /^\s*的?\s*(?:预览|預覽)$/u.test(label.slice(name.length)))
+    const controls = scoped('button,[role="button"]')
+      .filter((el) => active(el) && (before || !disabledSwitch(el)))
+      .map((el) => ({ el, label: controlLabel(el) }))
+    const edits = controls.filter(({ label }) => matches(label, edit))
+    const removals = controls.filter(({ label }) => matches(label, remove))
+    let conflict = false
+    const images = scoped('img').filter((el) => {
+      if (!active(el)) return false
+      const labels = [
+        el.getAttribute('alt'),
+        el.getAttribute('aria-label'),
+        el.parentElement && closest(el.parentElement, '[aria-label]')?.getAttribute('aria-label'),
+      ].map((label) => label?.trim() ?? '')
+      // A contradictory filename vetoes a generic wrapper such as "Preview".
+      if (
+        labels.some(
+          (s) =>
+            s !== name &&
+            !previewLabel(s) &&
+            (imageFileLabel.test(s) ||
+              /^(?:(?:(?:image|media|photo) )?preview(?:\s|[:：])|预览|預覽)|的(?:预览|預覽)$/iu.test(
+                s,
+              )),
+        )
+      )
+        conflict = true
+      return !!closest(el, regions) || labels.some(previewLabel)
+    })
     const img = images.length === 1 ? images[0] : undefined
-    const group = img && closest(img, attachments)
+    const group = img && region(img)
+    const actions = [...edits, ...removals]
+    if (
+      group &&
+      controls.some(
+        (c) =>
+          region(c.el) === group &&
+          !actions.includes(c) &&
+          /^(?:(?:edit|remove)(?:\s|:)|编辑|編輯|移除|删除|刪除)/iu.test(c.label),
+      )
+    )
+      conflict = true
     const unique =
+      !conflict &&
       edits.length === 1 &&
       removals.length === 1 &&
-      [...edits, ...removals].every((el) => closest(el, attachments) === group)
+      actions.every(
+        ({ el, label }) => region(el) === group && (group || edit.test(label) || remove.test(label)),
+      )
     return {
-      existing: !!(images.length || edits.length || removals.length || buttons(preview).length),
+      existing: !!(
+        conflict ||
+        images.length ||
+        actions.length ||
+        controls.some(({ label }) => previewLabel(label))
+      ),
       photo: unique && decodedImage(img) ? img : undefined,
     }
   }
 
   // Only the original document compares file objects and editor identities.
   // Neither file metadata nor private draft URLs travel back to the worker.
-  function uploadSignals(proof: Proof, notice?: string, before = false, image = false) {
+  function uploadSignals(proof: Proof, notice?: string, before = false, imageName?: string) {
     const scoped = (selector: string) =>
       findControls(document.body, selector).filter((el) => sameEditor(el, proof))
     const visibleHere = (el: HTMLElement) => shown(el) && !closest(el, '[aria-busy="true"]')
@@ -1918,7 +2854,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     }
     const ids = new Set([...links].map((link) => link.slice(-11)))
     const videos =
-      x || image
+      x || imageName
         ? scoped('video').filter(
             (el) =>
               before ||
@@ -1946,7 +2882,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     return {
       pickers: scoped('input[type="file"]').length,
       pin: draftAsset(),
-      picture: image && !(pinterest && creating) ? imageSignals(scoped, before) : undefined,
+      picture:
+        imageName && !(pinterest && creating) ? imageSignals(scoped, before, imageName) : undefined,
       account: activeOwner(),
       busy: scoped('[role="progressbar"],progress,[aria-busy="true"]').some(
         (el) => shown(el) && !closest(el, 'article,' + omitEvidence),
@@ -1981,7 +2918,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const pending = { ok: true }
     if (
       !proof ||
-      proof.view !== input.view ||
+      proof.view !== (input.pinView ?? input.view) ||
       proof.files.length !== input.uploadCount ||
       proof.href !== location.href ||
       proof.picker.ownerDocument !== document ||
@@ -1989,30 +2926,25 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       (proof.draft && proof.draft.getAttribute('data-draft-id') !== proof.draftId)
     )
       return pending
-    const { picker, files, before } = proof
+    const { picker, before } = proof
     // An image composer may consume the picker entirely. A replacement picker
     // cannot inherit this selection, even in a draft with the same name.
     const consumed = !picker.isConnected
-    const pinImage = proof.image && pinterest && creating
+    const pinImage = proof.imageName && pinterest && creating
     if (
       consumed
         ? !input.resumeUpload ||
-          !proof.image ||
+          !proof.imageName ||
           (pinImage && (!proof.draftId || proof.draft !== before.pin?.root))
         : !sameEditor(picker, proof)
     )
       return pending
-    const live = picker.files
-    if (
-      !live ||
-      (live.length &&
-        (live.length !== files.length || files.some((file, i) => file.deref() !== live[i])))
-    )
-      return pending
+    const live = selectedFiles(proof)
+    if (!live) return pending
     const invalid =
       !consumed &&
       (picker.matches('[aria-invalid="true"]') || (live.length && picker.matches(':invalid')))
-    const now = uploadSignals(proof, proof.notice, false, proof.image)
+    const now = uploadSignals(proof, proof.notice, false, proof.imageName)
     if (
       now.pickers !== (consumed ? 0 : 1) ||
       before.pickers !== 1 ||
@@ -2030,7 +2962,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     if (now.busy || (now.failed && (now.complete || now.notice))) return pending
     // Standard form/dialog editors can expose the same preview evidence as
     // X. An image's exact pixels and its controls must belong to this editor.
-    if (proof.image && !pinImage && (x || now.picture?.existing || before.picture?.existing)) {
+    if (proof.imageName && !pinImage && (x || now.picture?.existing || before.picture?.existing)) {
       const picture = now.picture
       const prior = before.picture
       if (!scoped || !picture || !prior || prior.existing || before.videos || now.videos) return pending
@@ -2085,8 +3017,18 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         before.pin.picker !== picker
       )
         return pending
-      if (invalid || pin.asset.status === 'failed')
-        return before.pin.asset.status === 'failed' ? pending : { ok: false, code: 'upload_failed' }
+      if (invalid || pin.asset.status === 'failed') {
+        if (
+          before.pin.asset.status === 'failed' ||
+          (pin.failedId && proof.pinObject && pin.failedId !== proof.pinObject)
+        )
+          return pending
+        return {
+          ok: false,
+          code: 'upload_failed',
+          ...(pin.failedId ? { pinObject: { view: proof.view, id: pin.failedId } } : {}),
+        }
+      }
       if (input.resumeUpload || before.pin.singleImage) {
         // Require both signals even on the initial --expect. An explicit
         // replacement must produce a different image, and cannot reuse a
@@ -2097,17 +3039,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           (before.pin.completed && !proof.previousCompletionGone) ||
           (!input.resumeUpload && (!proof.notice || before.notice || now.notice !== 1))
         )
-          return pending
-        const previous = before.pin.asset
-        if (
-          before.pin.images &&
-          (before.pin.images !== 1 ||
-            !('id' in previous) ||
-            !previous.id ||
-            previous.id === pin.asset.id)
-        )
-          return pending
-        return { ok: true, verified: 'uploaded' }
+          return pin.pinObject ? { ok: true, pinObject: pin.pinObject } : pending
+        return { ok: true, verified: 'uploaded', pinObject: pin.pinObject }
       }
     }
     if (now.failed) return before.failed ? pending : { ok: false, code: 'upload_failed' }
@@ -2817,7 +3750,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   // A receipt is an explicit, read-only observation. Do not change the view
   // cache, follow links, inspect the clipboard or return a media source URL.
   if (input.mode === 'receipt') {
-    if (input.detail === 'field') {
+    if (input.detail === 'field' || input.detail === 'terminal') {
       const cache = isolated.__tabnipView
       const entry = cache?.entries.get(input.ref ?? '')
       if (
@@ -2830,6 +3763,22 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         return { ok: false, code: 'stale' }
       const el = entry.element
       if (!el.isConnected || el.ownerDocument !== document) return { ok: false, code: 'stale' }
+      if (input.detail === 'terminal') {
+        if (!entry.terminal || !terminalBounds(entry)) return { ok: false, code: 'stale' }
+        const terminalFrame = terminalOutput(entry.terminal)
+        return terminalFrame ? { ok: true, terminalFrame } : terminalPending(entry, cache)
+      }
+      if (entry.terminal) return { ok: false, code: 'blocked' }
+      if (entry.model) {
+        if (closest(el, '[aria-busy=true]')) return { ok: true, field: unavailable('loading') }
+        if (!sameModel(entry)) return { ok: false, code: 'stale' }
+        const { root, label, sink, source } = entry.model
+        if (sensitiveField(root, label) || sensitiveField(sink) || (source && sensitiveField(source)))
+          return { ok: true, field: unavailable('redacted') }
+        const text = modelText(entry.model)
+        const field = text === undefined ? unavailable('unsupported') : safeText(text)
+        return { ok: true, field }
+      }
       const field = readField(el)
       if (field.status !== 'unavailable' && description(el)?.signature !== entry.signature)
         return { ok: false, code: 'stale' }
@@ -2872,6 +3821,18 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           if (ms && ms > 0 && Number.isFinite(ms)) navigation[name] = Math.round(ms)
         result.navigation = navigation
       }
+      // A read can describe the visible preview, but it must use the same
+      // evidence as resume to attribute success or failure to a selection.
+      // Do not run the verifier's finish callback or release its reservation.
+      const status = result.pin?.asset?.status
+      if (input.pinView && (status === 'uploaded' || status === 'failed')) {
+        const check = isolated.__tabnipUpload
+          ? isolated.__tabnipUpload.imageName
+            ? inspectUpload()
+            : { ok: true }
+          : pinSelection(input.pinView)
+        return Promise.resolve(check).then((pinCheck) => ({ ...result, pinCheck }))
+      }
       return result
     }
     if (links) {
@@ -2880,7 +3841,13 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       currentUrl = urls.values().next().value
     }
     const walk = (root: Node) =>
-      document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | (links ? NodeFilter.SHOW_TEXT : 0))
+      document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | (links ? NodeFilter.SHOW_TEXT : 0), {
+        acceptNode(node) {
+          return node instanceof Element && node.matches('.xterm,' + codeWidgets + ',' + editor)
+            ? NodeFilter.FILTER_REJECT
+            : NodeFilter.FILTER_ACCEPT
+        },
+      })
     const trees = [walk(document.body)]
     while (trees.length && urls.size < pageSize && media.length < pageSize) {
       if (input.deadline !== undefined && Date.now() > input.deadline)
@@ -3023,7 +3990,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const walker = (root: Node) =>
       document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
-          if (node.parentElement?.matches('textarea,' + editor)) return NodeFilter.FILTER_REJECT
+          if (node.parentElement?.matches('.xterm,textarea,' + codeWidgets + ',' + editor))
+            return NodeFilter.FILTER_REJECT
           if (node instanceof Element) {
             if (skipped.has(node.localName)) return NodeFilter.FILTER_REJECT
             if (node.hasAttributes() && node.matches(hidden) && !node.matches('input[type=file]')) {
@@ -3046,7 +4014,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       if (
         node instanceof HTMLElement &&
         node.shadowRoot &&
-        !node.matches(editor) &&
+        !node.matches('.xterm,' + codeWidgets + ',' + editor) &&
         !node.closest(hidden)
       )
         trees.push(walker(node.shadowRoot))
@@ -3068,7 +4036,11 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           node === parent.firstChild &&
           parent.matches('h1,h2,h3,p,li,td,th')
         if (input.controlsOnly && !sample && (observed || input.forAction)) continue
-        const value = image ? node.alt : (node.nodeValue ?? '')
+        const value = image
+          ? isolated.__tabnipMaskImages && imageFileLabel.test(node.alt)
+            ? '[file]'
+            : node.alt
+          : (node.nodeValue ?? '')
         // A single long paragraph may contain the receipt. Mask the full
         // node before looking for it or cutting an excerpt. Never expose
         // a partial address, token or password at a clipping boundary.
@@ -3181,10 +4153,12 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
       const entry: Entry = {
         element: node,
         signature,
+        terminal: info.terminal,
+        model: info.model,
         proxy: info.proxy,
         dialog: dialogOf(node),
       }
-      if (!input.inspect && ['file', 'button', 'link'].includes(info.role)) {
+      if (!input.inspect && (info.model || ['file', 'button', 'link', 'terminal'].includes(info.role))) {
         account ??= { value: activeOwner() }
         entry.account = account.value
       }
@@ -3218,15 +4192,18 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
           )
           const prior = isolated.__tabnipUpload
           components.clear()
-          const image = files.length === 1 && files[0]!.type.startsWith('image/') && files[0]!.size > 0
-          const before = uploadSignals(context, notice, true, image)
+          const imageName =
+            files.length === 1 && files[0]!.type.startsWith('image/') && files[0]!.size > 0
+              ? files[0]!.name
+              : undefined
+          const before = uploadSignals(context, notice, true, imageName)
           if (before.pin?.singleImage && before.pin.occupied && before.pin.asset.status === 'unknown')
             return
           // Clearing files asynchronously does not undo the selection.
           // Scope this guard to the original draft, including anonymous
           // editors whose DOM nodes are recycled for another draft.
           const protectedSelection =
-            pinterest && creating && prior?.image
+            pinterest && creating && prior?.imageName
               ? before.pin &&
                 prior.before.pin &&
                 before.pin.root === prior.before.pin.root &&
@@ -3235,7 +4212,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
                 (prior.recovered ||
                   (!node.matches('[aria-invalid="true"]') && before.pin.asset.status !== 'failed'))
               : prior?.href === location.href &&
-                (prior.recovered || prior.image || (prior.picker === node && !!node.files?.length))
+                (prior.recovered || prior.imageName || (prior.picker === node && !!node.files?.length))
           if (
             prior &&
             protectedSelection &&
@@ -3264,13 +4241,14 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
             files: files.map((file) => new WeakRef(file)),
             keys,
             video: files.length === 1 && files[0]!.type.startsWith('video/') && files[0]!.size > 0,
-            image,
+            imageName,
             wasInvalid: node.matches('[aria-invalid="true"]') || node.validity.customError,
             notice,
             before,
           }
           return () => {
             isolated.__tabnipUpload = proof
+            if (imageName) isolated.__tabnipMaskImages = true
             if (before.picture) proof.originalImage = imageIdentity(files[0]!)
             // A later choice (including a manual one during a handoff)
             // invalidates the association even if the site clears it again.
@@ -3390,7 +4368,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     function pane(doc: Document, x: number, y: number, depth: number): Element | undefined {
       const win = doc.defaultView
       if (!win) return
-      const hit = doc.elementFromPoint(x, y)
+      const hit = doc === document ? pageHit(x, y) : doc.elementFromPoint(x, y)
       if (hit?.localName === 'iframe') {
         const frame = hit as HTMLIFrameElement
         const child = frame.contentDocument
@@ -3480,6 +4458,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
   const current = description(el)
   if (!current || current.signature !== found.signature || current.proxy !== found.proxy)
     return { ok: false, code: 'stale' }
+  if (current.role === 'terminal') return terminalInput(found, cache.href)
+  if (current.model) return fillModel(found, cache.href)
   if (current.role === 'file') return { ok: false, code: 'blocked' }
   if (input.mode === 'click' && alreadySubmitted(el, current.signature))
     return { ok: false, code: 'duplicate' }
@@ -3506,7 +4486,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     )
       return 'blocked'
     target = box(found.proxy ?? el)
-    if (!target || !hitTest(el, target, found.proxy)) return 'blocked'
+    if (!target || !(input.mode === 'fill' ? editableHit(el, target) : hitTest(el, target, found.proxy)))
+      return 'blocked'
     return
   }
   let startedFocus = false
@@ -3518,6 +4499,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     // real hit and the original binding again before sending any event.
     if (
       !bounds ||
+      (input.mode === 'fill' && !editableHit(el, bounds)) ||
       (pinterest && anchor.closest('[role="dialog"],dialog') && !hitTest(el, bounds, found.proxy))
     )
       anchor.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' })
@@ -3556,10 +4538,19 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         (el.type === 'submit' || el.type === 'image')
       )
     if (input.forcePointer && !ordinary) return { ok: false, code: 'blocked' }
+    // A sidebar label wrapped in a span next to an icon is still one
+    // control. Keep pointer input for submenus and delegated child actions.
+    const menuRow = el.matches('[role="menuitem"]') && el.childElementCount > 0
+    const simpleMenuRow = () =>
+      el.matches('[role="menuitem"]') &&
+      !el.matches('[aria-expanded],[aria-haspopup]:not([aria-haspopup="false"])') &&
+      !el.querySelector(actionTarget + ',a,[onmousedown],[onpointerdown]') &&
+      !el.querySelector(':not(span,i,b,strong,em,small,img,svg,svg *)') &&
+      Boolean(labelText(el).trim())
     const complex =
       current.role === 'button' &&
       (el.matches('[role="treeitem"],[aria-haspopup="menu"],[aria-haspopup="true"]') ||
-        (el.matches('[role="menuitem"]') && el.childElementCount > 0) ||
+        (menuRow && !simpleMenuRow()) ||
         (el.matches('button,[role="button"]') && el.querySelector('svg') && !labelText(el).trim()))
     let fallback = Boolean(
       ordinary &&
@@ -3581,6 +4572,8 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     ) {
       const problem = focus()
       if (!problem) {
+        // Focus handlers can replace the label with a same-named action.
+        if (ordinary && menuRow && !simpleMenuRow()) return { ok: false, code: 'stale' }
         if (ordinary)
           isolated.__tabnipDomClick = {
             view: input.view,
@@ -3625,6 +4618,14 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
     const point = bounds && visible(anchor) ? pointerPoint(anchor, bounds) : undefined
     if (!bounds || !point || (window.visualViewport && window.visualViewport.scale !== 1))
       return { ok: false, code: 'blocked', inputMode: fallback ? 'dom' : 'cdp' }
+    const shield = inputShield()
+    if (
+      pending &&
+      input.pointerPhase &&
+      shield &&
+      !shield.permit(anchor, point.x, point.y, input.pointerPhase, input.deadline ?? 0)
+    )
+      return { ok: false, code: 'blocked', inputMode: 'cdp' }
     // The debugger warning can resize the viewport. Re-measure after
     // attachment and again before pressing and releasing the button.
     const phase = !pending
@@ -3643,7 +4644,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         ref: input.ref!,
       }
     return pending
-      ? { ok: true, target: bounds, point }
+      ? { ok: true, target: bounds, point, ...(shield ? { guarded: true as const } : {}) }
       : { ok: true, pointer: true, ...(fallback ? { fallback: true } : {}) }
   }
   const confirmChoice = (matches: () => boolean): PageOutput | Promise<PageOutput> => {
@@ -3760,7 +4761,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         }
         el.addEventListener('input', mark, true)
         try {
-          document.execCommand('insertText', false, text)
+          insertText(el, text)
           return edited ? undefined : 'unconfirmed'
         } catch {
           return 'blocked'
@@ -3802,7 +4803,7 @@ export function execute(input: PageInput, recheckOwnership = false): PageOutput 
         el.addEventListener('beforeinput', mark, true)
         el.addEventListener('input', mark, true)
         try {
-          if (document.execCommand('insertText', false, data) || handled || el.value !== old) return
+          if (insertText(el, data) || handled || el.value !== old) return
         } catch {
           return 'blocked'
         } finally {

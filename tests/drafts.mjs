@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { copyFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 // All origins and image responses are routed locally in the isolated profile.
@@ -118,7 +118,7 @@ const pin = 'https://www.pinterest.com/pin-creation-tool/?draft=recovery'
 const id = 'abcdef0123456789abcdef0123456789'
 const cdn = 'https://i.pinimg.com/originals/ab/cd/ef/' + id + '.png?sig=private'
 const form = String.raw`<!doctype html><meta charset="utf-8">
-<main data-test-id="pin-draft" data-draft-id="saved-draft">
+<main data-test-id="pin-draft" data-draft-id="saved-draft" data-current-account="account-one">
   <input type="file" hidden accept="image/*" aria-label="Image">
   <input name="title" value="Paper lake">
   <textarea name="description">Fold a boat
@@ -146,10 +146,109 @@ root.querySelector('input').onchange=e=>{
 render()
 </script>`
 
+async function localizedImages({ ctx, scenario, html, out }) {
+  const png = join(out, 'sample.png')
+  await copyFile('extension/static/icons/32.png', png)
+  // Same file, same consumed input and same attachment container. Change
+  // only the accessible labels. Each task has exactly one selection.
+  for (const [mode, labels] of [
+    ['A', ['Preview', 'Edit', 'Remove']],
+    ['B', ['Preview of sample.png', 'Edit sample.png', 'Remove sample.png']],
+    ['C', ['Preview of sample.png', 'Edit', 'Remove']],
+    ['zh', ['预览：sample.png', '编辑 sample.png', '移除 sample.png']],
+    ['conflict', ['Preview of sample.png', 'Edit sample.png', 'Remove other.png']],
+  ]) {
+    const url = mode === 'zh' ? post + '?localized=1' : 'http://127.0.0.1:8080/attach/' + mode
+    await ctx.route(url, html(photo))
+    await scenario('image-labels-' + mode, url, async ({ page, cli }) => {
+      await page.evaluate((labels) => {
+        document.querySelector('input').addEventListener('change', () => {
+          document.querySelector('img').alt = labels[0]
+          document.querySelector('[aria-label=Edit]').setAttribute('aria-label', labels[1])
+          document.querySelector('[aria-label=Remove]').setAttribute('aria-label', labels[2])
+        })
+      }, labels)
+      const [picker] = (await cli('refs', 'file')).controls
+      assert.equal((await cli('upload', picker.ref, 'photo', png)).upload, 'unknown')
+      assert.equal((await cli('finish')).kept, true)
+      if (mode === 'conflict') {
+        const uncertain = await cli('expect', '--resume', '1')
+        assert.equal(uncertain.upload, 'unknown')
+        assert.doesNotMatch(JSON.stringify(uncertain), /(?:sample|other)\.png|blob:/)
+        assert.equal((await cli('finish')).kept, true)
+        await page.locator('[aria-label="Remove other.png"]').evaluate((el) => {
+          el.setAttribute('aria-label', 'Remove sample.png')
+        })
+      }
+      const result = await cli('expect', '--resume', '3')
+      assert.deepEqual(
+        [result.ok, result.outcome, result.selected],
+        [true, 'attached', 1],
+        JSON.stringify(result),
+      )
+      assert.doesNotMatch(JSON.stringify([result, await cli('read')]), /sample\.png|blob:/)
+      assert.deepEqual(
+        await page.evaluate(() => {
+          const img = document.querySelector('img')
+          return [
+            img.naturalWidth,
+            img.naturalHeight,
+            document.querySelector('input').files.length,
+            window.changes,
+            window.posts,
+          ]
+        }),
+        [32, 32, 0, 1, 0],
+      )
+    })
+  }
+}
+
 export async function draftChecks({ ctx, scenario, html, image, out }) {
+  await localizedImages({ ctx, scenario, html, out })
   await ctx.route(studio, html(movie))
   await ctx.route(pin, html(form))
-  await ctx.route(cdn, (route) => route.fulfill({ contentType: 'image/png', path: image }))
+  const changedCdn = cdn.replace('6789.png', '6788.png')
+  for (const url of [cdn, changedCdn])
+    await ctx.route(url, (route) => route.fulfill({ contentType: 'image/png', path: image }))
+  const restored = pin.replace('recovery', 'restored')
+  await ctx.route(restored, html(form.replace(/<main[^>]*>/, '<main>')))
+  await scenario('pin-design', restored, async ({ page, cli }) => {
+    await page.evaluate((src) => {
+      document.querySelector('output').textContent = '更改已保存'
+      document.querySelector('main').insertAdjacentHTML('beforeend', '<button>编辑 Pin 图</button>')
+      setTimeout(() => {
+        const button = document.createElement('button')
+        button.setAttribute('aria-label', '上传图片')
+        const image = new Image()
+        image.alt = '为创建 Pin 图上传的图片'
+        image.src = src
+        button.append(image)
+        document.querySelector('main').append(button)
+      }, 1450)
+    }, cdn)
+    const result = await cli('pin', '--timing')
+    assert.ok(result.ok && result.timing.probes >= 2, JSON.stringify(result))
+    assert.deepEqual(result.pin.asset, { status: 'preview', id, width: 16, height: 16 })
+    await page.evaluate(() => {
+      const dialog = document.createElement('dialog')
+      dialog.setAttribute('aria-label', 'Edit Pin')
+      dialog.innerHTML =
+        '<div role="img" aria-label="Image uploaded for Pin creation"></div><output>Changes saved</output><button>Layer 1</button><button>Layer 2</button><button>Layer 3</button>'
+      const img = document.querySelector('img')
+      img.removeAttribute('alt')
+      dialog.firstChild.append(img)
+      document.querySelector('output').textContent = 'Upload complete'
+      document.body.append(dialog)
+      dialog.showModal()
+    })
+    const design = await cli('pin', '--timing')
+    assert.equal(design.ok, false)
+    assert.deepEqual(design.pin?.asset, result.pin.asset, JSON.stringify(design))
+    assert.equal(design.pin.title.status, 'unavailable')
+    assert.doesNotMatch(JSON.stringify(design), /pinimg|sig=|Paper lake|private/)
+    assert.equal(await page.evaluate(() => sessionStorage.uploads ?? '0'), '0')
+  })
   const later = pin.replace('recovery', 'later')
   await ctx.route(later, html(form))
   await scenario('pin-late-picture', later, async ({ page, cli }) => {
@@ -385,9 +484,21 @@ export async function draftChecks({ ctx, scenario, html, image, out }) {
       ],
       ['Paper lake', 'Fold a boat\n\nSet it afloat', 'A blue boat', 'present', 'Art', true, false, true],
     )
-    assert.doesNotMatch(JSON.stringify(restored), /private|pinimg|saved-draft/)
+    assert.doesNotMatch(
+      JSON.stringify(restored),
+      /private|pinimg|saved-draft|pinObject|pinAssetDigest|pinDraft|account-one/,
+    )
     assert.equal(restored.upload, 'unknown')
+    await page.locator('main img').evaluate(async (img, src) => {
+      img.src = src
+      await img.decode()
+    }, changedCdn)
+    assert.equal((await cli('pin')).pin.asset.status, 'preview')
+    assert.equal((await cli('expect', '--resume', '1')).upload, 'unknown')
+    assert.equal((await cli('finish')).kept, true)
+    await page.reload()
     await page.locator('main').evaluate((el) => (el.dataset.draftId = 'another-draft'))
+    assert.equal((await cli('pin')).pin.asset.status, 'preview')
     assert.equal((await cli('expect', '--resume', '1')).upload, 'unknown')
     await page.reload()
     const confirmed = await cli('expect', '--resume', '3')

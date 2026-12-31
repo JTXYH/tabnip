@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{
     env,
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
@@ -40,13 +40,20 @@ pub fn root() -> Result<PathBuf> {
     Ok(path)
 }
 
+fn io_code(fallback: &'static str) -> impl Fn(io::Error) -> &'static str {
+    move |err| match err.kind() {
+        ErrorKind::PermissionDenied => "access_denied",
+        _ => fallback,
+    }
+}
+
 fn private_dir(path: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)
-        .map_err(|_| "state_dir")?;
-    let meta = path.symlink_metadata().map_err(|_| "state_dir")?;
+        .map_err(io_code("state_dir"))?;
+    let meta = path.symlink_metadata().map_err(io_code("state_dir"))?;
     if !meta.is_dir() || meta.uid() != uid() || meta.mode() & 0o077 != 0 {
         return Err("unsafe_dir");
     }
@@ -66,14 +73,21 @@ pub fn socket(root: &Path, profile: &str) -> Result<PathBuf> {
 
 pub fn profiles(dir: &Path) -> Result<Vec<String>> {
     let mut list = Vec::new();
-    for entry in fs::read_dir(dir).map_err(|_| "state_dir")?.flatten() {
+    for entry in fs::read_dir(dir).map_err(io_code("state_dir"))? {
+        let entry = entry.map_err(io_code("state_dir"))?;
         let name = entry.file_name();
         if let Some(p) = name.to_str().and_then(|s| s.strip_suffix(".sock"))
             && is_hex(p, 12)
-            && entry.file_type().is_ok_and(|t| t.is_socket())
-            && matches!(lock(&dir.join(format!("{p}.lock"))), Err("busy"))
+            && entry.file_type().map_err(io_code("state_dir"))?.is_socket()
         {
-            list.push(p.to_string());
+            // The host holds an exclusive lock. A shared probe needs no write
+            // access and never creates a lock for a stale socket.
+            let path = dir.join(format!("{p}.lock"));
+            match open_private(&path).and_then(|file| try_lock(file, libc::LOCK_SH)) {
+                Err("busy") => list.push(p.to_string()),
+                Ok(_) | Err("missing") => {}
+                Err(code) => return Err(code),
+            }
         }
     }
     list.sort();
@@ -97,26 +111,28 @@ fn acquire(path: &Path, mode: libc::c_int) -> Result<File> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .mode(0o600)
         .open(path)
-        .map_err(|_| "lock")?;
+        .map_err(io_code("lock"))?;
     check_private(&f)?;
-    if f.metadata().map_err(|_| "lock")?.len() != 0 {
+    try_lock(f, mode)
+}
+
+fn try_lock(f: File, mode: libc::c_int) -> Result<File> {
+    if f.metadata().map_err(io_code("lock"))?.len() != 0 {
         return Err("unsafe_file");
     }
     // SAFETY: f owns the descriptor for the whole call. Closing f releases the lock.
     if unsafe { libc::flock(f.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
-        return Err(
-            if std::io::Error::last_os_error().kind() == ErrorKind::WouldBlock {
-                "busy"
-            } else {
-                "lock"
-            },
-        );
+        return Err(match io::Error::last_os_error().kind() {
+            ErrorKind::WouldBlock => "busy",
+            ErrorKind::PermissionDenied => "access_denied",
+            _ => "lock",
+        });
     }
     Ok(f)
 }
 
 fn check_private(file: &File) -> Result<()> {
-    let m = file.metadata().map_err(|_| "state_file")?;
+    let m = file.metadata().map_err(io_code("state_file"))?;
     if !m.is_file() || m.uid() != uid() || m.mode() & 0o077 != 0 || m.nlink() != 1 {
         return Err("unsafe_file");
     }
@@ -127,24 +143,27 @@ pub fn read_private(path: &Path) -> Result<String> {
     read_private_bounded(path, 8192)
 }
 
-pub fn read_private_bounded(path: &Path, limit: u64) -> Result<String> {
-    let mut f = OpenOptions::new()
+fn open_private(path: &Path) -> Result<File> {
+    let f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .map_err(|e| {
-            if e.kind() == ErrorKind::NotFound {
-                "missing"
-            } else {
-                "state_file"
-            }
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound => "missing",
+            ErrorKind::PermissionDenied => "access_denied",
+            _ => "state_file",
         })?;
     check_private(&f)?;
-    if f.metadata().map_err(|_| "state_file")?.len() > limit {
+    Ok(f)
+}
+
+pub fn read_private_bounded(path: &Path, limit: u64) -> Result<String> {
+    let mut f = open_private(path)?;
+    if f.metadata().map_err(io_code("state_file"))?.len() > limit {
         return Err("state_file");
     }
     let mut s = String::new();
-    f.read_to_string(&mut s).map_err(|_| "state_file")?;
+    f.read_to_string(&mut s).map_err(io_code("state_file"))?;
     Ok(s)
 }
 
@@ -154,10 +173,14 @@ pub fn save_new(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
         .write(true)
         .mode(mode)
         .open(path)
-        .map_err(|_| "state_file")?;
-    if f.write_all(bytes).and_then(|_| f.sync_all()).is_err() {
+        .map_err(io_code("state_file"))?;
+    if let Err(code) = f
+        .write_all(bytes)
+        .and_then(|_| f.sync_all())
+        .map_err(io_code("state_file"))
+    {
         let _ = fs::remove_file(path);
-        return Err("state_file");
+        return Err(code);
     }
     Ok(())
 }
@@ -262,6 +285,7 @@ fn safe_executable(exe: &Path) -> Result<bool> {
             Ok(true)
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => Err("access_denied"),
         _ => Err("unsafe_file"),
     }
 }
@@ -269,15 +293,13 @@ fn safe_executable(exe: &Path) -> Result<bool> {
 pub fn installation() -> Result<Value> {
     let dir = support()?.join("Tabnip");
     let exe = dir.join("tabnip");
-    if !dir.try_exists().map_err(|_| "state_dir")?
-        && !manifest()?.try_exists().map_err(|_| "registration")?
+    if !dir.try_exists().map_err(io_code("state_dir"))?
+        && !manifest()?.try_exists().map_err(io_code("registration"))?
     {
         return Ok(json!({"ok":true,"installed":false,"connectedProfiles":0}));
     }
-    if !dir
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_dir() && m.uid() == uid() && m.mode() & 0o077 == 0)
-    {
+    let meta = dir.symlink_metadata().map_err(io_code("unsafe_dir"))?;
+    if !meta.is_dir() || meta.uid() != uid() || meta.mode() & 0o077 != 0 {
         return Err("unsafe_dir");
     }
     let present = safe_executable(&exe)?;
@@ -286,6 +308,7 @@ pub fn installation() -> Result<Value> {
     let id = match installed(&exe) {
         Ok(value) => Some(value),
         Err("missing") if !present => None,
+        Err("access_denied") => return Err("access_denied"),
         Err(_) => return Err("registration"),
     };
     Ok(

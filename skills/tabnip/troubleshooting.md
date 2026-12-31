@@ -2,7 +2,9 @@
 
 ## Connection and return
 
-- Offline? Ask the user to click **Connect** in Chrome, then check **Connection** in the Mac app. A new profile requires the user to click **Confirm pairing** in Chrome within two minutes. Stop viewing the screen while they confirm. Reconnect if it expires.
+- `access_denied` means the environment restricted access to Tabnip. A sandbox can also hide a live connection, especially with older CLIs reporting `offline` or `unpaired`. With permission, recheck only `tabnip doctor` outside the sandbox on the same Mac, keeping the same user and profile (`tabnip --profile ID doctor` if selected). If permission is denied or the check is unavailable, report the connection as unknown. Leave pairing and tasks intact.
+- On `connected`, keep using that environment within the permissions granted for each command. For an existing task, check `tabnip status TASK` before resuming. Never replay a command that may have reached Chrome.
+- Only after confirming the profile is offline, ask the user to click **Connect** in Chrome, then check **Connection** in the Mac app. A new profile requires the user to click **Confirm pairing** in Chrome within two minutes. Stop viewing the screen while they confirm. Reconnect if it expires.
 - If moving the extension changed its ID, have the user finish all tasks, disconnect all profiles and review both IDs under **Connection → Chrome Extension → Change Extension**.
 - On a window error, ask the user to prepare the task window. For a stalled return, check `status TASK`, use one `wait TASK` if needed or have the user click **Connection → Confirm Return**. Resume only on `running`.
 
@@ -21,10 +23,11 @@
 | --- | --- |
 | `hidden_page` | The document is ready but hidden and empty. Use **Preview** and read again when nobody is viewing or controlling another task. |
 | `empty_page` | The current view has no readable content. Try `find` or `read` beyond the viewport. |
-| `blocked` | Check for an overlay or disabled control. Get a fresh reference. |
+| `blocked` | Check for an overlay or disabled control. For expressions, find the editor with `refs TASK textbox` and use `fill` on the editor reference. |
+| `terminal_unavailable` | A terminal may still be drawing or expose no readable buffer. Read only after a natural update or use takeover. Never press Enter to force a repaint. |
 | `version` on a requested CDP click | Check that the CLI, native host and Chrome extension come from the same build. |
 | `stale` | Check the current result. A batch can detect old evidence before clicking. |
-| `timeout` or `unknown` | Inspect the current page. Never replay a possible submission. |
+| `timeout` or `unknown` | Check `status TASK` and inspect the page only if running. An unknown result alone does not mean the connection dropped. Never replay a possible submission. |
 
 Use `hover` to reveal a menu on a button or same-origin link, `click` to activate a control, `fill` for text (JSON `\n` for line breaks), and `select` for an exact option, `checked` or `unchecked`. Radios accept only `checked`. Pass values to standalone `fill TASK REF ID` or `select TASK REF ID` via stdin. Older extensions support only local filtering of the returned page. Follow `next` for more refs.
 
@@ -32,7 +35,11 @@ Icon labels can come from SVG titles or a recognized `+` shape. Get fresh refs a
 
 `scroll TASK VIEW ID down` or `up` moves a page, region or same-origin frame. Only scrolling uses frame geometry. For `top`, `bottom`, `none`, `ambiguous`, `unavailable` or `scroll_unchanged`, inspect again. A boundary needs no handoff.
 
+If a protected page ignores your mouse, choose **Take over** in the task bar or Chrome popup. Wait for human control before entering data. Choose **Return** when finished.
+
 ## When a button does not respond
+
+For a sidebar item with a label and a decorative icon, start with ordinary `click` and an `expect` for a new heading or control. For incomplete CDP input, `pointerPhase` on the reply or failed step identifies the last event attempted (`move`, `press` or `release`). A move may reveal a menu even without a press. Inspect the result before doing anything else.
 
 1. Inspect `inputMode` on the reply or click step. `dom` means the page click method, `cdp` means browser mouse input. `fallback: true` marks an automatic switch. These fields alone cannot confirm that the site applied the action.
 2. Check the result with `expect` or a fresh read. A timeout can mean a delayed response or an incorrect condition. Do not resend a possibly completed action. Never repeat a batch containing earlier writes.

@@ -165,7 +165,7 @@ impl Inspection {
 }
 
 fn inspection_only(msg: &Value) -> bool {
-    matches!(msg["op"].as_str(), Some("read" | "receipt"))
+    matches!(msg["op"].as_str(), Some("read" | "receipt" | "terminal"))
         || (msg["op"] == "batch"
             && msg["args"]["steps"]
                 .as_array()
@@ -314,8 +314,8 @@ impl Bridge {
         let control = match op {
             "status" | "cardTake" | "cardWatch" | "stop" | "finish" | "ack" | "cancel" => true,
             "start" | "activity" | "wait" | "read" | "receipt" | "open" | "click" | "cdpClick"
-            | "hover" | "fill" | "select" | "upload" | "scroll" | "batch" | "handoff"
-            | "expect" => false,
+            | "hover" | "fill" | "enter" | "terminal" | "select" | "upload" | "scroll"
+            | "batch" | "handoff" | "expect" => false,
             _ => return Err("request"),
         };
         let (worker, inspection) = {
@@ -364,6 +364,7 @@ impl Bridge {
 
     fn forward(&self, socket: &mut UnixStream, mut msg: Value) -> Result<Value> {
         let op = msg["op"].as_str().ok_or("request")?;
+        let terminal = op == "terminal";
         let watch_disconnect = matches!(op, "wait" | "handoff" | "batch" | "expect")
             || (op == "upload"
                 && msg["args"]["expected"].is_object()
@@ -419,7 +420,15 @@ impl Bridge {
             })
         });
         self.pending.lock().map_err(|_| "lock")?.remove(&id);
-        result
+        let mut reply = result?;
+        if terminal {
+            return crate::terminal::project(reply);
+        }
+        if let Some(obj) = reply.as_object_mut() {
+            obj.remove("terminalFrame");
+            obj.remove("terminal");
+        }
+        Ok(reply)
     }
 
     fn listen(self: Arc<Self>, listener: Arc<UnixListener>) {

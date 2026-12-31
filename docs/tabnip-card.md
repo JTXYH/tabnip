@@ -6,9 +6,9 @@
 
 在支持 MCP Apps 的客户端里连接一次服务，遵循 [Tabnip 操作指南](../skills/tabnip/SKILL.md)的助手就能用**一张卡片显示同一对话的多项任务**。终端运行 `start` 会返回卡片参数，首次显示卡片需要助手在对话中调用工具。你可以随时要求助手只用文字汇报。
 
-只有一项任务时，卡片直接显示助手的动作和已执行的步数。执行一批已知步骤时，会显示「第 2 步，共 3 步」这样的进度。新任务加入后，卡片默认收起，展开可按固定编号查看各项状态和进度。长列表保留全部进行中的任务和最近 256 个编号内已结束的任务，更早结束的任务计入汇总。任务结束只表示它已停止运行，实际结果由助手另行核对。
+只有一项任务时，卡片直接显示助手的动作和已执行的步数。执行一批已知步骤时，会显示「第 2 步，共 3 步」这样的进度。第二项任务加入同一张卡片时，列表自动展开，按固定编号显示各项进度。手动收起后，刷新进度不会重新展开。长列表保留全部进行中的任务和最近 256 个编号内已结束的任务，更早结束的任务计入汇总。任务结束只表示它已停止运行，实际结果由助手另行核对。
 
-卡片宽度跟随对话区。任务页可查看时，点标题旁的「预览」就能切到对应的 Chrome 标签页。助手会继续执行，无需交还。需要你操作时，同一位置显示「接管」。有多项任务时，展开卡片，按编号选择对应行的按钮。任务结束后按钮消失，卡片保留最后收到的步数。
+卡片宽度跟随对话区。任务页可查看时，点标题旁的「预览」就能切到对应的 Chrome 标签页。助手会继续执行，无需交还。需要你操作时，同一位置显示「接管」。有多项任务时，按编号选择对应行的按钮。任务结束后按钮消失，卡片保留最后收到的步数。
 
 小猫固定在右侧草地上。它会根据任务动作翻书、举起放大镜或敲键盘，在等待接管时挥爪，交给你操作后打盹。画面跟随客户端的深浅色和减少动态效果设置。
 
@@ -16,7 +16,7 @@
 
 使用 [AI 安装提示词](../README.zh-CN.md#让-ai-帮你安装)时，助手会把卡片服务和日常指令一起保存到当前客户端的用户级配置。已经安装但换个项目就没有卡片时，可以直接请助手[补齐用户级配置](../AI_INSTALL.zh-CN.md#配置当前客户端)，无需重新安装或配对。以下步骤供手动配置时参考。
 
-1. 在 Mac 上安装 Tabnip 并连接 Chrome。用 `"$HOME/Library/Application Support/Tabnip/tabnip" doctor` 核对连接。卡片直接使用这个程序，不依赖 `~/.local/bin` 下的快捷方式。
+1. 在 Mac 上安装 Tabnip 并连接 Chrome。用 `"$HOME/Library/Application Support/Tabnip/tabnip" doctor` 核对连接。卡片直接使用这个程序，不依赖 `~/.local/bin` 下的快捷方式。沙箱内报 `access_denied` 或 `offline` 时，先按[连接诊断](cli.md#连接)复核。
 2. 使用 Node.js 22.14 或更新版本。在支持 MCP Apps（对话内交互组件）的客户端里添加本机标准输入输出服务。命令填 `node`，参数填 `/Applications/Tabnip.app/Contents/Resources/card/mcp.mjs`。如果客户端找不到 Node，用 `command -v node` 返回的完整路径。如果应用装在其他位置，请用实际的绝对路径。使用源码时，参数改用仓库内 `scripts/tabnip-card/mcp.mjs` 的绝对路径。
 3. 选择用户级设置。Codex 使用 `CODEX_HOME` 下的 `config.toml`（默认 `~/.codex/config.toml`）。如果客户端使用 JSON，把下面的 `tabnip_card` 条目合并到原有列表。检查 `tabnip_card_show` 的 `task` 是否必填、`group` 是否可选。
 
@@ -39,8 +39,10 @@ Codex 向命令行提供有效的 `CODEX_THREAD_ID` 时，Tabnip 会自动分组
 
 1. 助手为每个独立目标运行一次 `tabnip start 'URL' 'SUMMARY' --name 'NAME'`，需要网页交互时才加 `--interact`。启动失败就按实际原因处理，已有任务沿用原任务号。
 2. 启动成功后，助手检查 `progressCard.arguments`。当前对话首次遇到这个 `group` 时，在 `wait` 或读取前调用一次 `tabnip_card_show`，只传完整的 `progressCard.arguments`。后续同组任务自动加入，重试、接管和交还都沿用原卡。`progressCard.reuse: true` 提示优先复用，当前对话还没有同组卡片时仍应显示一次。没有 `group` 时每个任务调用一次。若需要审批，请在 Chrome 核对网站和权限。
-3. 需要你登录或确认时，助手说明原因和卡片上的任务编号（`progressCard.index`，从 1 开始），运行 `tabnip handoff TASK login` 或 `tabnip handoff TASK confirm`。若有多项任务，展开卡片，点对应行的「接管」。Chrome 会打开该任务的标签页。请核对网站并在 Chrome 内操作，其他任务可以继续。
+3. 需要你登录或确认时，助手说明原因和卡片上的任务编号（`progressCard.index`，从 1 开始），运行 `tabnip handoff TASK login` 或 `tabnip handoff TASK confirm`。点对应任务的「接管」。如果列表已收起，先展开。Chrome 会打开该任务的标签页。请核对网站并在 Chrome 内操作，其他任务可以继续。
 4. 在 Chrome 的 Tabnip 里点「交还」。助手等原任务恢复 `running`，核对结果后继续。完成后助手运行 `tabnip finish TASK`，最后一项任务完成时默认自动关闭空任务窗口。
+
+想在交还后继续看页面，可以在插件的「设置 → 常用设置」关闭默认开启的「交还后最小化窗口」。保存后从当前 Chrome 配置的下一次交还生效，包括已经接管的任务。任务完成后是否自动关闭空窗口由另一个开关控制。
 
 ### 刷新和恢复
 
@@ -56,9 +58,9 @@ Codex 向命令行提供有效的 `CODEX_THREAD_ID` 时，Tabnip 会自动分组
 
 After one-time setup in a compatible MCP Apps client, an assistant following the [Tabnip guide](../skills/tabnip/SKILL.md) can show **one card for all tasks in the same conversation**. The terminal returns card arguments. The assistant makes the first tool call in the conversation. You can request text-only updates at any time.
 
-For one task the card shows the current action and the recorded step count. During a batch it shows the current step and total. When another task joins, the card shows a collapsed summary. Expand it to check progress by task number. Long lists keep every active task and ended tasks among the latest 256 numbers. Earlier ended tasks still count in the summary. An ended task may still need a separate check to verify its outcome.
+For one task the card shows the current action and the recorded step count. During a batch it shows the current step and total. When a second task joins the card, the numbered list expands automatically. If you collapse it, progress updates leave it collapsed. Long lists keep every active task and ended tasks among the latest 256 numbers. Earlier ended tasks still count in the summary. An ended task may still need a separate check to verify its outcome.
 
-The card fills the available chat width. When the page is available, click **Preview** beside the title to bring its Chrome tab forward. The assistant keeps working and you can watch without having to return control. When the assistant requests your help, **Take over** appears in the same place. For multiple tasks, expand the card and use the button in the matching row. When a task ends, its button disappears and the card keeps the last recorded step count if available.
+The card fills the available chat width. When the page is available, click **Preview** beside the title to bring its Chrome tab forward. The assistant keeps working and you can watch without having to return control. When the assistant requests your help, **Take over** appears in the same place. For multiple tasks, use the button in the matching row. When a task ends, its button disappears and the card keeps the last recorded step count if available.
 
 The cat stays on the right. It turns pages, looks through a magnifying glass or types as the task changes. It waves when a handoff is pending and naps while you have control. The card respects the client’s color scheme and reduced motion preference.
 
@@ -66,7 +68,7 @@ The cat stays on the right. It turns pages, looks through a magnifying glass or 
 
 The [AI setup prompt](../README.md#install-with-an-ai-assistant) saves the card service and daily instructions in this client's user-level settings. If cards only work in one project, ask your assistant to [complete client setup](../AI_INSTALL.md#configure-this-client). Keep the existing installation and pairing. The steps below are for manual setup.
 
-1. Install Tabnip on your Mac, connect Chrome and check `"$HOME/Library/Application Support/Tabnip/tabnip" doctor`. The card uses this binary directly, even without a command shortcut in `~/.local/bin`.
+1. Install Tabnip on your Mac, connect Chrome and check `"$HOME/Library/Application Support/Tabnip/tabnip" doctor`. The card uses this binary directly, even without a command shortcut in `~/.local/bin`. If a sandbox reports `access_denied` or `offline`, [verify the connection](../skills/tabnip/troubleshooting.md#connection-and-return) first.
 2. Use Node.js 22.14 or later and a client that supports MCP Apps. Add a local stdio server with command `node` and argument `/Applications/Tabnip.app/Contents/Resources/card/mcp.mjs`. If needed, use the full path from `command -v node`. Adjust the absolute path for other installation locations. For a source checkout, use the absolute path to `scripts/tabnip-card/mcp.mjs`.
 3. Select user-level settings. Codex uses `config.toml` in `CODEX_HOME` (default `~/.codex/config.toml`). For a JSON client, merge the `tabnip_card` entry above into the existing list. Check that `tabnip_card_show` requires `task` and accepts an optional `group`.
 
@@ -78,8 +80,10 @@ Grouping is automatic when Codex supplies a valid `CODEX_THREAD_ID` to the CLI. 
 
 1. The assistant runs `tabnip start 'URL' 'SUMMARY' --name 'NAME'` once per independent goal, adding `--interact` only when needed. Handle a failed start according to its error. For a task already in progress, keep its original ID.
 2. After a successful start, the assistant checks `progressCard.arguments`. The first time a `group` appears in this chat, call `tabnip_card_show` once before `wait` or the first read. Pass exactly `progressCard.arguments`. Later tasks in that group join automatically. Keep the card through retries, handoff and return. Even with `progressCard.reuse: true`, show the card once if this chat has none for that group. Without `group`, show one card per task. Review any approval prompt in Chrome.
-3. For a sign-in or confirmation, the assistant explains the step, gives the task number (`progressCard.index`, starting at 1) and runs `tabnip handoff TASK login` or `tabnip handoff TASK confirm`. For multiple tasks, expand the card and click **Take over** in the matching row. Chrome brings that tab forward. Check the site and complete the step there. Other tasks can continue.
+3. For a sign-in or confirmation, the assistant explains the step, gives the task number (`progressCard.index`, starting at 1) and runs `tabnip handoff TASK login` or `tabnip handoff TASK confirm`. Expand the list if needed and click **Take over** in the matching row. Chrome brings that tab forward. Check the site and complete the step there. Other tasks can continue.
 4. Click **Return** in Tabnip in Chrome. The assistant waits for the original task to reach `running` and verifies the result before continuing. At completion the assistant runs `tabnip finish TASK`. The last successful finish closes the empty task window by default.
+
+To keep watching the page after returning control, turn off **Minimize the window on return** in the extension under **Settings → General**. The switch is on by default. Once saved, the change applies to the next return in this Chrome profile, including a task you already control. A separate switch controls whether the empty window closes when tasks finish.
 
 ### Refresh and recovery
 

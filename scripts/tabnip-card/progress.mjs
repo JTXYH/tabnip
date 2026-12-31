@@ -21,6 +21,7 @@ const steps = new Set([
   'fill',
   'click',
   'hover',
+  'enter',
   'select',
   'upload',
   'expect',
@@ -245,8 +246,9 @@ export function progressCards(invoke = run) {
       let profile = args.profile
       if (!profile) {
         const info = await invoke(['profiles'])
-        if (!info?.ok || !Array.isArray(info.profiles) || !info.profiles.length)
-          return { phase: 'offline' }
+        // Only a successful, empty lookup establishes that no profile is connected.
+        if (!info?.ok || !Array.isArray(info.profiles)) return { phase: 'error' }
+        if (!info.profiles.length) return { phase: 'offline' }
         if (info.profiles.length !== 1 || !hex(info.profiles[0], 12)) return { phase: 'profile' }
         profile = info.profiles[0]
       }

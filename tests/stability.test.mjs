@@ -1407,7 +1407,10 @@ const imageActions = `<div data-testid="attachments">
   <div aria-label="Preview"><img alt="Preview" src="blob:https://x.com/sample"></div>
   <button aria-label="Edit"></button><button aria-label="Remove"></button></div>`
 
-async function pendingImage(t, { before = '', retain = false, expected, url = composer } = {}) {
+async function pendingImage(
+  t,
+  { before = '', retain = false, expected, url = composer, name = 'private-image.png' } = {},
+) {
   const f = await harness(
     t,
     `<div role="dialog" data-draft-id="original-draft">
@@ -1454,7 +1457,7 @@ async function pendingImage(t, { before = '', retain = false, expected, url = co
       chunk: {
         sequence: 0,
         last: true,
-        file: { name: 'private-image.png', size: 2, modified: 143 },
+        file: { name, size: 2, modified: 143 },
         data: 'AQI=',
       },
     })
@@ -1479,6 +1482,133 @@ async function pendingImage(t, { before = '', retain = false, expected, url = co
   if (!retain) assert.equal((await send('image')).upload, 'unknown')
   return { ...f, root, file, events, notice, attach, send, resume }
 }
+
+function namedAttachment(f, labels, sample) {
+  const img = f.attach(sample)
+  const group = img.closest('[data-testid=attachments]') ?? img.parentElement
+  const [edit, remove] = group.querySelectorAll('button')
+  img.alt = labels[0]
+  edit.setAttribute('aria-label', labels[1])
+  remove.setAttribute('aria-label', labels[2])
+  return { group, img, edit, remove }
+}
+
+const namedActions = ['Preview of sample.png', 'Edit sample.png', 'Remove sample.png']
+test('image name masking is local to a selection and survives invalidation without retaining authority', async (t) => {
+  const untouched = await harness(t, '<button>Edit sample.png</button><button>Edit other.png</button>')
+  const { page } = await untouched.cmd('read', { offset: 0 })
+  assert.deepEqual(
+    page.controls.map((c) => c.label),
+    ['Edit sample.png', 'Edit other.png'],
+  )
+  const f = await pendingImage(t, { name: 'sample.png' })
+  const { img } = namedAttachment(f, namedActions)
+  f.file.dispatchEvent(new f.w.Event('input'))
+  img.alt = 'other.png'
+  assert.doesNotMatch(JSON.stringify(await f.cmd('read', { offset: 0 })), /(?:sample|other)\.png/i)
+  assert.equal((await f.resume()).upload, 'unknown')
+  assert.equal((await f.cmd('finish')).kept, true)
+})
+
+for (const [id, labels, name = 'sample.png'] of [
+  ['A', ['Preview', 'Edit', 'Remove']],
+  ['B', namedActions],
+  ['C', ['Preview of sample.png', 'Edit', 'Remove']],
+  ['zh', ['预览：折纸 (1)+.png', '编辑 折纸 (1)+.png', '移除 折纸 (1)+.png'], '折纸 (1)+.png'],
+  ['zh-Hant', ['sample.png 的預覽', '編輯：sample.png', '刪除 sample.png']],
+]) {
+  test(
+    'image receipt labels ' + id + ' verify only the original attachment and let finish close once',
+    async (t) => {
+      const f = await pendingImage(t, { name })
+      namedAttachment(f, labels)
+      assert.equal((await f.cmd('finish')).kept, true)
+      await f.reconnect()
+      const result = await f.resume()
+      assert.equal(result.outcome, 'attached', JSON.stringify(result))
+      assert.equal(result.selected, 1)
+      const readback = await f.cmd('read', { offset: 0 })
+      assert.ok(readback.ok)
+      assert.ok(!JSON.stringify([result, f.saved(), readback]).includes(name))
+      assert.equal((await f.cmd('finish')).kept, false)
+      assert.equal(f.closed(), 1)
+      assert.deepEqual(f.events, ['change'])
+    },
+  )
+}
+
+test('named media actions work in a local editor and still require an independent completion', async (t) => {
+  const f = await pendingImage(t, { name: 'sample.png', url: 'http://127.0.0.1:8822/editor' })
+  const { edit } = namedAttachment(f, namedActions)
+  edit.removeAttribute('aria-label')
+  edit.textContent = 'Edit sample.png'
+  f.notice.textContent = 'Image upload complete'
+  assert.equal((await f.resume()).outcome, 'uploaded')
+  assert.equal((await f.cmd('finish')).kept, false)
+  assert.deepEqual(f.events, ['change'])
+})
+
+test('named actions cannot mix editors, images, stale previews or filenames, even with a completion', async (t) => {
+  await Promise.all(
+    [
+      ['wrong edit', ({ edit }) => edit.setAttribute('aria-label', 'Edit other.png')],
+      ['wrong case', ({ remove }) => remove.setAttribute('aria-label', 'Remove SAMPLE.png')],
+      [
+        'wrong preview',
+        ({ img }) => {
+          img.alt = 'Preview of other.png'
+        },
+      ],
+      [
+        'wrong photo label',
+        ({ img }) => {
+          img.alt = 'Image preview: other.png'
+        },
+      ],
+      [
+        'wrong filename alone',
+        ({ img }) => {
+          img.alt = 'other.png'
+        },
+      ],
+      ['wrong pixels', () => {}],
+      [
+        'unrelated action',
+        ({ remove }) => remove.setAttribute('aria-label', 'Remove sample.png from collection'),
+      ],
+      [
+        'extra named control',
+        ({ group }) =>
+          group.insertAdjacentHTML('beforeend', '<button aria-label="Edit other.png"></button>'),
+      ],
+      ['different group', ({ remove }, f) => f.root.append(remove)],
+      ['multiple photos', (_, f) => f.attach()],
+      ['changed account', (_, f) => f.root.setAttribute('data-current-account', '@other')],
+      [
+        'changed draft',
+        (_, f) => {
+          f.root.dataset.draftId = 'other'
+        },
+      ],
+      ['different document', (_, f) => f.replaceDocument()],
+      ['changed picker', (_, f) => f.file.dispatchEvent(new f.w.Event('input'))],
+      ['progress', ({ group }) => group.setAttribute('aria-busy', 'true')],
+    ].map(async ([why, change]) => {
+      const f = await pendingImage(t, { name: 'sample.png' })
+      change(namedAttachment(f, namedActions, why === 'wrong pixels' ? 13 : 42), f)
+      f.notice.textContent = 'Image upload complete'
+      const result = await f.resume()
+      assert.equal(result.upload, 'unknown', why)
+      assert.doesNotMatch(
+        JSON.stringify([result, await f.cmd('read', { offset: 0 })]),
+        /(?:sample|other)\.png/i,
+        why,
+      )
+      assert.equal((await f.cmd('finish')).kept, true, why)
+      assert.deepEqual(f.events, ['change'], why)
+    }),
+  )
+})
 
 test('standard file controls can recover matching images on other sites without website-specific selectors', async (t) => {
   for (const completed of [false, true]) {

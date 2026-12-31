@@ -5,6 +5,7 @@ mod cli;
 mod evidence;
 mod files;
 mod host;
+mod terminal;
 mod upload;
 mod wire;
 

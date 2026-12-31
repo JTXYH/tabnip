@@ -1,6 +1,22 @@
 import type { mascotArt, Shape } from './mascot.js'
 import type { Motion } from './motion.js'
 
+// Shared only between the two injected functions in this extension's isolated
+// world. No window message, DOM attribute or page script can grant a gesture.
+export interface InputShield {
+  covers(x: number, y: number): boolean
+  mounted(host: HTMLElement): boolean
+  close(until: number, hover?: boolean): void
+  permit(
+    target: HTMLElement,
+    x: number,
+    y: number,
+    phase: 'move' | 'press' | 'release',
+    until: number,
+  ): boolean
+  edit?: HTMLElement
+}
+
 export interface StripState {
   round: number
   phase: 'running' | 'verify' | 'manual' | 'paused' | 'human' | 'returned'
@@ -37,8 +53,13 @@ export function mountStrip(origin: string, name: string, art: typeof mascotArt) 
       color-scheme: light dark !important;
     }
     :host::before, :host::after { content: none !important }
+    :host::backdrop { background: transparent !important; pointer-events: none !important }
     * { box-sizing: border-box }
     [hidden] { display: none !important }
+    .shield {
+      position: absolute; inset: 0; pointer-events: auto; touch-action: none;
+      cursor: not-allowed; user-select: none;
+    }
 
     .dock {
       --surface: light-dark(#20232b,#292e39); --quiet: #c6d0df; --pad: min(19px,4vh);
@@ -145,6 +166,8 @@ export function mountStrip(origin: string, name: string, art: typeof mascotArt) 
   )
   const back = icon('M9 14l-4-4 4-4M5 10h11a4 4 0 1 1 0 8h-1')
   const square = icon('M7.5 5h9Q19 5 19 7.5v9q0 2.5-2.5 2.5h-9Q5 19 5 16.5v-9Q5 5 7.5 5Z')
+  const shield = make('div', root, 'shield')
+  shield.setAttribute('aria-hidden', 'true')
   const dock = make('div', root, 'dock')
   dock.setAttribute('role', 'group')
   dock.setAttribute('aria-label', 'Tabnip')
@@ -244,6 +267,154 @@ export function mountStrip(origin: string, name: string, art: typeof mascotArt) 
   let glow: HTMLDivElement | undefined
   let pressed: HTMLButtonElement | undefined
   let drag: { id: number; offset: number; height: number; y: number } | undefined
+  const locks = globalThis as typeof globalThis & { [key: symbol]: InputShield | undefined }
+  const lockKey = Symbol.for('Tabnip.inputShield')
+  const listeners = new AbortController()
+  let surface: HTMLElement | undefined
+  let returning = false
+  let pass: { target: HTMLElement; x: number; y: number; until: number; events: Set<string> } | undefined
+  let expiry: ReturnType<typeof setTimeout> | undefined
+  let hovered: HTMLElement | undefined
+  const hoverWatch = new MutationObserver(() => {
+    if (
+      hovered &&
+      (!hovered.isConnected || window.frames.length || document.querySelector('iframe,object,embed'))
+    )
+      seal()
+  })
+  function seal() {
+    clearTimeout(expiry)
+    hoverWatch.disconnect()
+    hovered = undefined
+    pass = undefined
+    shield.style.removeProperty('clip-path')
+  }
+  const blocked = () => !!state && (state.phase !== 'human' || returning) && !document.hidden
+  const lock: InputShield = {
+    mounted: (node) => node === host && host.isConnected && host.parentElement === surface,
+    covers: (x, y) => root.elementFromPoint(x, y) === shield,
+    close(until, hover) {
+      if (pass?.until !== until) return
+      // Preserve CSS :hover after a verified move. Drop all event grants.
+      // Re-cover the point on the next input before the page can receive it.
+      // Never leave a point open over a child browsing context.
+      if (
+        hover &&
+        pass.target.matches(':hover') &&
+        !pass.events.has('mousemove') &&
+        !window.frames.length &&
+        !document.querySelector('iframe,object,embed')
+      ) {
+        hovered = pass.target
+        pass = undefined
+        clearTimeout(expiry)
+        hoverWatch.observe(document, { childList: true, subtree: true })
+      } else seal()
+    },
+    permit(target, x, y, phase, until) {
+      if (
+        !blocked() ||
+        !state ||
+        !['running', 'verify'].includes(state.phase) ||
+        !target.isConnected ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y) ||
+        !Number.isFinite(until) ||
+        until <= Date.now()
+      )
+        return false
+      // CDP mouse events are trusted too. Never drop the full cover. Only
+      // expose the single re-checked hit point for this phase of the gesture.
+      seal()
+      const x0 = Math.floor(x) - 1 + 'px',
+        x1 = Math.ceil(x) + 1 + 'px'
+      const y0 = Math.floor(y) - 1 + 'px',
+        y1 = Math.ceil(y) + 1 + 'px'
+      shield.style.clipPath = `polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,${x0} ${y0},${x1} ${y0},${x1} ${y1},${x0} ${y1},${x0} ${y0})`
+      const events =
+        phase === 'move'
+          ? ['pointermove', 'mousemove']
+          : phase === 'press'
+            ? ['pointerdown', 'mousedown']
+            : ['pointerup', 'mouseup', 'click']
+      pass = { target, x, y, until, events: new Set(events) }
+      expiry = setTimeout(seal, Math.max(0, until - Date.now()))
+      return true
+    },
+  }
+  // The cover catches frames and normal controls. Capture also handles
+  // top-layer dialogs, keyboard activation and an already focused editor.
+  function protect(e: Event) {
+    if (!e.isTrusted || !blocked() || locks[lockKey] !== lock) return
+    if (hovered) seal()
+    if (e.target === host && (!(e instanceof MouseEvent) || !lock.covers(e.clientX, e.clientY) || drag))
+      return
+    if (e.type === 'beforeinput' && lock.edit && e.composedPath().includes(lock.edit)) return
+    if (
+      pass &&
+      e instanceof MouseEvent &&
+      (e.button === 0 || e.type === 'pointermove') &&
+      Math.abs(e.clientX - pass.x) < 1 &&
+      Math.abs(e.clientY - pass.y) < 1 &&
+      Date.now() < pass.until &&
+      pass.target.isConnected &&
+      e.composedPath().includes(pass.target) &&
+      pass.events.delete(e.type)
+    ) {
+      if (e.type === 'click') seal()
+      return
+    }
+    // A different press cancels, rather than completes, a pending release.
+    if (pass && (e.type === 'pointerdown' || e.type === 'touchstart')) seal()
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if (e instanceof KeyboardEvent && e.type === 'keydown' && e.key === 'Tab')
+      focus(main.hidden || main.disabled ? cat : main)
+  }
+  for (const event of [
+    'pointerdown',
+    'pointerup',
+    'pointermove',
+    'mousedown',
+    'mouseup',
+    'mousemove',
+    'click',
+    'auxclick',
+    'dblclick',
+    'contextmenu',
+    'touchstart',
+    'touchend',
+    'touchmove',
+    'wheel',
+    'dragstart',
+    'drop',
+    'keydown',
+    'keypress',
+    'keyup',
+    'paste',
+    'cut',
+    'beforeinput',
+  ])
+    window.addEventListener(event, protect, { capture: true, passive: false, signal: listeners.signal })
+  for (const event of [
+    'keydown',
+    'keyup',
+    'keypress',
+    'pointerdown',
+    'pointerup',
+    'mousedown',
+    'mouseup',
+  ])
+    dock.addEventListener(event, (e) => e.stopPropagation())
+  for (const event of ['touchstart', 'touchend', 'touchmove', 'wheel', 'drop'])
+    shield.addEventListener(
+      event,
+      (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      },
+      { passive: false },
+    )
 
   function caption() {
     if (!state) return
@@ -280,25 +451,114 @@ export function mountStrip(origin: string, name: string, art: typeof mascotArt) 
     cat.setAttribute('aria-expanded', String(!value))
     caption()
   }
+  // Native modals and popovers sit above every z-index. Keep our own
+  // closed root on the active surface, including over child documents.
+  // Never dismiss a site popup, change its styles or alter focus to do so.
+  const canPopover = typeof host.showPopover === 'function'
+  let lastPopover: HTMLElement | undefined
+  const openPopover = (el: HTMLElement) => canPopover && el !== host && el.matches(':popover-open')
+  function parentSurface() {
+    let parent = document.documentElement
+    const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]')
+    if (dialogs.length && typeof HTMLDialogElement.prototype.showModal === 'function') {
+      const active = document.activeElement?.closest<HTMLDialogElement>('dialog:modal')
+      if (active) parent = active
+      else
+        for (let i = dialogs.length - 1; i >= 0; i--)
+          if (dialogs[i]!.matches(':modal')) {
+            parent = dialogs[i]!
+            break
+          }
+    }
+    if (canPopover) {
+      if (lastPopover && parent.contains(lastPopover) && openPopover(lastPopover)) return lastPopover
+      const pops = parent.querySelectorAll<HTMLElement>('[popover]:popover-open')
+      for (let i = pops.length - 1; i >= 0; i--) if (pops[i] !== host) return pops[i]!
+    }
+    return parent
+  }
+  const observer = new MutationObserver(() => {
+    if (!state || document.hidden) return
+    if (
+      !host.isConnected ||
+      host.parentElement !== surface ||
+      (surface &&
+        surface !== document.documentElement &&
+        !surface.matches('dialog[open]') &&
+        !openPopover(surface))
+    )
+      place()
+  })
+  const refreshSurface = (event: Event) => {
+    if (!state || document.hidden || event.target === host) return
+    const el = event.target
+    if (!(el instanceof HTMLElement)) return
+    if (event.type === 'toggle' && el.hasAttribute('popover')) {
+      if (openPopover(el)) lastPopover = el
+      else if (el === lastPopover) lastPopover = undefined
+    } else if (!(el instanceof HTMLDialogElement || el.closest('dialog[open],[popover]'))) return
+    if (parentSurface() !== surface) place()
+  }
+  for (const event of ['toggle', 'focusin', 'close'])
+    document.addEventListener(event, refreshSurface, { capture: true, signal: listeners.signal })
+  // A previously focused frame must not keep receiving keystrokes.
+  function releaseFrame() {
+    if (blocked() && document.activeElement instanceof HTMLIFrameElement)
+      HTMLElement.prototype.blur.call(document.activeElement)
+  }
+  window.addEventListener('blur', () => queueMicrotask(releaseFrame), { signal: listeners.signal })
   function place() {
+    seal()
+    observer.disconnect()
+    shield.hidden = !blocked()
     if (document.hidden || !state) {
       pressed = undefined
       asking(false)
       host.remove()
+      surface = undefined
       glow?.remove()
+      if (locks[lockKey] === lock) delete locks[lockKey]
+      if (overlays[key] === host) delete overlays[key]
+      return
+    }
+    if (!document.documentElement) {
+      observer.observe(document, { childList: true })
       return
     }
     if (state.phase === 'running' || state.phase === 'verify') {
       glow ??= createGlow()
       if (!glow.isConnected) document.documentElement.append(glow)
     } else glow?.remove()
-    if (!host.isConnected) document.documentElement.append(host)
+    const parent = parentSurface()
+    if (host.parentElement !== parent) {
+      pressed = undefined
+      host.remove()
+      surface = parent
+      if (parent === document.documentElement) host.removeAttribute('popover')
+      else host.setAttribute('popover', 'manual')
+      parent.append(host)
+      if (parent !== document.documentElement) {
+        try {
+          host.showPopover()
+        } catch {
+          host.removeAttribute('popover')
+        }
+      }
+    }
     overlays[key] = host
+    locks[lockKey] = lock
+    releaseFrame()
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: parent !== document.documentElement,
+    })
+    if (parent !== document.documentElement)
+      observer.observe(parent, { childList: true, attributes: true, attributeFilter: ['open'] })
   }
   function clean() {
     state = undefined
     place()
-    if (overlays[key] === host) delete overlays[key]
+    listeners.abort()
     document.removeEventListener('visibilitychange', place)
     window.removeEventListener('pagehide', leave)
   }
@@ -322,6 +582,7 @@ export function mountStrip(origin: string, name: string, art: typeof mascotArt) 
       state.language !== language ||
       error
     if (reset) pressed = undefined
+    if (phase !== 'human' || error) returning = false
     state = next
     const motion = error ? 'error' : next.motion
     if (cat.dataset.motion !== motion) {
@@ -359,7 +620,7 @@ export function mountStrip(origin: string, name: string, art: typeof mascotArt) 
       (buttons.hidden && button !== cat) ||
       document.hidden ||
       overlays[key] !== host ||
-      host.parentNode !== document.documentElement ||
+      !lock.mounted(host) ||
       !button.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
     )
       return false
@@ -422,6 +683,10 @@ export function mountStrip(origin: string, name: string, art: typeof mascotArt) 
       else return
       asking(false)
       try {
+        if (op === 'give') {
+          returning = true
+          place()
+        }
         port.postMessage({ op, round })
       } catch {
         leave()

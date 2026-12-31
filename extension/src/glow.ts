@@ -208,7 +208,13 @@ export class TaskGlow {
     const [tab] = await chrome.tabs.query({ windowId: slot.win, active: true })
     if (rev !== this.revision) return
     const task = tasks.find((t) => t.page?.tab === tab?.id)
-    if (!task?.page || !tab || !taskTab(task.page, tab) || tab.status !== 'complete' || tab.pendingUrl)
+    if (
+      !task?.page ||
+      !tab ||
+      !taskTab(task.page, tab) ||
+      (tab.status !== 'complete' && tab.status !== 'loading') ||
+      tab.pendingUrl
+    )
       return this.clear()
     if (this.current?.task === task && this.current.page === task.page) return
     this.clear()
@@ -222,6 +228,7 @@ export class TaskGlow {
       const [frame] = await chrome.scripting.executeScript({
         target: { tabId: page.tab, frameIds: [0] },
         world: 'ISOLATED',
+        injectImmediately: true,
         func: mountStrip,
         args: [origin, name, mascotArt],
       })

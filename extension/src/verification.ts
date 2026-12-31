@@ -33,6 +33,10 @@ export async function taskDigest(task: Task, id: string) {
   return Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('')
 }
 
+export function pinObjectDigest(task: Task, view: string, id: string) {
+  return taskDigest(task, 'pin:' + view + ':' + id)
+}
+
 type Observation = PageOutput & { documentId: string }
 type Decision =
   | { kind: 'ready' | 'saved' | 'attached' | 'uploaded' }
@@ -74,6 +78,7 @@ export class Verification {
     if (!result || !result.documentId) return
     const { task, expected, resume, upload, submission } = this
     if (upload !== task.pendingUpload || submission !== task.pendingSubmission) return
+    if (result.pinObject && !upload) return
     const changed = result.documentId !== this.documentId
     const studioEvidence = result.studioPublic || result.studioFailed || result.studioRefresh
     const consecutive = (kind: NonNullable<typeof this.previous>['kind']) => {
@@ -102,10 +107,35 @@ export class Verification {
           !/^https:\/\/(?:www\.)?pinterest\.com$/.test(task.origin) ||
           !upload.pinDraft ||
           !/^[a-f0-9]{64}$/.test(upload.pinDraft) ||
+          (result.verified && !result.pinObject) ||
           upload.pinDraft !== result.pinDraft
         )
           return
       } else if (result.pinDraft !== undefined) return
+      // The editor can replace a photo without changing the draft or URL.
+      // A previously observed asset only restricts which receipt may pass.
+      const object = result.pinObject
+      if (
+        object &&
+        (!/^https:\/\/(?:www\.)?pinterest\.com$/.test(task.origin) ||
+          upload.count !== 1 ||
+          object.view !== upload.view ||
+          typeof object.id !== 'string' ||
+          !/^[a-f0-9]{32}$/.test(object.id) ||
+          (result.verified && result.verified !== 'uploaded'))
+      )
+        return
+      if (upload.pinAssetDigest !== undefined && (result.verified || object)) {
+        if (
+          !object ||
+          !upload.pinDraft ||
+          !/^[a-f0-9]{64}$/.test(upload.pinDraft) ||
+          (await pinObjectDigest(task, upload.view, object.id)) !== upload.pinAssetDigest ||
+          upload !== task.pendingUpload ||
+          task.pendingSubmission
+        )
+          return
+      }
       if (!result.ok && result.code === 'upload_failed' && !result.verified)
         return { kind: 'failed', code: 'upload_failed' }
       if (!result.ok || result.code) return

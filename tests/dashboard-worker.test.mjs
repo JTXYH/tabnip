@@ -224,6 +224,7 @@ test('only a visible top-level settings tab receives activity and guarded contro
   assert.equal(settings.last('settings').value.clientLimits, true)
   assert.equal(settings.last('settings').value.limits.maxTasks, 8)
   assert.equal(settings.last('settings').value.autoCloseWindow, true)
+  assert.equal(settings.last('settings').value.minimizeOnReturn, true)
   assert.equal(settings.last('history'), undefined)
   await settings.send({ op: 'observe', visible: true })
   assert.deepEqual(settings.last('history').rows, [])
@@ -393,11 +394,13 @@ test('only a visible top-level settings tab receives activity and guarded contro
   }
   const limits = settings.last('settings').value.limits
   assert.ok(limits.taskMinutes > 0)
-  for (const autoCloseWindow of [null, 1, 'false', {}]) {
-    await settings.send({ ...draft, autoCloseWindow, limits })
-    assert.equal(settings.last('saved').code, 'settings')
-    assert.equal(settings.last('settings').value.autoCloseWindow, true)
-    assert.equal(local.autoCloseWindow, undefined)
+  for (const key of ['autoCloseWindow', 'minimizeOnReturn']) {
+    for (const invalid of [null, 1, 'false', {}]) {
+      await settings.send({ ...draft, [key]: invalid, limits })
+      assert.equal(settings.last('saved').code, 'settings')
+      assert.equal(settings.last('settings').value[key], true)
+      assert.equal(local[key], undefined)
+    }
   }
   for (const invalid of [
     { ...limits, taskMinutes: -1 },
@@ -420,10 +423,12 @@ test('only a visible top-level settings tab receives activity and guarded contro
     historyRows: 25,
     sampleSeconds: 5,
   }
-  await settings.send({ ...draft, autoCloseWindow: false })
+  await settings.send({ ...draft, autoCloseWindow: false, minimizeOnReturn: false })
   assert.equal(settings.last('saved').code, undefined)
   assert.equal(local.autoCloseWindow, false)
+  assert.equal(local.minimizeOnReturn, false)
   assert.equal(settings.last('settings').value.autoCloseWindow, false)
+  assert.equal(settings.last('settings').value.minimizeOnReturn, false)
   assert.deepEqual(local.limits, draft.limits)
   assert.deepEqual(
     native.messages.filter((m) => m.op === 'limits'),
@@ -436,8 +441,9 @@ test('only a visible top-level settings tab receives activity and guarded contro
   assert.equal(status.maxClients, 31)
   assert.deepEqual(local.activityHistory, [])
   assert.deepEqual(local.blocked, ['new.test'])
-  await settings.send({ ...draft, blocked: [] })
+  await settings.send({ ...draft, blocked: [], minimizeOnReturn: true })
   assert.equal(settings.last('saved').code, 'conflict')
+  assert.equal(local.minimizeOnReturn, false)
   assert.deepEqual(local.blocked, ['new.test'])
   await settings.send({ op: 'observe', visible: false })
   const before = settings.messages.length
@@ -468,6 +474,7 @@ test('only a visible top-level settings tab receives activity and guarded contro
   assert.equal(settings.last('saved').code, undefined)
   assert.equal(local.limits.taskMinutes, 9)
   assert.equal(local.autoCloseWindow, false, 'older forms must preserve the saved opt-out')
+  assert.equal(local.minimizeOnReturn, false, 'older forms must preserve the return behavior')
   assert.equal(native.messages.findLast((m) => m.op === 'limits').maxClients, 0)
   const expiry = (await dispatch('status')).expiresAt
   assert.ok(expiry > Date.now() + 8 * 60000 && expiry <= Date.now() + 9 * 60000)

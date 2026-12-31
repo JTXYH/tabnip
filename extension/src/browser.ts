@@ -1,5 +1,5 @@
-import { execute, type PageInput, type PageOutput } from './page.js'
-import { protocolLimits } from './limits.js'
+import { execute, executeBound, type PageInput, type PageOutput } from './page.js'
+import { minimizeOnReturnDefault, protocolLimits } from './limits.js'
 import { pattern, random, safeNavigation, type Slot, type Identity, type Reason } from './protocol.js'
 import { executeUpload } from './upload.js'
 import { sites } from './sites.js'
@@ -18,7 +18,8 @@ export interface PageBridge {
   begin(url: string, guard: Guard, title: string): Promise<Identity>
   watch(page: Identity, guard: Guard): Promise<void>
   show(page: Identity, guard: Guard): Promise<void>
-  minimize(page: Identity, origin: string, guard: Guard): Promise<void>
+  // Always validate and release human control, even when keeping the window open.
+  minimize(page: Identity, origin: string, guard: Guard, minimizeOnReturn?: boolean): Promise<void>
   check(page: Identity, origin: string): Promise<void>
   close(page: Identity, origin: string, guard: Guard, discardRedirect?: boolean): Promise<void>
   execute(
@@ -602,7 +603,7 @@ export const browser: PageBridge = {
       controlled.set(page.tab, page)
     })
   },
-  minimize(page, origin, guard) {
+  minimize(page, origin, guard, minimizeOnReturn = minimizeOnReturnDefault) {
     return withStrip(async () => {
       const [{ tab }] = await Promise.all([identity(page, 'manual'), ownAnchor(page), access(origin)])
       if (
@@ -619,7 +620,7 @@ export const browser: PageBridge = {
         await identity(other, 'manual')
         guard()
         await chrome.tabs.update(other.tab, { active: true })
-      } else if (tab.active && raisedForTakeover.has(page.win)) {
+      } else if (minimizeOnReturn && tab.active && raisedForTakeover.has(page.win)) {
         await chrome.windows.update(page.win, { state: 'minimized' })
         await waitMinimized(page)
         visible = false
@@ -676,7 +677,12 @@ export const browser: PageBridge = {
             : { tabId: page.tab, frameIds: [0] },
           world: 'ISOLATED',
           injectImmediately: true,
-          func: input.mode === 'upload' ? executeUpload : execute,
+          func:
+            input.mode === 'upload'
+              ? executeUpload
+              : documentId && (input.ref || input.mode === 'scroll' || input.mode === 'open')
+                ? executeBound
+                : execute,
           args: [
             {
               ...input,
@@ -754,6 +760,7 @@ export const browser: PageBridge = {
         if (!agentTab(page, tab) || tab.url !== initialUrl) throw new Unsafe('scope')
       }
       await verify()
+      let guardedUntil: number | undefined
       const result = await drivePointer(
         page,
         input.mode,
@@ -763,7 +770,7 @@ export const browser: PageBridge = {
             target: { tabId: page.tab, documentIds: [documentId] },
             world: 'ISOLATED',
             injectImmediately: true,
-            func: execute,
+            func: executeBound,
             args: [{ ...input, checkOwnership: true, pointerPhase, deadline }],
           })
           if (
@@ -773,10 +780,29 @@ export const browser: PageBridge = {
             frame.result.code === 'scope'
           )
             throw new Unsafe('scope')
+          if (frame.result.guarded) guardedUntil = deadline
           return frame.result
         },
         guard,
-      )
+      ).finally(async () => {
+        // A canceled or interrupted gesture must not leave a pending release.
+        // This cleanup can only revoke a grant in the same isolated document.
+        if (guardedUntil === undefined) return
+        await chrome.scripting
+          .executeScript({
+            target: { tabId: page.tab, documentIds: [documentId] },
+            world: 'ISOLATED',
+            injectImmediately: true,
+            func: (until: number, hover: boolean) => {
+              const locks = globalThis as typeof globalThis & {
+                [key: symbol]: import('./strip.js').InputShield | undefined
+              }
+              locks[Symbol.for('Tabnip.inputShield')]?.close(until, hover)
+            },
+            args: [guardedUntil, input.mode === 'hover'],
+          })
+          .catch(() => {})
+      })
       guard()
       return {
         ...result,

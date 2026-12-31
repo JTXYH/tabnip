@@ -418,6 +418,10 @@ try {
   assert.notEqual(foreign.progressCard.arguments.group, group)
   assert.equal(foreign.progressCard.index, 1)
   const second = await launch('/second', chat)
+  const toggle = element('toggle')
+  await toggle.filter({ hasText: zh ? '2 个任务' : '2 tasks' }).waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  assert.ok(await element('tasks').isVisible())
   const third = await launch('/third', chat)
   for (const [index, { progressCard }] of [
     [2, second],
@@ -437,15 +441,11 @@ try {
     'Third page not ready',
   )
   assert.ok((await e.cli(['find', third.id, 'Local fixture heading'])).ok)
-  const toggle = element('toggle')
   const rows = element('tasks').locator('li')
   const row = (n) => element('tasks').locator('[data-index="' + n + '"]')
   await toggle.filter({ hasText: zh ? '3 个任务' : '3 tasks' }).waitFor()
-  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
-  assert.ok(await element('tasks').isHidden())
   const waiting = e.cli(['handoff', second.id, 'confirm', '22'])
   await element('count').locator('[data-kind="take"]').waitFor()
-  await toggle.click()
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
   const accept = row(2).locator('.take')
   await accept.waitFor()
@@ -465,6 +465,10 @@ try {
     'Expanded card clipped by host',
   )
   await snap('group')
+  await toggle.click()
+  assert.ok(await element('tasks').isHidden())
+  await toggle.click()
+  await accept.waitFor()
   const groupWindow = await windowFor(second.url)
   // Start on a different tab. An ignored click must not pass just because
   // the third task was the last one the assistant read in the background.
@@ -502,6 +506,8 @@ try {
   await element('count')
     .filter({ hasText: zh ? '已结束 3' : '3 ended' })
     .waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.ok(await element('tasks').isHidden())
   assert.equal(await rows.count(), 3)
   assert.equal((await e.cli(['doctor'])).prepared, false)
   console.log('One card followed three tasks, took over only the second and excluded a different chat')

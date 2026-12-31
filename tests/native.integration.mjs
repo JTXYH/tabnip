@@ -15,7 +15,7 @@ import {
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
-import { createConnection } from 'node:net'
+import { createConnection, createServer } from 'node:net'
 import { once } from 'node:events'
 import { environment, paired, message, binary, extensionId, hex } from './native.mjs'
 
@@ -34,6 +34,47 @@ test('automatic fallback and both CLI locales', () => {
     assert.ok(output.includes('click TASK REF ID [--cdp]'))
     assert.match(output, /\["click","[^"]+","cdp"\]/)
   }
+})
+
+test('only an explicit terminal read receives masked output and a raw frame never reaches the CLI', async (t) => {
+  const e = await paired(t)
+  const start = e.cli(['start', 'https://example.test/', 'Inspect widget', '--interact'])
+  const initial = await e.receive()
+  e.reply(initial, { ok: true, task: initial.task, state: 'running' })
+  const { task } = await start
+  const ready = { ok: true, task, state: 'running', outcome: 'ready' }
+  const frame = { source: 'rows', text: 'HELLO WORLD\npassword=synthetic\nDONE 42', truncated: false }
+  const text = { source: 'rows', text: 'unsolicited', truncated: false }
+  const ask = async (op, reply, ...args) => {
+    const response = e.cli(['--brief', op, task, ...args])
+    const sent = await e.receive()
+    assert.equal(sent.op, op)
+    e.reply(sent, { ...ready, ...reply })
+    const result = await response
+    assert.doesNotMatch(JSON.stringify(result), /unsolicited|synthetic|terminalFrame|privateBits/)
+    return result
+  }
+  const read = await ask('read', {
+    page: { view: 'v', text: 'ready', controls: [] },
+    terminalFrame: frame,
+    terminal: text,
+  })
+  assert.equal(read.terminal, undefined)
+  const value = await ask('terminal', { terminalFrame: frame }, 'r')
+  assert.deepEqual(value.terminal, { ...frame, text: 'HELLO WORLD\n[redacted]\nDONE 42' })
+  for (const invalid of [
+    { terminalFrame: { source: 'canvas', width: 2, height: 1, bits: 'privateBits', truncated: false } },
+    { terminalFrame: frame, state: 'human' },
+    { terminalFrame: frame, outcome: 'unknown' },
+    { ok: false, code: 'stale', terminalFrame: frame, terminal: text },
+  ]) {
+    const rejected = await ask('terminal', invalid, 'r')
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.terminal, undefined)
+  }
+  const key = await ask('enter', { outcome: 'committed', code: 'committed' }, 'r', 'k')
+  assert.equal(key.ok, false)
+  assert.equal(key.outcome, 'unknown')
 })
 
 test('CDP cannot fall back to an ordinary click on legacy workers or run a batch prefix', async (t) => {
@@ -143,6 +184,23 @@ test('explicit CDP and automatic fallback preserve input evidence and offer safe
     const failed = await blocked
     assert.match(failed.message, /CDP/)
     assert.doesNotMatch(failed.message, /--cdp/)
+    for (const pointerPhase of [undefined, 'move', 'press', 'release']) {
+      const unknown = e.cli(['batch', task, lang + (pointerPhase ?? 'legacy')], plan)
+      e.reply(await e.receive(), {
+        ok: false,
+        code: 'unknown',
+        state: 'running',
+        outcome: 'unknown',
+        at: 1,
+        done: 0,
+        steps: [{ op: 'click', phase: 'unknown', inputMode: 'cdp', pointerPhase }],
+      })
+      const result = await unknown
+      assert.equal(result.code, 'unknown')
+      assert.match(result.message, /CDP/)
+      assert.doesNotMatch(result.message, /连接中断|connection lost/i)
+      assert.equal(/尚未发送按下|before the button press/.test(result.message), pointerPhase === 'move')
+    }
     for (const inputMode of ['dom', 'cdp']) {
       const timed = e.cli(['batch', task, lang + inputMode], '[["click","Menu"],["expect","Item",1]]')
       const click = { op: 'click', phase: 'dispatched', inputMode }
@@ -546,6 +604,40 @@ test('old live grants outlast two hours and cleanup requires a full authenticate
     assert.equal(req.args.seconds, seconds)
     e.reply(req, { ok: true })
     await request
+  }
+})
+
+test('a live profile remains discoverable with a read-only lock until the host exits', async (t) => {
+  const e = await paired(t)
+  const lock = join(e.root, e.profile + '.lock')
+  await chmod(lock, 0o400)
+  assert.deepEqual((await e.cli(['profiles'])).profiles, [e.profile])
+  assert.equal((await e.cli(['installation'])).connectedProfiles, 1)
+  const doctor = e.cli(['doctor'])
+  const status = await e.receive()
+  assert.equal(status.op, 'status')
+  e.reply(status, { ok: true, state: 'idle' })
+  assert.equal((await doctor).code, 'connected')
+  assert.equal((await stat(lock)).mode & 0o777, 0o400)
+  await e.stop()
+  assert.equal((await e.cli(['doctor'])).code, 'offline')
+  assert.equal((await e.cli(['--profile', e.profile, 'doctor'])).code, 'offline')
+})
+
+test('profile discovery never creates missing locks or hides unsafe ones', async (t) => {
+  const e = await paired(t)
+  const other = join(e.root, hex(6))
+  const server = createServer().listen(other + '.sock')
+  try {
+    await once(server, 'listening')
+    assert.deepEqual((await e.cli(['profiles'])).profiles, [e.profile])
+    await assert.rejects(lstat(other + '.lock'), { code: 'ENOENT' })
+    await writeFile(other + '.lock', 'unexpected data', { mode: 0o600 })
+    for (const command of ['profiles', 'installation', 'doctor']) {
+      assert.equal((await e.cli([command])).code, 'unsafe_file')
+    }
+  } finally {
+    server.close()
   }
 })
 
@@ -1064,8 +1156,15 @@ test('a closed terminal cancels its long request and a fresh CLI can wait again'
 test('fail closed on unsafe paths and mismatched state', async (t) => {
   const e = await paired(t)
   const key = join(e.root, e.profile + '.key')
-  await chmod(key, 0o644)
+  await rename(key, key + '.saved')
   assert.equal((await e.cli(['doctor'])).code, 'unpaired')
+  await rename(key + '.saved', key)
+  await chmod(key, 0o644)
+  assert.equal((await e.cli(['doctor'])).code, 'unsafe_file')
+  if (process.geteuid() !== 0) {
+    await chmod(key, 0)
+    assert.equal((await e.cli(['--profile', e.profile, 'doctor'])).code, 'access_denied')
+  }
   await chmod(key, 0o600)
   const id = hex(6)
   await symlink(key, join(e.root, e.profile + '.' + id + '.task'))

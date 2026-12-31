@@ -107,6 +107,7 @@ export async function session(t) {
     closed,
     driver,
     cmd: (op, ...args) => send([op, task, ...args]),
+    brief: (op, ...args) => send(['--brief', op, task, ...args]),
     batch: (id, steps) => send(['batch', task, id], JSON.stringify(steps)),
     select: (ref, id) => send(['select', task, ref, id], 'checked\n'),
   }

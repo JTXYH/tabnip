@@ -280,6 +280,56 @@ test('pointer checks bind the document, reference, phase, hit target and menu ch
   assert.equal(run('click', { ref: item.ref, pointerPhase: 'press' }).code, 'stale')
 })
 
+test('decorative menu icons do not force a mouse click on a named row', (t) => {
+  const { run, point, d } = fixture(
+    t,
+    '<ul role="menu"><li role="menuitem" tabindex="-1"><i><svg><path/></svg></i><span>终端</span></li></ul>',
+  )
+  const item = d.querySelector('li')
+  let clicks = 0
+  item.addEventListener('click', () => clicks++)
+  const { ref, label } = run().page.controls[0]
+  assert.equal(label, '终端')
+  point('path')
+  assert.equal(run('click', { ref }).inputMode, 'dom')
+  assert.equal(d.activeElement, item)
+  assert.equal(clicks, 1)
+  point('span')
+  assert.ok(run('click', { ref: run().page.controls[0].ref, forcePointer: true }).pointer)
+  assert.ok(run('hover', { ref: run().page.controls[0].ref }).pointer)
+  assert.equal(clicks, 1)
+})
+
+test('a menu row that gains a nested link during focus is stale before dispatch', (t) => {
+  const { run, point, d } = fixture(t, '<li role="menuitem" tabindex="-1"><span>数据库</span></li>')
+  const item = d.querySelector('li')
+  let clicks = 0
+  item.addEventListener('click', () => clicks++)
+  item.onfocus = () => {
+    item.innerHTML = '<a href="/other">数据库</a>'
+    point('a')
+  }
+  point('span')
+  const result = run('click', { ref: run().page.controls[0].ref })
+  assert.equal(result.code, 'stale')
+  assert.equal(result.pointer, undefined)
+  assert.equal(clicks, 0)
+})
+
+test('icon-only, expanding and delegated menu items retain pointer targeting', (t) => {
+  for (const [attrs, body, hit] of [
+    ['aria-label="Tools"', '<i><svg></svg></i>', 'i'],
+    ['aria-expanded="false"', '<span>Tools</span>', 'span'],
+    ['aria-haspopup="menu"', '<span>Tools</span>', 'span'],
+    ['', '<a>Tools</a>', 'a'],
+  ]) {
+    const { run, point } = fixture(t, '<li role="menuitem" ' + attrs + '>' + body + '</li>')
+    const { ref } = run().page.controls[0]
+    point(hit)
+    assert.ok(run('click', { ref }).pointer, attrs || body)
+  }
+})
+
 test('an automatic retry requires the original view, node, label, dialog and URL', (t) => {
   for (const change of ['none', 'view', 'replace', 'rename', 'dialog', 'route']) {
     const { run, w, d, point } = fixture(t, '<button>Details</button>')
@@ -334,11 +384,16 @@ test('a partial cover allows only a verified point on the same button before foc
 test('pointer clicks reject nested actions and preserve regular submit handling', (t) => {
   const { run, point, d } = fixture(
     t,
-    '<div role="menuitem"><a href="/elsewhere">Entry</a></div><form><button aria-haspopup="menu">Send</button></form>',
+    '<div role="menuitem"><a href="/elsewhere">Entry</a></div>' +
+      '<div role="menuitem"><span role="button">Open</span></div>' +
+      '<form><button aria-haspopup="menu">Send</button></form>',
   )
-  const [item, , submit] = run().page.controls
+  const [item, , row, , submit] = run().page.controls
   point('a')
   assert.equal(run('click', { ref: item.ref }).code, 'blocked')
+  run()
+  point('span')
+  assert.equal(run('click', { ref: row.ref }).code, 'blocked')
   let count = 0
   d.querySelector('form').onsubmit = (e) => {
     count++

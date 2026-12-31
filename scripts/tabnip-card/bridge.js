@@ -24,6 +24,7 @@
     fill: ['正在填写内容', 'Filling in a field'],
     click: ['正在点击', 'Clicking'],
     hover: ['正在悬停', 'Hovering'],
+    enter: ['正在发送回车', 'Sending Enter'],
     select: ['正在选择选项', 'Selecting an option'],
     upload: ['正在上传文件', 'Uploading a file'],
     find: ['正在查找内容', 'Finding content'],
@@ -40,6 +41,7 @@
     fill: ['已填写内容', 'Field filled'],
     click: ['已点击', 'Clicked'],
     hover: ['已发出悬停', 'Hover sent'],
+    enter: ['已发送回车', 'Enter sent'],
     select: ['已选择选项', 'Option selected'],
     upload: ['已选择文件', 'File selected'],
     expect: ['已核对结果', 'Result checked'],
@@ -200,7 +202,7 @@
   toggle.id = 'toggle'
   toggle.type = 'button'
   toggle.setAttribute('aria-controls', 'tasks')
-  toggle.setAttribute('aria-expanded', 'false')
+  toggle.setAttribute('aria-expanded', 'true')
   function reveal(target) {
     if (
       target &&
@@ -209,17 +211,18 @@
     )
       list.scrollTop = target.offsetTop
   }
-  toggle.addEventListener('click', () => {
-    list.hidden = !list.hidden
-    toggle.setAttribute('aria-expanded', String(!list.hidden))
+  function showTasks(expanded) {
+    list.hidden = !expanded
+    toggle.setAttribute('aria-expanded', String(expanded))
     // Reveal a pending handoff even if many earlier tasks have ended. Never
     // move the list during polling while the user is choosing a button.
-    if (!list.hidden)
+    if (expanded)
       reveal(
         list.querySelector('[data-kind="take"]') ||
           list.querySelector('[data-index]:not([data-kind="ended"])'),
       )
-  })
+  }
+  toggle.addEventListener('click', () => showTasks(list.hidden))
   const totals = {
     take: ['待接管', 'awaiting takeover'],
     approval: ['待批准', 'awaiting approval'],
@@ -297,11 +300,13 @@
     } else earlier.remove()
     // Attach only in multi-task mode, keeping the same toggle, rows, focus
     // and expanded state between refreshes.
-    if (!toggle.isConnected) el('step').replaceChildren(toggle)
+    if (!toggle.isConnected) {
+      el('step').replaceChildren(toggle)
+      showTasks(toggle.getAttribute('aria-expanded') === 'true')
+    }
     text(toggle, 'Tabnip · ' + total + say(' 个任务', total === 1 ? ' task' : ' tasks'))
     updateActions(actions)
     track.hidden = el('source').hidden = true
-    list.hidden = toggle.getAttribute('aria-expanded') !== 'true'
     const keys = Object.keys(totals).filter((key) => groups.has(key))
     const count = el('count')
     const labels = keys.map((key) => {

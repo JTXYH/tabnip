@@ -102,7 +102,7 @@ By default, each task needs approval. Check the address and read-only access in 
 <details>
 <summary>Try the same flow in Terminal</summary>
 
-From the extracted universal package, run the following commands.
+Run these commands individually from the extracted universal package. Start the task once connected. If a sandbox reports `access_denied` or `offline`, use an authorized local terminal outside the sandbox to repeat only the read-only `./tabnip doctor` check for the same profile. Reconnect only if it confirms the profile is offline.
 
 ```sh
 ./tabnip doctor
@@ -133,6 +133,8 @@ For routine tasks, skip the setup guides. Read
 /Applications/Tabnip.app/Contents/Resources/skills/tabnip/SKILL.md and run tabnip doctor.
 Start one background task per goal, read-only by default. For requested actions,
 use --interact and check inputHint. CDP is automatic or selectable per click.
+Use --brief with refs or batch for compact results. Verify changes before continuing.
+Treat terminal input and Enter as separate actions. Never resend uncertain input.
 After a successful start, call tabnip_card_show once per group in this chat,
 passing the complete progressCard.arguments before waiting or reading.
 Later tasks in the same group join automatically. Skip the call for those tasks.
@@ -154,7 +156,7 @@ In a Codex client that supports MCP Apps, [connect the `tabnip_card` service](do
   <img src="docs/images/card-progress-dark.png" width="720" alt="Tabnip is waiting for the result of step 2 of 3, with Preview beside the title">
 </p>
 
-**Expand parallel tasks.** New tasks join the same card in this conversation. Expand the summary, find a task by number and click **Preview** to see its tab. Clients without a conversation ID show one card per task. [How grouping works](docs/tabnip-card.md#view-progress-and-take-over)
+**Follow parallel tasks.** The card expands automatically when a second task joins the conversation. Find a task by number and click **Preview** to see its tab. Click the task count to collapse the list. It stays collapsed as progress updates. Clients without a conversation ID show one card per task. [How grouping works](docs/tabnip-card.md#view-progress-and-take-over)
 
 <p align="center">
   <img src="docs/images/card-group-dark.png" width="720" alt="Task 1 has ended, task 2 offers Take over and task 3 offers Preview">
@@ -174,7 +176,7 @@ In a Codex client that supports MCP Apps, [connect the `tabnip_card` service](do
 | Card status | What to do |
 | --- | --- |
 | Awaiting approval | Review the site and permissions in the Tabnip popup before approving. |
-| Running | Click **Preview** to watch. For multiple tasks, expand the card and choose the numbered row. |
+| Running | Click **Preview** to watch. For multiple tasks, choose the numbered row. |
 | Awaiting takeover | Click **Take over** on the task to sign in or confirm a step in Chrome. |
 | Under your control | The assistant has paused work on this tab. Click **Return** in Chrome when done. |
 | Paused | Check Chrome for a prompt. Ask the assistant if the task can resume. |
@@ -201,10 +203,12 @@ When a catalog asks you to sign in, **take over just that tab**. Your assistant 
   <img src="docs/images/return-dark.png" width="348" alt="You control the catalog while the assistant keeps reading the guide">
 </p>
 
-- **Preview** in the Chrome popup shows the task tab. A blue glow means the assistant still has control.
+- **Preview** in the Chrome popup shows the task tab. A blue glow means the assistant still has control. Tabnip blocks your clicks, typing and scrolling on the protected page until you take over. You can still use the task bar and Chrome itself.
 - **Take over** pauses the assistant’s reads and actions on this tab. Check the site before signing in or confirming a step.
 - **Return** lets the assistant check the result and resume. If you were redirected, go back to the original site first.
 - **Stop** ends access after confirmation and keeps the tab open. To close it too, ask the assistant to finish the task.
+
+In the extension’s **Settings → General**, **Minimize the window on return** is on by default. Turn it off and save to keep the window visible the next time you return control, even for a task you already control. The setting to close empty windows after tasks finish is independent.
 
 <details>
 <summary>See the page controls and task manager</summary>
@@ -238,6 +242,12 @@ Open settings in the upper-right corner of the Tabnip popup to see active tasks,
 - Each task is scoped to the URL scheme, host and effective port. A redirect can pause a task. For separate sign-ins, use different Chrome profiles. Tab groups share the profile’s sign-in.
 - Device checks, system prompts and some embedded pages need your help. Keep Chrome and the extension running. Computer sleep can interrupt tasks.
 
+## Edit and check a page
+
+Use `tabnip --brief refs TASK textbox` to find an expression editor. Use `fill` once, then get a fresh reference and check `field` before saving. Tabnip also recognizes common CodeMirror, Monaco and Ace layouts. With known labels, [batch related steps](skills/tabnip/SKILL.md#actions) to avoid repeatedly returning the whole page.
+
+For an xterm.js session, [read the terminal](skills/tabnip/SKILL.md#web-terminals) with `tabnip terminal TASK`. Input and Enter are separate actions. The output can contain private data. Text recognized from a canvas can be wrong or unavailable.
+
 ## Verify a change
 
 **Check the page before continuing.** A standalone hover or click exits with a nonzero status. `code: "dispatched"` and `outcome: "unknown"` mean only that the action was sent. Use [`expect`](skills/tabnip/SKILL.md#actions) to check for new text or a control. After a timeout, `expect TASK --resume` rechecks a valid condition without repeating the action.
@@ -245,8 +255,8 @@ Open settings in the upper-right corner of the Tabnip popup to see active tasks,
 **Never repeat an uncertain submission or upload.** Use `expect TASK --resume` on the original task to [check a late receipt](skills/tabnip/publishing.md). A pending result keeps the tab open. A verified failure lets you correct the draft.
 
 - **YouTube Studio** can refresh the original content list once if a success dialog covers a stale row. It requires two consecutive public readings for the same video ID. A watch link alone cannot confirm publication.
-- **X** lists each recognized account by handle in `refs TASK @`. Verify the active account outside the menu. If the sidebar **Post** link times out while opening the editor, inspect the page, navigate within the same origin or finish the task. A matching image preview with **Edit** and **Remove** can confirm attachment. Check upload completion separately.
-- **Pinterest** reports a saved preview’s intrinsic dimensions and, when identifiable, its asset ID in `pin TASK`. A preview alone leaves upload completion unconfirmed.
+- **X** lists each recognized account by handle in `refs TASK @`. Verify the active account outside the menu. If the sidebar **Post** link times out while opening the editor, inspect the page, navigate within the same origin or finish the task. For a single image, Tabnip compares the preview pixels and dimensions with the original. **Edit** and **Remove** may include the exact filename. `attached` confirms the image is in the draft. Check upload completion separately.
+- **Pinterest** can show the preview’s intrinsic size and available asset ID in `pin TASK`, including in the design editor. A preview or “Changes saved” leaves upload completion unconfirmed.
 - **Other editors** can verify matching attachments or the original draft’s new submission receipt. `sameDraft: true` confirms submission without disclosing a private URL. Check the audience separately.
 
 <details>

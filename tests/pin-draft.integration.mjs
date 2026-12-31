@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { Driver } from '../dist/extension/driver.js'
 import { paired } from './native.mjs'
-import { draft, url, assetId } from './pin-draft.mjs'
+import { draft, url, assetId, image } from './pin-draft.mjs'
 
 // Production CLI, host and extension with a new document and a fresh
 // driver after selection. The simulated picker consumes the file once.
@@ -20,6 +20,7 @@ for (const outcome of ['uploaded', 'failed']) {
     function restore(id) {
       documentId = id
       page = draft(t)
+      page.root.setAttribute('data-active-account', 'original-account')
       page.picker.onchange = () => {
         selections++
         page.picker.files = []
@@ -47,7 +48,10 @@ for (const outcome of ['uploaded', 'failed']) {
       notify() {},
       async save(state) {
         saved = structuredClone(state)
-        assert.doesNotMatch(JSON.stringify(saved ?? {}), /private|Paper boat|abcdef0123|AQI=/)
+        assert.doesNotMatch(
+          JSON.stringify(saved ?? {}),
+          /private|Paper boat|abcdef0123|AQI=|original-account/,
+        )
       },
     }
     let driver = new Driver(pages, hooks, '0.0.1')
@@ -63,9 +67,12 @@ for (const outcome of ['uploaded', 'failed']) {
     task = (await cmd('start', url, 'Check draft', '--interact')).task
     const upload = async (id) => cmd('upload', (await cmd('refs', 'file')).controls[0].ref, id, file)
     assert.equal((await upload('image')).upload, 'unknown')
+    page.preview()
+    assert.equal((await cmd('pin')).pin.asset.id, assetId)
     assert.equal((await upload('another')).code, 'unknown')
     assert.equal((await cmd('finish')).kept, true)
     const state = structuredClone(saved)
+    assert.match(state.pendingUpload.pinAssetDigest, /^[a-f0-9]{64}$/)
     await host.stop()
     await driver.interrupt('expired')
     peer = await host.start(host.profile, host.proof)
@@ -75,7 +82,7 @@ for (const outcome of ['uploaded', 'failed']) {
     await driver.recover(state)
     for (const op of ['take', 'give']) await driver.intent({ op, task, round: driver.task.round })
     assert.equal((await cmd('wait')).state, 'running')
-    page.preview()
+    const photo = page.preview()
     const read = await cmd('pin')
     assert.equal(read.ok, true, JSON.stringify(read))
     assert.equal(read.pin.asset.id, assetId)
@@ -83,9 +90,25 @@ for (const outcome of ['uploaded', 'failed']) {
     assert.equal(read.pin.description.value, 'Fold one\n\nFold two')
     assert.equal(read.pin.altText.value, 'Blue boat')
     assert.equal(read.pin.destination.status, 'present')
-    assert.doesNotMatch(JSON.stringify(read), /private|sig=|pinDraft/)
+    assert.doesNotMatch(
+      JSON.stringify(read),
+      /private|sig=|pinDraft|pinObject|pinAssetDigest|original-account/,
+    )
     assert.equal((await cmd('status')).upload, 'unknown')
     page.output.textContent = rejected ? '图片上传失败' : 'Upload complete'
+    page.root.setAttribute('data-active-account', 'different-account')
+    assert.equal((await cmd('pin')).pin.asset.status, rejected ? 'unknown' : 'preview')
+    assert.equal((await cmd('expect', '--resume', '1')).upload, 'unknown')
+    page.root.setAttribute('data-active-account', 'original-account')
+    page.root.dataset.draftId = 'other-draft'
+    assert.equal((await cmd('pin')).pin.asset.status, rejected ? 'unknown' : 'preview')
+    page.root.dataset.draftId = 'private-draft'
+    assert.equal((await cmd('pin')).pin.asset.status, outcome)
+    photo.src = image.replace('6789.png', '6781.png')
+    assert.equal((await cmd('pin')).pin.asset.status, rejected ? 'unknown' : 'preview')
+    assert.equal((await cmd('expect', '--resume', '1')).upload, 'unknown')
+    assert.equal((await cmd('finish')).kept, true)
+    photo.src = image
     const result = await cmd('expect', '--resume', '1')
     assert.equal(result.outcome, outcome, JSON.stringify(result))
     if (rejected) assert.equal(result.code, 'upload_failed')

@@ -28,6 +28,8 @@ node perf/bench/focused.mjs
 
 The [benchmark](focused.mjs) starts a temporary native host and uses a simulated page with 55 ordinary buttons, an export button, a hidden file input and 720 text snippets. It checks the requested value before comparing UTF-8 JSON bytes and read counts. A label-only snapshot has no usable reference. Compare the `button` row when a later click needs a reference.
 
+The `briefRefs` row compares `tabnip refs TASK` and `tabnip --brief refs TASK` for the same 40 controls. The benchmark checks each label, role, fresh reference and pagination marker. Byte savings and token savings can differ.
+
 Add `--samples` to include the synthetic `full` and `focused` response arrays for offline token counting. Encode each response separately as compact JSON and add the counts per array. The temporary task and reference IDs can vary across runs. See [measurements and limitations](../focused-reads.md).
 
 ## Dashboard worker

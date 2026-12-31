@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Verification, studioOrigin, taskDigest } from '../dist/extension/verification.js'
+import {
+  Verification,
+  pinObjectDigest,
+  studioOrigin,
+  taskDigest,
+} from '../dist/extension/verification.js'
 
 const original = { view: 'v', documentId: 'page' }
 const observation = { documentId: 'page', ok: true }
@@ -186,6 +191,9 @@ test('an upload outcome is scoped to one selection, with only a matching saved P
       ...event,
       documentId: changed ? 'next' : 'page',
       pinDraft: binding,
+      ...(changed && origin === pin && outcome === 'uploaded'
+        ? { pinObject: { view: original.view, id: 'a'.repeat(32) } }
+        : {}),
     })
     if (result) {
       positives++
@@ -197,6 +205,42 @@ test('an upload outcome is scoped to one selection, with only a matching saved P
     }
   }
   assert.equal(positives, 20)
+})
+
+test('a bound Pin object only narrows the original draft proof across a document change', async () => {
+  const task = { id: 'task', origin: pin }
+  const view = original.view
+  const id = 'a'.repeat(32)
+  const pinDraft = 'c'.repeat(64)
+  const pinAssetDigest = await pinObjectDigest(task, view, id)
+  task.pendingUpload = { ...upload, pinDraft, pinAssetDigest }
+  const event = { ...observation, verified: 'uploaded', pinObject: { view, id } }
+  const next = { ...event, documentId: 'new', pinDraft }
+  assert.equal(
+    await start({ ...task, pendingUpload: { ...upload, pinDraft } }).observe({
+      ...next,
+      pinObject: undefined,
+    }),
+    undefined,
+  )
+  for (const receipt of [event, next]) {
+    assert.equal((await start(task).observe(receipt))?.kind, 'uploaded')
+    for (const pinObject of [
+      undefined,
+      { view, id: 'b'.repeat(32) },
+      { view: 'other', id },
+      { view, id: 'invalid' },
+      { view, id: [id] },
+    ])
+      assert.equal(await start(task).observe({ ...receipt, pinObject }), undefined)
+    for (const other of [{ id: 'other' }, { origin: site }, { pendingSubmission: publisher }])
+      assert.equal(await start({ ...task, ...other }).observe(receipt), undefined)
+    assert.equal(await start(task).observe({ ...receipt, verified: undefined }), undefined)
+  }
+  assert.equal(await start(task).observe({ ...next, pinDraft: 'd'.repeat(64) }), undefined)
+  const pending = start(task).observe(next)
+  task.pendingUpload = { ...task.pendingUpload }
+  assert.equal(await pending, undefined)
 })
 
 test('stale, unsolicited and contradictory receipts are never a substitute for the original operation', async () => {

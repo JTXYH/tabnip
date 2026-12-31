@@ -24,7 +24,9 @@ import { Tasks } from './tasks.js'
 import {
   autoCloseDefault,
   expired,
+  minimizeOnReturnDefault,
   readAutoClose,
+  readMinimizeOnReturn,
   readLimits,
   limitKeys,
   protocolLimits,
@@ -92,6 +94,7 @@ const tasks = new Tasks(
   browser,
   {
     limits: () => log.limits,
+    minimizeOnReturn: () => minimizeOnReturn,
     access(url) {
       if (sites.denies(url.hostname)) return 'blocked'
       if (!automatic || !covers(automaticScope, url.protocol)) return 'ask'
@@ -154,6 +157,7 @@ let profile = '',
   pairRequest: string | undefined
 let language = lang(chrome.i18n.getUILanguage())
 let automaticScope: SiteScope = defaultScope
+let minimizeOnReturn: boolean = minimizeOnReturnDefault
 let autoCloseWindow: boolean = autoCloseDefault
 let disconnecting = false
 let notify = true,
@@ -167,10 +171,12 @@ let lastPageMs: number | undefined
 const pageOps = new Set([
   'read',
   'receipt',
+  'terminal',
   'batch',
   'click',
   'cdpClick',
   'hover',
+  'enter',
   'upload',
   'fill',
   'select',
@@ -292,6 +298,7 @@ function settings(): SettingsState {
     automatic,
     automaticScope,
     notify,
+    minimizeOnReturn,
     autoCloseWindow,
     profile,
     metrics,
@@ -321,6 +328,7 @@ function updateSettings() {
     value.automatic,
     value.automaticScope,
     value.notify,
+    value.minimizeOnReturn,
     value.autoCloseWindow,
     value.prepared,
     value.windowVisible,
@@ -591,6 +599,7 @@ async function boot() {
       'language',
       'enabled',
       'notify',
+      'minimizeOnReturn',
       'autoCloseWindow',
       'automaticFor',
       'automaticScope',
@@ -609,6 +618,7 @@ async function boot() {
   if (saved.profile !== profile || saved.proof !== proof)
     await chrome.storage.local.set({ profile, proof })
   notify = saved.notify !== false
+  minimizeOnReturn = readMinimizeOnReturn(saved.minimizeOnReturn)
   autoCloseWindow = readAutoClose(saved.autoCloseWindow)
   log.restore(saved.activityDays, saved.activityHistory, readLimits(saved.limits))
   const scope = saved.automaticScope === undefined ? legacyScope : saved.automaticScope
@@ -737,12 +747,14 @@ let edits = Promise.resolve()
 async function applyPreferences(msg: Record<string, unknown>) {
   if (msg.revision !== revision || msg.profile !== profile) throw Error('conflict')
   const { automatic: auto, notify: reminders, days, clear, blocked } = msg
+  const minimize = msg.minimizeOnReturn === undefined ? minimizeOnReturn : msg.minimizeOnReturn
   const closeAfter = msg.autoCloseWindow === undefined ? autoCloseWindow : msg.autoCloseWindow
   const scope = msg.automaticScope === undefined ? automaticScope : msg.automaticScope
   if (
     typeof auto !== 'boolean' ||
     !validScope(scope) ||
     typeof reminders !== 'boolean' ||
+    typeof minimize !== 'boolean' ||
     typeof closeAfter !== 'boolean' ||
     !validDays(days) ||
     typeof clear !== 'boolean' ||
@@ -807,8 +819,9 @@ async function applyPreferences(msg: Record<string, unknown>) {
     await chrome.storage.local.set({ notify: reminders })
     notify = reminders
   }
-  if (closeAfter !== autoCloseWindow) {
-    await chrome.storage.local.set({ autoCloseWindow: closeAfter })
+  if (minimize !== minimizeOnReturn || closeAfter !== autoCloseWindow) {
+    await chrome.storage.local.set({ minimizeOnReturn: minimize, autoCloseWindow: closeAfter })
+    minimizeOnReturn = minimize
     autoCloseWindow = closeAfter
   }
   if (enabling) {
@@ -1277,6 +1290,15 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (change.status === 'loading') driver.loading(id)
   if (change.groupId !== undefined && change.groupId !== t.page.group)
     return void driver.interrupt('moved')
+  // Protect an interactive document even if an image or video is still loading.
+  if (
+    tab.active &&
+    tab.status === 'loading' &&
+    !tab.pendingUrl &&
+    (change.status || change.url || change.title) &&
+    tab.url?.startsWith(t.origin + '/')
+  )
+    updateGlow(true)
   if (['human', 'paused', 'manual'].includes(t.phase)) {
     // A login can navigate away. Reattach controls only after returning
     // to the approved origin. No preview, title or page read while paused.

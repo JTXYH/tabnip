@@ -2,8 +2,8 @@ import { createInterface } from 'node:readline'
 import { readFileSync } from 'node:fs'
 import { progressCards, refresh } from './progress.mjs'
 
-const uri = 'ui://tabnip/progress-v5.html'
-const previous = [2, 3, 4].map((version) => `ui://tabnip/progress-v${version}.html`)
+const uri = 'ui://tabnip/progress-v6.html'
+const previous = [2, 3, 4, 5].map((version) => `ui://tabnip/progress-v${version}.html`)
 const resource = { uri, name: 'Tabnip', mimeType: 'text/html;profile=mcp-app' }
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8')
 

@@ -694,8 +694,22 @@ async function groupChecks({
   await popupOpen(second.win, true)
   assert.equal((await e.cli(['handoff', secondId, 'confirm', '1'])).code, 'timeout')
   assert.equal((await e.cli(['status', secondId])).state, 'manual')
+  const userClick = async (permitted) => {
+    const p = pages[0]
+    const before = await p.evaluate(() => window.attempts)
+    const b = await p.locator('#find').boundingBox()
+    await p.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+    assert.equal(await p.evaluate(() => window.attempts), before + Number(permitted))
+  }
+  await userClick(false)
   await act(secondId, 'take')
   await expectGlow(pages[0], false)
+  await pages[0].waitForFunction(() => {
+    const el = document.getElementById('find'),
+      r = el.getBoundingClientRect()
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el
+  })
+  await userClick(true)
   await popupOpen(second.win, true)
   await act(secondId, 'give')
   for (let n = 0; n < 50 && (await e.cli(['status', secondId])).state !== 'running'; n++) await wait(30)
@@ -703,6 +717,7 @@ async function groupChecks({
   assert.equal((await e.cli(['wait', secondId, '8'])).state, 'running')
   await expectGlow(pages[0], true)
   assert.equal((await e.cli(['status'])).windowVisible, true)
+  await userClick(false)
   assert.equal((await e.cli(['stop', others[0]])).kept, true)
   const kept = pages[ids.indexOf(others[0])]
   assert.ok(!kept.isClosed())

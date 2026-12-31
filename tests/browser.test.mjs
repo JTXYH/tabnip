@@ -1086,6 +1086,28 @@ test('a failed watch cannot cancel automatic minimization for an existing takeov
   assert.equal(windowVisible(), false)
 })
 
+test('keeping the window open still validates and releases only the returned task', async (t) => {
+  const { a, b, live, lookup, calls } = await startPair(t)
+  await browser.show(a, guard)
+  await browser.show(b, guard)
+  calls.length = 0
+  await browser.minimize(b, origin, guard, false)
+  assert.equal(lookup(a.tab).active, true)
+  await browser.check(b, origin)
+  const tab = lookup(a.tab)
+  const original = tab.url
+  tab.url = 'https://other.test/'
+  await assert.rejects(browser.minimize(a, origin, guard, false), { reason: 'scope' })
+  assert.equal(agentTab(a, tab), false)
+  tab.url = original
+  await browser.minimize(a, origin, guard, false)
+  assert.equal(agentTab(a, tab), true)
+  assert.equal(live.state, 'normal')
+  assert.equal(windowVisible(), true)
+  assert.deepEqual(calls, [['update', a.tab, { active: true }]])
+  await browser.check(a, origin)
+})
+
 test('a chat task shares the minimized group window until explicit handoff', async (t) => {
   const { a, b, live, calls, activate } = await startPair(t)
   activate(b.tab)

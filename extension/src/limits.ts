@@ -7,6 +7,9 @@ export const retention = { initial: 7, max: 365, choices: [0, 1, 3, 7, 30, 90] }
 export const durationChoices = [30, 60, 120, 240, 480, 1440, 0]
 export const autoCloseDefault = true
 export const readAutoClose = (value: unknown) => (typeof value === 'boolean' ? value : autoCloseDefault)
+export const minimizeOnReturnDefault = true
+export const readMinimizeOnReturn = (value: unknown) =>
+  typeof value === 'boolean' ? value : minimizeOnReturnDefault
 
 // Fixed protocol ceilings, independent of task duration and profile preferences.
 // Keep the native transport timeout above each corresponding operation.

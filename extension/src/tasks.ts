@@ -15,6 +15,7 @@ import {
 
 interface Hooks {
   limits?(): Limits
+  minimizeOnReturn?(): boolean
   access(url: URL): 'auto' | 'ask' | 'attention' | 'blocked'
   save(id: string, task?: Task, ended?: Identity): Promise<void>
   record?(task: Task, step: Step): void
@@ -77,6 +78,7 @@ export class Tasks {
       this.pages,
       {
         limits: () => this.limits,
+        minimizeOnReturn: this.hooks.minimizeOnReturn,
         access: (url) => this.hooks.access(url),
         record: (task, step) => this.hooks.record?.(task, step),
         finished: (task) => this.hooks.finished?.(task),

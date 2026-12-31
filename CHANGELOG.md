@@ -2,6 +2,14 @@
 
 ## 0.0.1 · Unreleased developer preview
 
+- Block manual page input while the assistant has control. The task bar still accepts takeover and stop requests. Returning control restores the guard.
+- Fill expression editors with partially covered text areas or separate keyboard sinks. Check the rendered value before reporting a committed edit.
+- Read xterm.js output on request, including local recognition of supported terminal canvases. Send text and Enter separately. Neither event proves execution.
+- Use `tabnip --brief` for compact verified replies. Reuse the extension’s isolated code for actions on the same document and recheck ownership on every invocation.
+
+- Detect active connections with read-only profile locks. The CLI reports `access_denied` for permission failures and distinguishes an unknown action result from a disconnection.
+- Use ordinary clicks for text menu rows with decorative icons. Interrupted browser mouse input reports the last attempted `pointerPhase` without replaying the gesture.
+- To keep the task window open when you return control, turn off **Minimize the window on return** under **General**. The saved choice applies on the next return.
 - Distinguish a **Post** navigation link from the final submit button. A missing editor no longer prevents inspection, same-origin navigation or safe task cleanup.
 - Recheck a pending upload with `expect TASK --resume` without selecting files again. A video preview can confirm an X draft attachment. YouTube Studio can confirm an upload with a new completion notice and video link. Publication requires separate evidence.
 - Show the Dock and menu bar icons independently. Click the menu bar cat once to open or restore the Mac manager. **Quit Tabnip** is at the bottom right of **Connection** and **Settings**.
@@ -31,7 +39,7 @@
 - Compact snapshots and JSON batches. The action step records `dispatched` for a hover, click or navigation. An explicit `expect` can confirm new text or a new control as `ready`. A final read alone leaves the action `unknown`.
 - Standby recovery after restoring or minimizing an existing window, plus a manual path if Chrome replaces it with New Tab on reload.
 - The paired native host can acknowledge a manual return between CLI calls. Other groups keep working during a takeover.
-- Assistants following the [agent guide](skills/tabnip/SKILL.md) show one card per conversation in a configured MCP Apps client. Later tasks join automatically. Expand the card to check progress and take over individual tasks. The CLI returns an optional group ID in `progressCard.arguments`. Clients without a conversation ID keep separate task cards.
+- Assistants following the [agent guide](skills/tabnip/SKILL.md) show one card per conversation in a configured MCP Apps client. The list opens when a second task joins. If you collapse it, progress updates keep it collapsed. The CLI returns an optional group ID in `progressCard.arguments`. Clients without a conversation ID keep separate task cards.
 - The [chat card](docs/tabnip-card.md#english) fills the available width and shows the current action, step count and batch progress. **Preview** opens the task tab in Chrome while the assistant keeps working. **Take over** replaces it during a pending handoff. Return control in Chrome. The card runs over local stdio without screen capture, page input or a network listener. Website permissions cover HTTP and HTTPS only.
 - Confirm a new pairing in the Chrome popup. Existing pairings reconnect directly. Pairing and card control no longer require manual codes.
 - Scrolling detects main content panes and visible same-origin frames. At a boundary the CLI reports why the page stayed still.

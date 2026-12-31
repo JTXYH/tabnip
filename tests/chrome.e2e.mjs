@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { environment } from './native.mjs'
 import { popup } from './popup.mjs'
 import { pointerChecks } from './pointer.mjs'
+import { widgetChecks } from './widgets.mjs'
 import { stabilityChecks } from './stability.mjs'
 import { publishingChecks } from './publishing.mjs'
 import { xAccountChecks } from './x-accounts.mjs'
@@ -403,6 +404,7 @@ try {
     assert.match((await editor('read')).page.text, /Preview 1 visible/)
     assert.equal((await editor('finish')).kept, false)
     await pointerChecks({ ctx, worker, e, click, until, popupOpen })
+    await widgetChecks({ ctx, e, click, until, popupOpen })
     await publishingChecks({ ctx, e, click, until, popupOpen })
     await xAccountChecks({ ctx, e, click, until, popupOpen })
     await stabilityChecks({ ctx, e, click, until, popupOpen, out })

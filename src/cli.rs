@@ -16,12 +16,17 @@ fn help() {
     println!(
         "{}",
         if zh {
-            "用法   tabnip [--profile ID] 命令"
+            "用法   tabnip [--brief] [--profile ID] 命令"
         } else {
-            "Usage   tabnip [--profile ID] COMMAND"
+            "Usage   tabnip [--brief] [--profile ID] COMMAND"
         }
     );
     for (usage, en, cn) in [
+        (
+            "--brief",
+            "Shorter successful page replies. Keep errors, uncertainty and receipts.",
+            "精简成功的页面回执，保留错误、待核验状态和操作证据。",
+        ),
         (
             "install EXTENSION_ID [--link]",
             "Register the local host",
@@ -91,6 +96,16 @@ fn help() {
             "field TASK REF",
             "Read one fresh field, switch, tag list or file count",
             "用新引用回读单个字段、开关、标签列表或已选文件数",
+        ),
+        (
+            "terminal TASK [REF]",
+            "Read visible terminal output. Canvas text may contain recognition errors.",
+            "读取终端可见内容。画布识别可能有误。",
+        ),
+        (
+            "enter TASK REF ID",
+            "Send Enter once to a verified terminal. Inspect output before any further action.",
+            "向核对过的终端发送一次回车。先核对输出，再决定下一步。",
         ),
         (
             "pin TASK [--timing]",
@@ -171,6 +186,14 @@ fn message(code: &str, locale: &str) -> &'static str {
     let (en, cn) = match code {
         "usage" => ("Check the command with --help.", "请用 --help 核对命令。"),
         "batch" => ("Check the JSON steps.", "请检查 JSON 步骤。"),
+        "terminal_unavailable" => (
+            "No readable terminal output. Take over to check the screen. Do not resend input.",
+            "当前终端没有可读输出。请接管核对画面，勿重复输入或回车。",
+        ),
+        "terminal_dispatch" => (
+            "Input sent. Check terminal output with a fresh reference. Do not resend.",
+            "已发出输入。请用新引用核对终端输出，勿重复输入或回车。",
+        ),
         "upload_failed" => (
             "The site rejected the file. Check the picker and upload status.",
             "网站拒绝了文件，请核对文件框和上传状态。",
@@ -260,6 +283,14 @@ fn message(code: &str, locale: &str) -> &'static str {
             "Open Chrome and connect the extension.",
             "请打开 Chrome 并连接扩展。",
         ),
+        "access_denied" => (
+            "Local access denied. Check the connection with tabnip doctor in an authorized environment on this Mac.",
+            "当前环境无权访问本机 Tabnip。请在获准的本机环境中运行 tabnip doctor 核实连接。",
+        ),
+        "socket" => (
+            "Local communication failed. Check the connection with tabnip doctor.",
+            "本机通信异常，请用 tabnip doctor 核实连接。",
+        ),
         "multiple" => (
             "Choose one profile with --profile.",
             "请用 --profile 指定配置。",
@@ -314,9 +345,21 @@ fn message(code: &str, locale: &str) -> &'static str {
             "Timed out. Check status before continuing.",
             "等待超时，请先查看状态。",
         ),
-        "disconnected" | "unknown" => (
-            "Connection lost or result unknown. Do not repeat the action.",
-            "连接中断或结果未知，请勿重复操作。",
+        "disconnected" => (
+            "Connection lost. Check the original task. Do not repeat the action.",
+            "连接中断，请核对原任务，勿重复操作。",
+        ),
+        "unknown" => (
+            "Result unknown. Check the original task and page. Do not repeat the action.",
+            "操作结果未知，请核对原任务状态和页面，勿重复操作。",
+        ),
+        "cdp_move" => (
+            "CDP stopped at mouse movement, before the button press. Check the page. Do not replay the action.",
+            "CDP 鼠标操作停在移动阶段，尚未发送按下事件。请先核对页面，勿重复操作。",
+        ),
+        "cdp_unknown" => (
+            "CDP mouse input could not be confirmed. Check the page. Do not replay the action.",
+            "无法确认 CDP 鼠标操作的结果。请先核对页面，勿重复操作。",
         ),
         "unsafe_dir" | "unsafe_file" => (
             "Check ownership and file permissions.",
@@ -458,14 +501,18 @@ fn arguments(parts: &[&str]) -> Result<Value> {
         }
         ["status"] | ["status" | "stop" | "finish" | "cancel", _] => Ok(json!({})),
         [detail @ ("links" | "media" | "pin"), _] => Ok(json!({"detail":detail})),
-        ["field", _, reference]
+        [kind @ ("field" | "terminal"), _, reference]
             if !reference.is_empty()
                 && reference.len() <= 96
                 && reference
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) =>
         {
-            Ok(json!({"detail":"field","ref":reference}))
+            if *kind == "terminal" {
+                Ok(json!({"ref":reference}))
+            } else {
+                Ok(json!({"detail":"field","ref":reference}))
+            }
         }
         ["pin", _, "--timing"] => Ok(json!({"detail":"pin","timing":true})),
         ["activity", _, kind @ ("find" | "think" | "idle")] => Ok(json!({"kind":kind})),
@@ -560,7 +607,7 @@ fn arguments(parts: &[&str]) -> Result<Value> {
         ["click", _, reference, id, "--cdp"] => {
             Ok(json!({"ref":reference,"action":id,"inputMode":"cdp"}))
         }
-        ["click" | "hover", _, reference, id] => Ok(json!({"ref":reference,"action":id})),
+        ["click" | "hover" | "enter", _, reference, id] => Ok(json!({"ref":reference,"action":id})),
         ["upload", _, reference, id, "--expect", text, _, ..]
             if !text.trim().is_empty()
                 && text.encode_utf16().count() <= 128
@@ -595,11 +642,19 @@ fn exchange(dir: &Path, p: &str, value: &Value, seconds: u64) -> Result<Value> {
     exchange_with_timeout(dir, p, value, Duration::from_secs(seconds + 6))
 }
 
+fn connect_error(err: io::Error) -> &'static str {
+    match err.kind() {
+        io::ErrorKind::PermissionDenied => "access_denied",
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => "offline",
+        _ => "socket",
+    }
+}
+
 fn exchange_with_timeout(dir: &Path, p: &str, value: &Value, timeout: Duration) -> Result<Value> {
     if timeout.is_zero() {
         return Err("timeout");
     }
-    let mut stream = UnixStream::connect(files::socket(dir, p)?).map_err(|_| "offline")?;
+    let mut stream = UnixStream::connect(files::socket(dir, p)?).map_err(connect_error)?;
     host::verify_peer(&stream)?;
     stream
         .set_read_timeout(Some(timeout))
@@ -710,9 +765,12 @@ pub fn card_status(dir: &Path, profile: &str, task: &str, deadline: Instant) -> 
 }
 
 fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Result<Value> {
-    let key = files::read_private(&dir.join(format!("{p}.key"))).map_err(|_| "unpaired")?;
+    let key = files::read_private(&dir.join(format!("{p}.key"))).map_err(|code| match code {
+        "missing" => "unpaired",
+        _ => code,
+    })?;
     if !wire::is_hex(&key, 64) {
-        return Err("unpaired");
+        return Err("state_file");
     }
     if parts == ["doctor"] {
         let mut ping = exchange(dir, p, &json!({"op":"ping","v":PROTOCOL,"auth":key}), 3)?;
@@ -779,6 +837,7 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
     } else {
         match files::read_private(&path) {
             Ok(grant) => grant,
+            Err("access_denied") => return Err("access_denied"),
             Err("missing") if op == "finish" => {
                 // A normal finish deletes the task credential. Only accept
                 // an exact positive receipt from this paired profile. Never
@@ -931,6 +990,11 @@ fn focused_reply(args: &Value, reply: &Value) -> Result<Value> {
     if let Some(state) = reply["state"].as_str() {
         out["state"] = json!(state);
     }
+    for key in ["submission", "upload"] {
+        if reply[key] == "unknown" {
+            out[key] = json!("unknown")
+        }
+    }
     let mut more = page["truncated"] == true;
     if args["focus"] == "find" {
         let text = page["text"].as_str().ok_or("unknown")?;
@@ -989,6 +1053,7 @@ fn public_reply(mut reply: Value) -> Value {
             "ticket",
             "id",
             "activeTaskIds",
+            "terminalFrame",
             "cdpClick",
         ] {
             object.remove(field);
@@ -1004,6 +1069,85 @@ fn public_reply(mut reply: Value) -> Value {
         }
     }
     reply
+}
+
+// Compact only after checking the original, complete evidence. No change to
+// the wire protocol, action ledger, failure details, or default JSON output.
+fn shorten(command: &str, reply: &mut Value) {
+    if reply["ok"] != true
+        || !reply["upload"].is_null()
+        || !reply["submission"].is_null()
+        || !matches!(
+            command,
+            "read"
+                | "find"
+                | "refs"
+                | "field"
+                | "terminal"
+                | "snapshot"
+                | "batch"
+                | "fill"
+                | "select"
+                | "expect"
+                | "scroll"
+                | "links"
+                | "media"
+                | "pin"
+                | "upload"
+        )
+        || !matches!(
+            reply["outcome"].as_str(),
+            Some("ready" | "committed" | "saved" | "selected" | "attached" | "uploaded")
+        )
+    {
+        return;
+    }
+    if let Some(o) = reply.as_object_mut() {
+        for key in [
+            "extensionVersion",
+            "task",
+            "round",
+            "expiresAt",
+            "maxActions",
+            "message",
+        ] {
+            o.remove(key);
+        }
+        if o.get("code") == o.get("outcome") {
+            o.remove("code");
+        }
+    }
+    fn tuples(list: &mut Value, keys: &[&str]) {
+        let Some(rows) = list.as_array_mut() else {
+            return;
+        };
+        for row in rows {
+            let Some(o) = row.as_object_mut() else {
+                continue;
+            };
+            let mut values = keys
+                .iter()
+                .map(|k| o.remove(*k).unwrap_or(Value::Null))
+                .collect::<Vec<_>>();
+            if !o.is_empty() {
+                values.push(Value::Object(std::mem::take(o)));
+            }
+            *row = Value::Array(values);
+        }
+    }
+    if let Some(steps) = reply.get_mut("steps") {
+        tuples(steps, &["op", "phase"]);
+    }
+    let list = if command == "read" {
+        reply.get_mut("page")
+    } else if command == "refs" {
+        Some(reply)
+    } else {
+        None
+    };
+    if let Some(controls) = list.and_then(|p| p.get_mut("controls")) {
+        tuples(controls, &["role", "label", "ref"]);
+    }
 }
 
 fn execute(parts: &[&str]) -> Result<Value> {
@@ -1054,12 +1198,39 @@ fn execute(parts: &[&str]) -> Result<Value> {
     if cmd.is_empty() {
         return Err("usage");
     }
+    // One CLI call to discover and inspect the sole terminal. A replacement,
+    // multiple matches, a partial list or a handoff cannot inherit that ref.
+    if let ["terminal", task] = cmd {
+        let found = request(&dir, &profile, &["refs", task, "terminal"], None)?;
+        if found["ok"] != true {
+            return Ok(found);
+        }
+        if found["more"] == true {
+            return Err("ambiguous");
+        }
+        let controls = found["controls"].as_array().ok_or("terminal_unavailable")?;
+        let mut terminals = controls.iter().filter(|c| c["role"] == "terminal");
+        let reference = terminals
+            .next()
+            .and_then(|c| c["ref"].as_str())
+            .ok_or("terminal_unavailable")?;
+        if terminals.next().is_some() {
+            return Err("ambiguous");
+        }
+        let mut result = request(&dir, &profile, &["terminal", task, reference], None)?;
+        if result["ok"] == true && result["state"] == "running" {
+            result["ref"] = json!(reference)
+        }
+        return Ok(result);
+    }
     request(&dir, &profile, cmd, None)
 }
 
 pub fn run(args: &[String]) -> ExitCode {
     let parts = args.iter().map(|s| s.as_str()).collect::<Vec<_>>();
-    if matches!(parts.as_slice(), [] | ["-h" | "--help" | "help"]) {
+    let brief = parts.first() == Some(&"--brief");
+    let parts = &parts[usize::from(brief)..];
+    if matches!(parts, [] | ["-h" | "--help" | "help"]) {
         help();
         return ExitCode::SUCCESS;
     }
@@ -1067,27 +1238,38 @@ pub fn run(args: &[String]) -> ExitCode {
         println!("Tabnip {VERSION}");
         return ExitCode::SUCCESS;
     }
-    let mut reply = public_reply(execute(&parts).unwrap_or_else(error));
+    let mut reply = public_reply(execute(parts).unwrap_or_else(error));
+    let command = match parts {
+        ["--profile", _, cmd @ ..] if !cmd.is_empty() => cmd,
+        _ => parts,
+    };
     let hint = reply.as_object_mut().and_then(|o| o.remove("hostLanguage"));
     if let Some(code) = reply["code"].as_str() {
         let locale = crate::configured_language(hint.as_ref().and_then(Value::as_str))
             .unwrap_or_else(language);
-        let command = match parts.as_slice() {
-            ["--profile", _, cmd @ ..] if !cmd.is_empty() => cmd,
-            _ => parts.as_slice(),
-        };
         let steps = reply["steps"]
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
+        let last = steps.last().unwrap_or(&reply);
         let click = match steps {
             [.., step, check] if check["op"] == "expect" && step["op"] == "click" => step,
             [.., step] if step["op"] == "click" => step,
             _ => &reply,
         };
         let hint_code = match (code, command[0]) {
+            ("dispatched", "enter" | "fill") => "terminal_dispatch",
             ("busy", "install" | "switch-extension" | "uninstall" | "forget") => "maintenance_busy",
             ("busy", "start") => "start_busy",
+            ("unknown", _) if last["inputMode"] == "cdp" => {
+                if last["pointerPhase"] == "move"
+                    && (command[0] == "click" || last["op"] == "click")
+                {
+                    "cdp_move"
+                } else {
+                    "cdp_unknown"
+                }
+            }
             ("manual", _) if reply["state"] == "paused" && reply["reason"] == "scope" => {
                 "scope_paused"
             }
@@ -1120,6 +1302,9 @@ pub fn run(args: &[String]) -> ExitCode {
         };
         reply["message"] = json!(message(hint_code, locale));
     }
+    if brief {
+        shorten(command[0], &mut reply)
+    }
     println!("{reply}");
     if reply["ok"] == true {
         ExitCode::SUCCESS
@@ -1131,6 +1316,85 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brief_success_keeps_target_fields_and_step_details() {
+        let mut view = json!({"ok":true,"state":"running","task":"one","round":7,"outcome":"ready",
+        "page":{"view":"V","next":20,"truncated":true,"controls":[
+            {"role":"checkbox","label":"Show","ref":"r","checked":false,"inDialog":true},
+            {"role":"button","label":"Next","ref":"go"}
+        ]}});
+        shorten("read", &mut view);
+        assert_eq!(
+            view,
+            json!({"ok":true,"state":"running","outcome":"ready",
+            "page":{"view":"V","next":20,"truncated":true,"controls":[
+                ["checkbox","Show","r",{"checked":false,"inDialog":true}],
+                ["button","Next","go"]
+            ]}})
+        );
+        let mut batch = json!({"ok":true,"outcome":"committed","code":"committed","done":1,
+            "steps":[{"op":"fill","phase":"committed","committed":["tag"]}]});
+        shorten("batch", &mut batch);
+        assert_eq!(
+            batch,
+            json!({"ok":true,"outcome":"committed","done":1,
+            "steps":[["fill","committed",{"committed":["tag"]}]]})
+        );
+    }
+
+    #[test]
+    fn brief_changes_neither_permissions_nor_uncertain_outcomes() {
+        for (command, mut reply) in [
+            (
+                "start",
+                json!({"ok":true,"task":"t","outcome":"ready","progressCard":{"index":1}}),
+            ),
+            (
+                "batch",
+                json!({"ok":false,"code":"timeout","task":"t","done":1,"steps":[{"op":"expect","phase":"timeout"}]}),
+            ),
+            (
+                "enter",
+                json!({"ok":true,"outcome":"unknown","code":"dispatched","task":"t"}),
+            ),
+            (
+                "refs",
+                json!({"ok":true,"outcome":"ready","controls":[],"upload":"unknown","task":"t"}),
+            ),
+            (
+                "read",
+                json!({"ok":true,"outcome":"ready","page":{},"submission":"unknown","task":"t"}),
+            ),
+            (
+                "fill",
+                json!({"ok":false,"outcome":"unknown","pointerPhase":"press","task":"t"}),
+            ),
+        ] {
+            let original = reply.clone();
+            shorten(command, &mut reply);
+            assert_eq!(reply, original);
+        }
+        let focused=focused_reply(&json!({"focus":"refs"}),&json!({"ok":true,"outcome":"ready","state":"running","upload":"unknown","submission":"unknown","page":{"controls":[]}})).unwrap();
+        assert_eq!(focused["upload"], "unknown");
+        assert_eq!(focused["submission"], "unknown");
+    }
+
+    #[test]
+    fn connection_errors_distinguish_access_from_a_missing_listener() {
+        for (errno, code) in [
+            (libc::EPERM, "access_denied"),
+            (libc::EACCES, "access_denied"),
+            (libc::ENOENT, "offline"),
+            (libc::ECONNREFUSED, "offline"),
+            (libc::EMFILE, "socket"),
+        ] {
+            assert_eq!(connect_error(io::Error::from_raw_os_error(errno)), code);
+        }
+        for locale in ["en", "zh"] {
+            assert!(message("access_denied", locale).contains("tabnip doctor"));
+        }
+    }
 
     #[test]
     fn card_buttons_only_accept_their_own_bounded_credentials() {

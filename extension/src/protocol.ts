@@ -21,7 +21,7 @@ export type Reason =
   | 'expired'
   | 'loading'
   | 'page_unavailable'
-export type Action = 'open' | 'click' | 'hover' | 'fill' | 'select' | 'scroll'
+export type Action = 'open' | 'click' | 'hover' | 'enter' | 'fill' | 'select' | 'scroll'
 export type ScrollResult =
   'page' | 'region' | 'frame' | 'top' | 'bottom' | 'none' | 'ambiguous' | 'unavailable'
 export function scrolled(result: ScrollResult) {
@@ -88,6 +88,8 @@ export type Operation = BatchProgress['op'] | 'upload' | 'receipt'
 export interface MouseInput {
   inputMode?: 'dom' | 'cdp'
   fallback?: true
+  // Last attempted event for an incomplete CDP gesture. Delivery is unknown.
+  pointerPhase?: 'move' | 'press' | 'release'
 }
 export interface OperationStep extends MouseInput {
   op: Operation
@@ -107,6 +109,7 @@ const controlRoles = new Set([
   'checkbox',
   'radio',
   'file',
+  'terminal',
 ])
 
 export function isExpectation(value: unknown): value is Expectation {
@@ -159,6 +162,7 @@ export interface LiveRow extends TaskLabel {
 export function allowsRole(action: Action, role: string) {
   return (
     ((action === 'click' || action === 'hover') && (role === 'button' || role === 'link')) ||
+    ((action === 'enter' || action === 'fill') && role === 'terminal') ||
     (action === 'fill' && (role === 'searchbox' || role === 'textbox')) ||
     (action === 'select' && (role === 'select' || role === 'checkbox' || role === 'radio'))
   )
@@ -217,7 +221,9 @@ export interface Task {
   submittedVideos?: string[]
   submittedDrafts?: string[]
   // Old sessions only set a flag and have no document-bound proof to resume.
-  pendingUpload?: true | { view: string; documentId: string; count: number; pinDraft?: string }
+  pendingUpload?:
+    | true
+    | { view: string; documentId: string; count: number; pinDraft?: string; pinAssetDigest?: string }
 }
 export interface Control {
   ref: string
@@ -315,6 +321,12 @@ export interface TagReceipt {
   uncommitted?: string[]
   unconfirmed?: string[]
 }
+// Private extension-to-host data for an explicit terminal read only.
+// Host consumes canvas pixels locally and only returns redacted text.
+export type TerminalFrame =
+  | { source: 'rows' | 'accessibility'; text: string; truncated: boolean }
+  | { source: 'canvas'; bits: string; width: number; height: number; truncated: boolean }
+
 export interface Reply extends TagReceipt, MouseInput {
   outcome?: OperationPhase
   steps?: OperationStep[]
@@ -327,6 +339,7 @@ export interface Reply extends TagReceipt, MouseInput {
   alreadyFinished?: true
   upload?: 'unknown'
   field?: FieldReceipt
+  terminalFrame?: TerminalFrame
   ok: boolean
   urls?: string[]
   currentUrl?: string
@@ -374,6 +387,7 @@ export interface Request {
     | 'batch'
     | 'read'
     | 'receipt'
+    | 'terminal'
     | 'cancel'
     | 'upload'
     | Action
@@ -418,6 +432,7 @@ export interface SettingsState {
   automatic: boolean
   automaticScope: SiteScope
   notify: boolean
+  minimizeOnReturn: boolean
   autoCloseWindow: boolean
   windowVisible: boolean
   prepared: boolean
@@ -513,11 +528,13 @@ const operations = new Set([
   'batch',
   'read',
   'receipt',
+  'terminal',
   'cancel',
   'upload',
   'open',
   'click',
   'hover',
+  'enter',
   'fill',
   'select',
   'scroll',

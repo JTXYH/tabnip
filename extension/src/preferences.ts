@@ -1,6 +1,6 @@
 import { defaultScope, originsFor, validScope } from './web.js'
 import { SiteList } from './site-list.js'
-import { defaults, readAutoClose, retention } from './limits.js'
+import { defaults, readAutoClose, readMinimizeOnReturn, retention } from './limits.js'
 import { LimitsForm } from './limits-form.js'
 import type { SettingsState } from './protocol.js'
 import {
@@ -134,6 +134,7 @@ export class Preferences {
     input('automatic').checked = this.initial.automatic
     select('automaticScope').value = this.initial.automaticScope ?? defaultScope
     input('notify').checked = this.initial.notify
+    input('minimizeOnReturn').checked = readMinimizeOnReturn(this.initial.minimizeOnReturn)
     input('autoCloseWindow').checked = readAutoClose(this.initial.autoCloseWindow)
     this.clear = false
     this.list.reset(blocked)
@@ -200,11 +201,13 @@ export class Preferences {
     el('autoWarning').hidden = !(this.initial && v.busy && v.automatic && !input('automatic').checked)
     input('automatic').disabled = disabled || (!v.automatic && v.connection !== 'connected')
     input('notify').disabled = disabled
+    input('minimizeOnReturn').disabled = disabled
     input('autoCloseWindow').disabled = disabled
     if (!this.initial) {
       input('automatic').checked = v.automatic
       select('automaticScope').value = v.automaticScope ?? defaultScope
       input('notify').checked = v.notify
+      input('minimizeOnReturn').checked = readMinimizeOnReturn(v.minimizeOnReturn)
       input('autoCloseWindow').checked = readAutoClose(v.autoCloseWindow)
     }
     el('scopeField').hidden = !input('automatic').checked
@@ -280,6 +283,7 @@ export class Preferences {
       automatic,
       automaticScope,
       notify: input('notify').checked,
+      minimizeOnReturn: input('minimizeOnReturn').checked,
       autoCloseWindow: input('autoCloseWindow').checked,
       blocked: this.list.draft,
     }

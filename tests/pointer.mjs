@@ -28,9 +28,19 @@ body{margin:80px}button{padding:10px}svg{width:24px;height:24px}
   <button>新建连接</button>
   <div role="treeitem" tabindex="-1"><a>Fixture host</a></div>
 </section>
+<ul role="menu">
+  <li role="menuitem" id="terminal" tabindex="-1"><i><svg><path d="M2 2L12 12L2 22"/></svg></i><span>终端</span></li>
+  <li role="menuitem" id="database" tabindex="-1"><i><svg><circle r="6" cx="12" cy="12"/></svg></i><span>数据库</span></li>
+</ul>
 <p></p>
 <script>
 const events=window.events=[], menu=document.querySelector('section'), result=document.querySelector('p')
+for(const item of document.querySelectorAll('[role=menuitem]')){
+  item.addEventListener('click',e=>{
+    events.push([item.id,e.isTrusted])
+    result.textContent='Selected '+item.id
+  })
+}
 document.querySelector('#plain').onclick=e=>{
   events.push(['plain',e.isTrusted])
   result.textContent='Refreshed'
@@ -96,6 +106,25 @@ export async function pointerChecks({ ctx, worker, e, click, until, popupOpen })
   const calls = () => worker.evaluate(() => globalThis.pointerProbe.log.splice(0))
   const events = () => page.evaluate(() => window.events.splice(0))
   try {
+    const terminal = await batch('terminal', [
+      ['click', '终端'],
+      ['expect', 'Selected terminal', 3],
+    ])
+    assert.equal(terminal.code, 'ready', JSON.stringify(terminal))
+    assert.equal(terminal.steps[0].inputMode, 'dom')
+    assert.deepEqual(await calls(), [])
+    assert.deepEqual(await events(), [['terminal', false]])
+
+    const database = await batch('database', [
+      ['click', '数据库', 'cdp'],
+      ['expect', 'Selected database', 3],
+    ])
+    assert.equal(database.code, 'ready', JSON.stringify(database))
+    assert.equal(database.steps[0].inputMode, 'cdp')
+    assert.ok(!database.steps[0].fallback)
+    assert.deepEqual(await calls(), session)
+    assert.deepEqual(await events(), [['database', true]])
+
     const plain = await batch('plain', [
       ['click', 'Refresh'],
       ['expect', 'Refreshed', 3],

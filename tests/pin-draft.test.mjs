@@ -2,6 +2,208 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { draft, html, image, assetId } from './pin-draft.mjs'
 
+const pinLabels = [
+  ['为创建 Pin 图上传的图片', '上传图片', '编辑 Pin 图', '更改已保存'],
+  ['Image uploaded for Pin creation', 'Upload image', 'Edit Pin', 'Changes saved'],
+  ['為建立 Pin 圖上傳的圖片', '上傳圖片', '編輯 Pin 圖', '變更已儲存'],
+]
+const savedAsset = { status: 'preview', width: 1200, height: 1600, id: assetId }
+const identified = (t) => draft(t, html.replace('<main ', '<main data-active-account="original" '))
+
+function designPicture(f, [label, upload, edit, saved], mode = 'image', root = f.root) {
+  const img = f.preview(image, root)
+  const button = img.parentElement
+  button.setAttribute('aria-label', mode === 'edit' ? edit : upload)
+  if (mode === 'image') img.alt = label
+  if (mode === 'control') button.setAttribute('aria-label', label)
+  if (mode === 'container') {
+    const container = f.doc.createElement('div')
+    container.setAttribute('role', 'img')
+    container.setAttribute('aria-label', label)
+    button.append(container)
+    container.append(img)
+  }
+  root.insertAdjacentHTML(
+    'beforeend',
+    '<button aria-label="' + (mode === 'edit' ? upload : edit) + '"></button>',
+  )
+  f.output.textContent = saved
+  return img
+}
+
+test('Pin creation reads the decoded upload inside localized controls without upgrading a save to an upload', (t) => {
+  for (const labels of pinLabels) {
+    for (const mode of ['image', 'control', 'container', 'picker', 'edit']) {
+      const f = draft(t)
+      f.picker.remove()
+      const img = designPicture(f, labels, mode)
+      const other = f.preview(image.replace('6789.png', '6788.png'))
+      other.parentElement.setAttribute('data-test-id', 'related-recommendations')
+      assert.deepEqual(f.pin().asset, savedAsset, labels[0] + '/' + mode)
+      assert.doesNotMatch(JSON.stringify(f.pin()), /pinimg|sig=|private/)
+      img.src = 'blob:https://www.pinterest.com/some-id'
+      f.output.textContent = 'Image upload complete'
+      assert.deepEqual(f.pin().asset, { status: 'preview', width: 1200, height: 1600 })
+    }
+  }
+})
+
+test('a Pin design dialog reports its own image without reading form values or success from behind it', (t) => {
+  for (const labels of pinLabels) {
+    const f = draft(t)
+    f.doc.body.insertAdjacentHTML(
+      'beforeend',
+      '<div role="dialog" aria-label="' +
+        labels[2] +
+        '"><button>图层 1</button><button>图层 2</button><button>图层 3</button><output></output></div>',
+    )
+    const dialog = f.doc.querySelector('[role=dialog]')
+    const img = designPicture(f, labels, 'container', dialog)
+    dialog.querySelector('output').textContent = labels[3]
+    f.output.textContent = 'Upload complete'
+    f.preview(image.replace('6789.png', '6788.png'))
+    const pin = f.pin()
+    assert.deepEqual(pin?.asset, savedAsset)
+    assert.equal(pin.title.status, 'unavailable')
+    assert.equal(pin.description.status, 'unavailable')
+    assert.doesNotMatch(JSON.stringify(pin), /private|pinimg|Paper boat|Fold one/)
+    const other = f.preview(image.replace('6789.png', '6788.png'), dialog)
+    other.alt = labels[0]
+    assert.equal(f.pin().asset.status, 'unknown')
+    other.remove()
+    img.closest('[role=img]').setAttribute('aria-busy', 'true')
+    assert.equal(f.pin().asset.status, 'unknown')
+  }
+})
+
+test('layer buttons and thumbnails cannot replace the original Pin design image', (t) => {
+  const f = draft(t)
+  for (const layer of ['图层 1', 'Layer 2', '圖層 3']) {
+    const img = f.preview(image.replace('6789.png', '6787.png'))
+    img.alt = pinLabels[0][0]
+    img.parentElement.setAttribute('aria-label', layer)
+  }
+  f.output.textContent = 'Upload complete'
+  assert.equal(f.pin().asset.status, 'unknown')
+  designPicture(f, pinLabels[0])
+  assert.deepEqual(f.pin().asset, savedAsset)
+})
+
+test('an unmarked CDN picture and a generic upload message do not settle a selection', async (t) => {
+  const f = draft(t)
+  f.picker.onchange = () => (f.picker.files = [])
+  assert.equal((await f.select()).code, 'unknown')
+  const img = f.preview()
+  f.root.append(img)
+  f.output.textContent = 'Upload complete'
+  assert.deepEqual(f.pin().asset, savedAsset)
+  assert.equal((await f.resume()).verified, undefined)
+})
+
+test('a pending Pin preview cannot be exchanged for another canonical object before completion', async (t) => {
+  for (const observe of ['pin', 'resume']) {
+    const f = draft(t)
+    f.picker.onchange = () => (f.picker.files = [])
+    assert.equal((await f.select()).code, 'unknown')
+    const img = designPicture(f, pinLabels[0])
+    if (observe === 'pin') assert.deepEqual(f.pin().asset, savedAsset)
+    else assert.equal((await f.resume()).verified, undefined)
+    img.src = image.replace('6789.png', '6780.png')
+    f.output.textContent = 'Upload complete'
+    assert.equal((await f.resume()).verified, undefined)
+    assert.notEqual(f.pin().asset.status, 'uploaded')
+    img.src = image.replace('originals', '736x')
+    assert.equal((await f.resume()).verified, 'uploaded')
+  }
+})
+
+test('a late saved image also prevents a selection without a cross-document account binding', async (t) => {
+  const f = draft(t)
+  assert.equal((await f.preflight()).pinDraft, undefined)
+  designPicture(f, pinLabels[0])
+  assert.equal((await f.select()).code, 'stale')
+  assert.equal(f.picker.files.length, 0)
+})
+
+test('a replaced File cannot bind the visible Pin object to a different selection', async (t) => {
+  const f = identified(t)
+  assert.ok((await f.preflight()).pinDraft)
+  assert.ok((await f.select()).ok)
+  const original = f.picker.files
+  f.picker.files = [new f.doc.defaultView.File(['xx'], 'private.png', { lastModified: 12 })]
+  const img = designPicture(f, pinLabels[0])
+  f.output.textContent = 'Upload complete'
+  const read = f.run('pin')
+  assert.equal(read.pinObject, undefined)
+  assert.equal(read.pin.asset.status, 'preview')
+  assert.equal((await f.resume()).verified, undefined)
+  f.picker.files = original
+  img.src = image.replace('6789.png', '6782.png')
+  assert.equal((await f.resume()).verified, 'uploaded')
+})
+
+test('a labelled design canvas can identify its decoded picture but never a saved layer alone', (t) => {
+  const f = draft(t)
+  f.doc.body.insertAdjacentHTML(
+    'beforeend',
+    '<div role="dialog"><span id="caption">为创建 Pin 图上传的图片</span><div role="img" aria-labelledby="caption"></div><output>更改已保存</output></div>',
+  )
+  const canvas = f.doc.querySelector('[role=img]')
+  const img = f.preview(image, canvas)
+  canvas.append(img)
+  assert.deepEqual(f.pin()?.asset, savedAsset)
+  img.remove()
+  assert.equal(f.pin()?.asset.status, 'unknown')
+})
+
+test('Pin design label is not itself a picture, upload confirmation, or authority to accept unrelated images', (t) => {
+  const f = draft(t)
+  f.root.insertAdjacentHTML(
+    'beforeend',
+    '<button aria-label="上传图片"></button><button>编辑 Pin 图</button><div role="img" aria-label="为创建 Pin 图上传的图片"></div>',
+  )
+  f.output.textContent = '更改已保存'
+  assert.equal(f.pin().asset.status, 'unknown')
+  const img = f.preview()
+  img.parentElement.setAttribute('aria-label', 'Upload image from other board')
+  img.alt = '为创建 Pin 图上传的图片推荐'
+  assert.equal(f.pin().asset.status, 'unknown')
+  img.alt = pinLabels[0][0]
+  for (const marker of [
+    'layer-thumbnail',
+    'recommendations',
+    'user-avatar',
+    'related-pins',
+    'board-cover',
+    'comment-list',
+  ]) {
+    img.parentElement.setAttribute('data-test-id', marker)
+    assert.equal(f.pin().asset.status, 'unknown', marker)
+  }
+})
+
+test('localized Pin media requires the same draft, new canonical object and separate completion after reload', async (t) => {
+  const f = draft(t)
+  f.root.setAttribute('data-current-account', 'original')
+  const { pinDraft } = await f.preflight()
+  assert.ok(pinDraft)
+  f.picker.onchange = () => (f.picker.files = [])
+  assert.equal((await f.select()).code, 'unknown')
+  const next = draft(t)
+  next.root.setAttribute('data-current-account', 'original')
+  designPicture(next, pinLabels[0])
+  assert.deepEqual(next.pin().asset, savedAsset)
+  assert.equal((await next.resume(pinDraft)).verified, undefined)
+  next.output.textContent = '图片上传完成'
+  next.root.setAttribute('data-current-account', 'changed')
+  assert.equal((await next.resume(pinDraft)).verified, undefined)
+  next.root.setAttribute('data-current-account', 'original')
+  next.root.dataset.draftId = 'changed'
+  assert.equal((await next.resume(pinDraft)).verified, undefined)
+  next.root.dataset.draftId = 'private-draft'
+  assert.equal((await next.resume(pinDraft)).verified, 'uploaded')
+})
+
 test('a saved single Pin image can be outside the button and still have a canonical asset and intrinsic size', (t) => {
   for (const marker of ['story-pin-media', 'pin-draft-media', '']) {
     const f = draft(t)
@@ -236,9 +438,10 @@ test('only an empty identified single image picker gets a reload binding, rechec
     assert.equal((await f.preflight()).pinDraft, undefined)
   }
   const unbound = draft(t)
+  assert.equal((await unbound.preflight()).pinDraft, undefined)
   unbound.root.removeAttribute('data-draft-id')
   assert.equal((await unbound.preflight()).pinDraft, undefined)
-  const f = draft(t)
+  const f = identified(t)
   const key = (await f.preflight()).pinDraft
   assert.ok(key)
   f.preview()
@@ -251,7 +454,7 @@ test('only an empty identified single image picker gets a reload binding, rechec
 })
 
 test('refresh binds a fresh upload to one original Pin draft and rejects old or mismatched evidence', async (t) => {
-  const first = draft(t)
+  const first = identified(t)
   const { pinDraft } = await first.preflight()
   assert.match(pinDraft, /^[0-9a-f]{64}$/)
   assert.equal((await first.select()).ok, true)
@@ -259,7 +462,7 @@ test('refresh binds a fresh upload to one original Pin draft and rejects old or 
   first.preview()
   first.output.textContent = 'Upload complete'
   assert.equal((await first.resume(pinDraft)).verified, undefined)
-  const restored = draft(t)
+  const restored = identified(t)
   restored.preview()
   restored.output.textContent = 'Upload complete'
   for (const id of ['other', '']) {
@@ -275,7 +478,7 @@ test('refresh binds a fresh upload to one original Pin draft and rejects old or 
   stale.output.textContent = 'Upload complete'
   assert.equal((await stale.preflight({ uploaded: 'Upload complete' })).code, 'stale')
   assert.equal((await stale.preflight()).pinDraft, undefined)
-  const failed = draft(t)
+  const failed = identified(t)
   failed.output.textContent = 'Upload failed'
   assert.equal((await failed.resume(pinDraft)).code, 'upload_failed')
 })

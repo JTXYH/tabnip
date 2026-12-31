@@ -37,7 +37,7 @@ const accept = ({ session, round, button }) => ({ session, round, button })
 const tasks = [
   ['tools/list', {}],
   ['resources/list', {}],
-  ['resources/read', { uri: 'ui://tabnip/progress-v5.html' }],
+  ['resources/read', { uri: 'ui://tabnip/progress-v6.html' }],
 ]
 const rpc = (calls, server = 'scripts/tabnip-card/mcp.mjs') =>
   execFileSync(process.execPath, [server], {
@@ -115,7 +115,7 @@ test('an already running v2 server can render the packaged cat without an extens
 })
 
 test('restored progress cards can still load, other resource paths stay closed', () => {
-  const legacy = [2, 3, 4].map((version) => `ui://tabnip/progress-v${version}.html`)
+  const legacy = [2, 3, 4, 5].map((version) => `ui://tabnip/progress-v${version}.html`)
   const results = rpc([
     ...legacy.map((uri) => ['resources/read', { uri }]),
     ['resources/read', { uri: 'file:///bad' }],
@@ -306,6 +306,20 @@ test('older extensions and invalid task or profile choices fail closed', async (
   const multiple = progressCards(async () => ({ ok: true, profiles: [profile, task] }))
   assert.equal((await multiple('show', { task })).phase, 'profile')
   await assert.rejects(f.call('input', { session: task + profile, round: 4 }))
+})
+
+test('legacy cards distinguish unavailable profile checks from an empty profile list', async () => {
+  for (const [info, phase] of [
+    [{ ok: false, code: 'access_denied' }, 'error'],
+    [{ ok: true }, 'error'],
+    [{ ok: true, profiles: [] }, 'offline'],
+  ]) {
+    const show = progressCards(async (args) => {
+      assert.deepEqual(args, ['profiles'])
+      return info
+    })
+    assert.deepEqual(await show('show', { task }), { phase })
+  }
 })
 
 test('a group polls once, preserves short tasks and binds each button to one wait', async () => {

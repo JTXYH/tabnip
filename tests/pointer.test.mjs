@@ -91,6 +91,30 @@ test('a late attachment after the deadline is immediately detached without input
   assert.deepEqual(calls, [['detach', 61]])
 })
 
+test('a stalled mouse move reports the last attempted phase without sending a press', async (t) => {
+  const { api, calls } = transport(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const moving = Promise.withResolvers()
+  const ack = Promise.withResolvers()
+  const send = api.sendCommand
+  api.sendCommand = async (...args) => {
+    await send(...args)
+    moving.resolve()
+    await ack.promise
+  }
+  const pending = drivePointer(task, 'click', inspect, guard)
+  await moving.promise
+  t.mock.timers.tick(protocolLimits.injectionMs)
+  assert.deepEqual(await pending, { ok: false, code: 'unknown', pointerPhase: 'move' })
+  ack.resolve()
+  await Promise.resolve()
+  assert.deepEqual(calls, [
+    ['attach', 61],
+    ['mouseMoved', 61],
+    ['detach', 61],
+  ])
+})
+
 test('changed geometry, navigation and lost acknowledgement never replay an input', async (t) => {
   const { api, calls } = transport(t)
   const shifted = async (phase) =>
@@ -112,7 +136,11 @@ test('changed geometry, navigation and lost acknowledgement never replay an inpu
     await send(...args)
     if (args[2].type === 'mousePressed') throw Error('acknowledgement lost')
   }
-  assert.equal((await drivePointer(task, 'click', inspect, guard)).code, 'unknown')
+  assert.deepEqual(await drivePointer(task, 'click', inspect, guard), {
+    ok: false,
+    code: 'unknown',
+    pointerPhase: 'press',
+  })
   assert.deepEqual(calls, [
     ['attach', 61],
     ['mouseMoved', 61],
