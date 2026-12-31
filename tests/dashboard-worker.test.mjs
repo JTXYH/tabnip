@@ -51,7 +51,8 @@ test('only a visible top-level settings tab receives activity and guarded contro
     blocked: ['blocked.test'],
   }
   const slot = { win: 7, anchor: 10, url: url('idle.html?slot=' + random(12)) }
-  const session = { slot }
+  // The owner removed this stopped tab while the worker was asleep.
+  const session = { slot, 'kept:29': { ...slot, tab: 29, group: 41 } }
   const access = []
   const store = (area) => ({
     async get() {
@@ -129,6 +130,8 @@ test('only a visible top-level settings tab receives activity and guarded contro
       onUpdated: event(),
     },
     windows: {
+      getAll: async () => [{ id: slot.win }],
+      onRemoved: event(),
       onFocusChanged: event(),
       onBoundsChanged: event(),
       get: async () => ({
@@ -160,6 +163,7 @@ test('only a visible top-level settings tab receives activity and guarded contro
   t.mock.timers.enable({ apis: ['setTimeout'] })
   await import('../dist/extension/worker.js')
   await setImmediate()
+  assert.equal(session['kept:29'], undefined)
   assert.deepEqual(access, ['TRUSTED_CONTEXTS', 'TRUSTED_CONTEXTS'])
   assert.equal(native.messages[0].op, 'hello')
   assert.equal(native.messages[0].cdpClick, true)
@@ -616,6 +620,9 @@ test('only a visible top-level settings tab receives activity and guarded contro
       live = undefined
       await chrome.tabs.onRemoved.emit(anchor, { windowId: win, isWindowClosing: true })
       assert.equal(session.slot, undefined)
+      assert.equal(local.taskWindowId, win)
+      await chrome.windows.onRemoved.emit(win)
+      assert.equal(local.taskWindowId, undefined)
       assert.equal((await dispatch('status', {}, {})).prepared, false)
     }
     await close()
@@ -632,6 +639,8 @@ test('only a visible top-level settings tab receives activity and guarded contro
     assert.ok(idleAddress(live.url))
     assert.deepEqual(created[0], { type: 'normal', state: 'minimized', focused: false, url: live.url })
     assert.deepEqual(session.slot, live)
+    await chrome.windows.onRemoved.emit(slot.win)
+    assert.equal(local.taskWindowId, live.win)
     const review = port('task-card', { id: runtimeId, url: url('popup.html') })
     await chrome.runtime.onConnect.emit(review)
     await close()
@@ -643,8 +652,17 @@ test('only a visible top-level settings tab receives activity and guarded contro
     assert.equal((await dispatch('finish')).ok, true)
     await review.onDisconnect.emit()
 
+    // The previous window survives without its anchor. Saving auto-run
+    // still succeeds, but neither saving nor another start may replace it.
+    await chrome.tabs.onRemoved.emit(live.anchor, { windowId: live.win, isWindowClosing: false })
+    const contexts = chrome.runtime.getContexts
+    chrome.runtime.getContexts = async () => []
     await settings.send({ ...draft, revision: settings.last('settings').value.revision })
     assert.equal(settings.last('saved').code, undefined)
+    assert.equal(local.automaticFor, profile)
+    assert.equal((await start()).state, 'approval')
+    assert.equal((await dispatch('stop')).ok, true)
+    chrome.runtime.getContexts = contexts
     await close()
     assert.equal(created.length, 2)
     const gate = Promise.withResolvers()

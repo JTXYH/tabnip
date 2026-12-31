@@ -104,7 +104,9 @@ tabnip --version
 - **交还后最小化窗口**　交还时收起因接管而展开的窗口。关闭并保存后，从下次交还起窗口会保持展开，包括你正在接管的任务。
 - **任务完成后自动关闭窗口**　最后一个任务成功执行 `finish` 后，Tabnip 会关掉空闲窗口。想复用窗口就关闭此选项并保存。用 `stop` 留下的页面会保留。
 
-如果更新后原待命页变成了普通新标签页，下次发起任务时 Tabnip 会另建窗口。要复用原窗口，请先确认没有任务、没有其他待命窗口，且原窗口只剩一个空白标签。复制管理页的地址，把末尾的 `options.html` 换成 `idle.html`，在原空白标签里打开这个地址，再点「收起」。请勿覆盖日常标签。
+**每个 Chrome 配置同时最多开一个任务窗口。** 这个上限固定，多个任务可以分组并行。如果能核实 `stop` 留下的标签，新任务会复用原窗口，保留页不受影响。如果无法核实原窗口，Tabnip 不会另开窗口。请先确认没有进行中的任务，再把无关标签移出原窗口。也可以保存好需要的内容后自行关闭原窗口，下次发起任务会按需重建。
+
+如果更新后待命页变成了普通新标签页，请先确认没有任务、没有其他待命窗口，且原窗口只剩一个空白标签。复制管理页的地址，把末尾的 `options.html` 换成 `idle.html`，在原空白标签里打开这个地址，再点「收起」。请勿覆盖日常标签。
 
 ### 更新和卸载
 
@@ -219,7 +221,9 @@ The extension has two independent window options under **Settings → General**.
 - **Minimize the window on return** minimizes a window that Tabnip restored for a takeover. Turn it off and save to keep the window visible the next time you return control, even for a task you already control.
 - **Close the window after tasks finish** closes the empty task window after the final successful `finish`. Turn it off and save to reuse the window. Pages kept with `stop` stay open.
 
-If an update replaced the standby page with a regular New Tab, Tabnip can create a new window for the next task. To reuse the original window, first make sure there are no tasks or other standby windows and that the original window contains only one blank tab. Copy the dashboard address, change the final `options.html` to `idle.html`, open that address in the blank tab and click **Minimize**. Leave personal tabs alone.
+**Tabnip opens at most one task window per Chrome profile at a time.** This limit is fixed. Tasks can run in parallel in separate groups. If Tabnip can verify the tabs kept by `stop`, new tasks reuse the window and leave those tabs untouched. If Tabnip cannot verify the existing window, it won’t open another. First check that no tasks are running, then move unrelated tabs out of the task window. You can also save your work and close the task window yourself. The next task will open one if needed.
+
+If an update replaced the standby page with a regular New Tab, you can restore the original window. Check that there are no active tasks or other standby windows and that the original window contains only one blank tab. Copy the dashboard address, change the final `options.html` to `idle.html`, open that address in the blank tab and click **Minimize**. Leave personal tabs alone.
 
 ### Update and uninstall
 

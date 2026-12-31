@@ -89,8 +89,8 @@ export async function windowLifecycle({ ctx, worker, e, address, client, untilTr
   assert.deepEqual(await windows(), original)
   console.log('Only the last finish closed the task window')
 
-  const left = await start('Concurrent one')
-  const right = await start('Concurrent two')
+  const [left, right] = await Promise.all([start('Concurrent one'), start('Concurrent two')])
+  assert.equal((await windows()).length, original.length + 1)
   await Promise.all([finish(left), finish(right)])
   assert.equal((await status()).taskCount, 0)
   assert.deepEqual(await windows(), original)
@@ -203,19 +203,39 @@ export async function windowLifecycle({ ctx, worker, e, address, client, untilTr
 
   const tabs = () => worker.evaluate(async () => (await chrome.tabs.query({})).map((t) => t.id))
   const keep = await start('Keep this page')
-  const keptTab = await worker.evaluate(
-    async () => (await chrome.tabs.query({})).find((t) => t.groupId !== -1)?.id,
-  )
+  const before = await windows()
+  assert.equal(before.length, original.length + 1)
+  const windowId = before.find((id) => !original.includes(id))
+  assert.ok(windowId)
+  const groupedTabs = () =>
+    worker.evaluate(
+      async (windowId) =>
+        (await chrome.tabs.query({ windowId })).filter((t) => t.groupId !== -1).map((t) => t.id),
+      windowId,
+    )
+  const [keptTab] = await groupedTabs()
   assert.ok(keptTab)
   const peer = await start('Finish this one')
-  assert.equal((await e.cli(['stop', keep])).ok, true)
+  assert.equal((await e.cli(['stop', keep])).kept, true)
   await finish(peer)
   assert.equal((await status()).taskCount, 0)
-  assert.ok((await tabs()).includes(keptTab))
-  const before = await windows()
-  await start('A separate workspace')
-  const windowId = (await windows()).find((id) => !before.includes(id))
-  assert.ok(windowId)
+  assert.deepEqual(await windows(), before)
+  assert.deepEqual(await groupedTabs(), [keptTab])
+  const reuse = await start('Reuse the original window')
+  assert.deepEqual(await windows(), before)
+  assert.equal((await e.cli(['find', keep, 'Local fixture heading'])).code, 'task')
+  assert.ok((await e.cli(['find', reuse, 'Local fixture heading'])).ok)
+  const grouped = await groupedTabs()
+  assert.equal(grouped.length, 2)
+  assert.ok(grouped.includes(keptTab))
+  console.log('A new task reused the original window without regaining access to a stopped page')
+
+  // The fixture owner moves the retained page out so the remaining window
+  // qualifies for closure when the disconnect dialog is first opened.
+  await worker.evaluate(async ({ tab, win }) => chrome.tabs.move(tab, { windowId: win, index: -1 }), {
+    tab: keptTab,
+    win: original[0],
+  })
   await preferences()
   await requestDisconnect()
   assert.ok(await item('closeWindows').isChecked())
@@ -229,6 +249,14 @@ export async function windowLifecycle({ ctx, worker, e, address, client, untilTr
   await item('feedback').waitFor()
   assert.equal((await status()).ok, true)
   assert.ok((await tabs()).includes(foreign))
+  assert.equal((await e.cli(['stop', reuse])).kept, true)
+  assert.equal((await status()).taskCount, 0)
+  const mixed = await tabs()
+  const blocked = await e.cli(['start', address, 'Mixed window'])
+  assert.equal(blocked.state, 'approval')
+  assert.deepEqual(await windows(), before)
+  assert.deepEqual(await tabs(), mixed)
+  assert.equal((await e.cli(['stop', blocked.task])).kept, false)
   await requestDisconnect()
   assert.equal(await item('closeChoice').isVisible(), false)
   await confirmDisconnect()

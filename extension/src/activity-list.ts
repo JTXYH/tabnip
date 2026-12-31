@@ -370,7 +370,12 @@ export class ActivityList {
               : words.prepared,
     )
     const standby = button('window')
-    standby.hidden = state.busy || !!this.filter || !!this.taskTerm || (!online && !state.prepared)
+    standby.hidden =
+      state.busy ||
+      state.tabs > Number(state.anchor) ||
+      !!this.filter ||
+      !!this.taskTerm ||
+      (!online && !state.prepared)
     standby.disabled = this.busy || state.preparing
     standby.textContent = state.preparing
       ? words.preparing

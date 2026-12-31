@@ -180,6 +180,9 @@ let slot: Slot | undefined
 let ready = false
 let visible = false
 let revision = 0
+// A window can outlive its standby document or an extension reload. Its ID
+// can veto creation, never authorize reading, adopting or closing a tab.
+let opening: number | undefined
 export const standby = () => slot
 export const prepared = () => (ready ? slot : undefined)
 export const preparedFor = (page: Identity) => prepared()?.win === page.win
@@ -194,8 +197,13 @@ async function park(next?: Slot, minimized = true) {
   slot = next
   ready = !!next && (minimized || members.size > 0)
   visible = !!next && !minimized
-  if (next) await chrome.storage.session.set({ slot: next })
-  else await chrome.storage.session.remove('slot')
+  if (next) {
+    await Promise.all([
+      chrome.storage.session.set({ slot: next }),
+      opening !== next.win && chrome.storage.local.set({ taskWindowId: next.win }),
+    ])
+    opening = undefined
+  } else await chrome.storage.session.remove('slot')
 }
 
 // Chrome clears session storage on extension reload. Look only at our own
@@ -217,15 +225,18 @@ async function idleWindows(): Promise<Slot[]> {
 
 export function restoreSlot(value = slot, discover = false) {
   const ticket = ++revision
-  return withStrip(() => refresh(value, discover, ticket))
+  return withStrip(async () => {
+    const candidates = value ? [value] : discover ? await idleWindows() : []
+    await refresh(candidates, ticket)
+  })
 }
 
-async function refresh(value: Slot | undefined, discover: boolean, ticket: number) {
-  const candidates = value ? [value] : discover ? await idleWindows() : []
+async function refresh(candidates: Slot[], ticket: number) {
   let open: Slot | undefined
   for (const candidate of candidates) {
     let state
     try {
+      if (candidate.win !== slot?.win) await checkWindowLimit(candidate.win)
       ;[state] = await Promise.all([identity(candidate, 'manual'), ownAnchor(candidate)])
     } catch {
       continue
@@ -248,11 +259,21 @@ async function refresh(value: Slot | undefined, discover: boolean, ticket: numbe
     visible = false
     return
   }
-  if (open !== slot || (!open && value)) await park(open, false)
+  if (open !== slot || (!open && candidates.length)) await park(open, false)
   else visible = !!open
 }
 export async function invalidateSlot(win: number) {
   if (win === slot?.win) await park()
+}
+
+// Losing a tab is not evidence of a closed window. Only the actual window
+// removal can clear its reservation, and never that of a newer window.
+export function forgetWindow(win: number) {
+  return withStrip(async () => {
+    if (opening === win) opening = undefined
+    const { taskWindowId } = await chrome.storage.local.get('taskWindowId')
+    if (taskWindowId === win) await chrome.storage.local.remove('taskWindowId')
+  })
 }
 
 export async function releaseSlot(onFinish?: () => boolean) {
@@ -354,6 +375,7 @@ export function minimizeStandby(selected: Slot) {
         : members.size > 0)
     )
       throw new Unsafe('moved')
+    if (!current) await checkWindowLimit(selected.win)
     const [state] = await Promise.all([identity(selected, 'manual'), ownAnchor(selected)])
     if (slot !== current || !state.tab.active) throw new Unsafe('moved')
     if (state.visible) await chrome.windows.update(selected.win, { state: 'minimized' })
@@ -367,23 +389,42 @@ export function minimizeStandby(selected: Slot) {
   })
 }
 
-// A task can prepare an empty workspace, never hide an existing visible window.
+// Discovery and creation share the tab queue. A failed identity check does
+// not mean the old window has closed, even when no task is running.
 export async function prepareSlot(automatic = false) {
-  if (members.size) throw new Unsafe('moved')
-  await restoreSlot()
-  if (!slot) await restoreSlot(undefined, true)
-  if (slot) {
+  const minimize = await withStrip(async () => {
+    if (members.size) throw new Unsafe('moved')
+    if (slot) await refresh([slot], ++revision)
+    if (!slot) {
+      const candidates = await idleWindows()
+      if (!candidates.length) {
+        await park(await createSlot())
+        return
+      }
+      await refresh(candidates, ++revision)
+      if (!slot) throw new Unsafe('window')
+    }
     if (ready && (!visible || automatic)) return
     if (automatic) throw new Unsafe('window')
-    return minimizeStandby(slot)
-  }
-  await park(await createSlot())
+    return slot
+  })
+  if (minimize) await minimizeStandby(minimize)
+}
+
+// A standby tab dragged to another window cannot overwrite the original
+// reservation. Window metadata alone suffices, including after a reload.
+async function checkWindowLimit(candidate?: number) {
+  const [before, { taskWindowId }] = await Promise.all([
+    chrome.windows.getAll(),
+    chrome.storage.local.get('taskWindowId'),
+  ])
+  if (before.some((w) => w.id !== candidate && (w.id === taskWindowId || w.id === opening)))
+    throw new Unsafe('window')
+  return before
 }
 
 async function createSlot(): Promise<Slot> {
-  // With no Chrome windows open there may be no last-focused window.
-  // Window metadata is enough to check focus without reading personal tabs.
-  const before = await chrome.windows.getAll()
+  const before = await checkWindowLimit()
   const focused = before.find((w) => w.focused)
   const url = chrome.runtime.getURL('idle.html') + '?slot=' + random(12)
   const win = await chrome.windows.create({
@@ -392,15 +433,13 @@ async function createSlot(): Promise<Slot> {
     state: 'minimized',
     focused: false,
   })
-  const anchor = win?.tabs?.[0]?.id
-  if (
-    win?.id === undefined ||
-    anchor === undefined ||
-    win.tabs?.length !== 1 ||
-    before.some((w) => w.id === win.id) ||
-    win.incognito ||
-    win.focused
-  )
+  if (win?.id === undefined || before.some((w) => w.id === win.id)) throw new Unsafe('window')
+  // Reserve before any further checks. Even a focused or half-loaded
+  // window counts against the one-window limit on the next attempt.
+  opening = win.id
+  await chrome.storage.local.set({ taskWindowId: win.id })
+  const anchor = win.tabs?.[0]?.id
+  if (anchor === undefined || win.tabs?.length !== 1 || win.incognito || win.focused)
     throw new Unsafe('window')
   const fresh: Slot = { win: win.id, anchor, url }
   if (win.state !== 'minimized') {

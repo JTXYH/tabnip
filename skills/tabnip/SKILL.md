@@ -14,7 +14,7 @@ Run `tabnip doctor` first. Default to read-only. For requested actions, start wi
 
 ## Start a task and show progress
 
-Use the connected Chrome profile. If the shortcut is missing or belongs to another tool, use `"$HOME/Library/Application Support/Tabnip/tabnip"`. With multiple profiles, run `tabnip profiles`, then use `tabnip --profile ID` for every command including `doctor`.
+Use the connected Chrome profile. Its tasks share one window in separate tab groups. If the shortcut is missing or belongs to another tool, use `"$HOME/Library/Application Support/Tabnip/tabnip"`. With multiple profiles, run `tabnip profiles`, then use `tabnip --profile ID` for every command including `doctor`.
 
 `access_denied` means the environment blocked access. A sandbox can also report `offline` or an unexpected `unpaired`. In these cases, with permission, repeat only the read-only `tabnip doctor` check on the same Mac outside the sandbox, keeping the same profile. If denied or unavailable, report that the connection is unknown. On success, use that environment for authorized commands. Never repeat an action that may have been sent.
 

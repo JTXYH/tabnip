@@ -59,6 +59,7 @@ function fakeBrowser(t) {
     nextTab = 13,
     nextGroup = 41
   const storage = {}
+  const local = {}
   globalThis.chrome = {
     windows: {
       getAll: async () => [{ id: latest, focused: true }],
@@ -142,6 +143,10 @@ function fakeBrowser(t) {
       },
     },
     storage: {
+      local: {
+        get: async () => structuredClone(local),
+        set: async (data) => Object.assign(local, data),
+      },
       session: {
         set: async (data) => Object.assign(storage, data),
         remove: async (key) => {
@@ -212,6 +217,68 @@ test('automatic preparation works with no prior windows but rejects a focus chan
   chrome.windows.getAll = async () => [{ id: focus++, focused: true }]
   await assert.rejects(prepareSlot(true), { reason: 'window' })
   assert.equal(prepared(), undefined)
+})
+test('concurrent manual and automatic preparation share one creation', async (t) => {
+  const f = fakeBrowser(t)
+  f.context.documentUrl = ''
+  await Promise.all([prepareSlot(), prepareSlot(true), prepareSlot(), prepareSlot(true)])
+  assert.equal(f.calls.filter(([op]) => op === 'create').length, 1)
+  assert.equal(prepared().win, f.slot.win)
+})
+test('an unverified mixed standby blocks creation until the other tab leaves', async (t) => {
+  const f = fakeBrowser(t)
+  f.live.tabs.push({ ...f.live.tabs[0], id: 98, active: false, url: 'https://personal.test/' })
+  for (const auto of [true, false]) {
+    await assert.rejects(prepareSlot(auto), { reason: 'window' })
+    assert.equal(prepared(), undefined)
+  }
+  f.live.tabs.pop()
+  await prepareSlot(true)
+  assert.equal(prepared().win, f.slot.win)
+  assert.deepEqual(f.calls, [])
+})
+test('a lost anchor after reload blocks another window but never grants access', async (t) => {
+  const f = fakeBrowser(t)
+  await restoreSlot(f.slot)
+  await invalidateSlot(f.slot.win)
+  f.context.documentUrl = ''
+  chrome.windows.getAll = async () => [f.live]
+  const reloaded = await import('../dist/extension/browser.js?reload')
+  await assert.rejects(reloaded.prepareSlot(true), { reason: 'window' })
+  assert.equal(reloaded.standby(), undefined)
+  await assert.rejects(reloaded.browser.begin(url, guard, 'test'), { reason: 'window' })
+  assert.deepEqual(f.calls, [])
+  chrome.windows.getAll = async () => []
+  await reloaded.prepareSlot(true)
+  assert.equal(f.calls.filter(([op]) => op === 'create').length, 1)
+})
+test('a moved standby cannot replace the reservation of a still-open task window', async (t) => {
+  const f = fakeBrowser(t)
+  await chrome.storage.local.set({ taskWindowId: 8 })
+  chrome.windows.getAll = async () => [{ id: 8 }, f.live]
+  await restoreSlot(undefined, true)
+  assert.equal(standby(), undefined)
+  await assert.rejects(minimizeStandby(f.slot), { reason: 'window' })
+  assert.deepEqual(f.calls, [])
+  chrome.windows.getAll = async () => [f.live]
+  await prepareSlot(true)
+  assert.equal(prepared().win, f.live.id)
+  assert.deepEqual(f.calls, [])
+})
+test('an unverified creation still occupies the only window during retries', async (t) => {
+  const f = fakeBrowser(t)
+  f.context.documentUrl = ''
+  const create = chrome.windows.create
+  chrome.windows.create = async (options) => {
+    const win = await create(options)
+    f.context.documentUrl = ''
+    chrome.windows.getAll = async () => [f.live]
+    return { ...win, focused: true }
+  }
+  await assert.rejects(prepareSlot(true), { reason: 'window' })
+  await assert.rejects(prepareSlot(), { reason: 'window' })
+  assert.equal(prepared(), undefined)
+  assert.equal(f.calls.filter(([op]) => op === 'create').length, 1)
 })
 test('watching does not allow a substituted standby page', async (t) => {
   const f = fakeBrowser(t)

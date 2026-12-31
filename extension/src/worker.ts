@@ -8,6 +8,7 @@ import {
   knownTab,
   taskTabs,
   forgetTab,
+  forgetWindow,
   idleAddress,
   invalidateSlot,
   minimizeStandby,
@@ -111,17 +112,15 @@ const tasks = new Tasks(
       if (task?.page && task.phase !== 'running' && task.phase !== 'verify') titles.delete(task.page)
       if (task) return chrome.storage.session.set({ [sessionKey(id)]: task })
       if (ended) retirePage(ended)
-      const keep = ended && knownTab(ended.tab) && tasks.list.length
+      // Even the last stopped page remains an inert neighbor. Retain its
+      // binding so the next task can use the same verified window.
+      const keep = ended && knownTab(ended.tab)
       if (keep) retained.add(ended.tab)
       await Promise.all([
         keep && chrome.storage.session.set({ [retainedKey(ended.tab)]: ended }),
         chrome.storage.session.remove(sessionKey(id)),
         ended && sites.unbind(ended.tab),
       ])
-      // After the last task, a stopped page belongs to the user. Do not
-      // reuse its window for a later session or close any retained pages.
-      const s = standby()
-      if (s && taskTabs() && !tasks.list.length) await releaseWorkspace(s.win)
     },
     returnReceipt({ id, grant }, ticket) {
       if (host && connection === 'connected' && supportsReturn)
@@ -519,7 +518,10 @@ function connect(user = false) {
     }
     if (connection !== 'connected' || !isRequest(msg)) return
     // Recheck an idle slot even if Chrome has not delivered its close event yet.
-    if ((msg.op === 'start' && (!prepared() || !taskTabs())) || (msg.op === 'status' && !msg.task)) {
+    if (
+      (msg.op === 'start' && (!prepared() || taskTabs() === retained.size)) ||
+      (msg.op === 'status' && !msg.task)
+    ) {
       await syncStandby(true)
       if (port !== host || connection !== 'connected') return
       // Preparing the local standby page never grants access to the requested
@@ -638,12 +640,34 @@ async function boot() {
   // Pre-group sessions cannot safely resume. Leave their pages untouched.
   if (value.active) await chrome.storage.session.remove('active')
   const pages = recovered.flatMap((t) => (t.page ? [t.page] : []))
-  const kept = Object.entries(value)
+  const savedSlot = value.slot as Slot | undefined
+  const recorded = Object.entries(value)
     .filter(([key, p]) => /^kept:\d+$/.test(key) && key === retainedKey((p as Identity)?.tab))
     .map(([, p]) => p as Identity)
-  for (const page of kept) {
-    retirePage(page)
-    retained.add(page.tab)
+  const kept: Identity[] = []
+  if (recorded.length) {
+    // The user may have closed the window or moved a stopped tab while
+    // the worker slept. Stale neighbors must not block future preparation.
+    const tabs = savedSlot ? await chrome.tabs.query({ windowId: savedSlot.win }).catch(() => []) : []
+    const live = new Map(tabs.map((tab) => [tab.id, tab.groupId]))
+    const stale: string[] = []
+    for (const page of recorded) {
+      if (
+        !savedSlot ||
+        page.win !== savedSlot.win ||
+        page.anchor !== savedSlot.anchor ||
+        page.url !== savedSlot.url ||
+        !live.has(page.anchor) ||
+        live.get(page.tab) !== page.group
+      ) {
+        stale.push(retainedKey(page.tab))
+        continue
+      }
+      retirePage(page)
+      retained.add(page.tab)
+      kept.push(page)
+    }
+    if (stale.length) await chrome.storage.session.remove(stale)
   }
   recoverMembers(
     [...kept, ...pages],
@@ -653,7 +677,7 @@ async function boot() {
     saved.blocked,
     pages.map((p) => p.tab),
   )
-  await restoreSlot(value.slot as Slot | undefined, true)
+  await restoreSlot(savedSlot, true)
   await tasks.recover(recovered, value.finishedTasks)
   await stopBlocked()
   enabled = saved.enabled === true
@@ -834,7 +858,9 @@ async function applyPreferences(msg: Record<string, unknown>) {
       await disableAutomatic()
       throw Error('permission')
     }
-    if (!standby() && !tasks.busy) await configureWindow('automatic')
+    // Saving the permission succeeded even if an old window prevents
+    // prewarming. A later start still requires a verified workspace.
+    if (!standby() && !tasks.busy) await configureWindow('automatic').catch(() => {})
   }
 }
 
@@ -1245,9 +1271,12 @@ function removed(id: number, closed: boolean) {
   }
   void tasks.interrupt(closed ? 'window' : 'moved', closed, (t) => t.page?.tab === id)
 }
-chrome.tabs.onRemoved.addListener((id) => removed(id, true))
-chrome.tabs.onReplaced.addListener((_newId, old) => removed(old, false))
-chrome.tabs.onDetached.addListener((id) => removed(id, false))
+// A removal can be the event that woke the worker. Apply it to the restored
+// bindings even if Chrome delivered it during the session storage read.
+chrome.tabs.onRemoved.addListener((id) => void booted.then(() => removed(id, true)))
+chrome.tabs.onReplaced.addListener((_newId, old) => void booted.then(() => removed(old, false)))
+chrome.tabs.onDetached.addListener((id) => void booted.then(() => removed(id, false)))
+chrome.windows.onRemoved.addListener((win) => void booted.then(() => forgetWindow(win)))
 
 function rememberColor(group: chrome.tabGroups.TabGroup) {
   if (!views.size || group.windowId !== standby()?.win || groupColors.get(group.id) === group.color)

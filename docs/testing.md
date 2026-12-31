@@ -91,7 +91,7 @@ With permission to run isolated Chrome for Testing, build the extension and nati
 
 1. Cancel and then confirm pairing. Show one card while approval is pending. Verify there is no preview or takeover button yet. Approve the task and verify step 2 of a three-step batch on that same card. Scroll the conversation and check that the task remains minimized and unfocused. At widths of 320, 500, 720 and 960 pixels, check that the card fills its container, stays 106 pixels tall and keeps the action beside the heading.
 2. Request sign-in and confirmation in separate rounds. Reject synthetic clicks. An explicit **Take over** must bring the correct tab to the foreground. Return in the Chrome popup and verify the original task resumes and the window minimizes. Then click **Preview** and verify that the correct tab appears, the control round stays the same and the next read succeeds.
-3. Keep a second task running in the English test. Verify that only the final finish closes the window. Test disconnect confirmation, saved preferences, concurrent tasks and preserving unrelated tabs.
+3. Keep a second task running in the English test. Verify that only the final finish closes the window. Keep a tab with `stop`, finish its last peer and start a new task. Verify that the window ID stays the same and the stopped tab stays open and inaccessible to the agent. Add an unrelated tab and check that another start does not create a second window. Test disconnect confirmation, saved preferences and preservation of unrelated tabs.
 4. Keep the card mounted after the first task ends. Start two more tasks in that chat and another in a different chat. The original card should expand automatically at two tasks and show only the three numbered rows from this chat. Check that the ended task has no button, the waiting task offers **Take over** and the running task offers **Preview**. Verify the selected tab, return control in Chrome after takeover and confirm that the other tasks keep running. Collapse the list and verify that it stays collapsed across progress updates.
 
 Check **Settings → General → Minimize the window on return** in a disposable Chrome profile. It defaults to on. Turn it off and save during a takeover. The next return should keep the window open. Check persistence after reload and verify that both settings still enforce tab and origin checks, protect other takeovers and honor the independent `autoCloseWindow` preference on finish.
@@ -206,7 +206,7 @@ Review the actual archive, permissions and state transitions even if every check
 
 检查取消和确认配对。等待审批时先显示一张卡片，此时没有「预览」或「接管」按钮。批准后用同一张卡核对三步批次的第二步。滚动对话时窗口应保持最小化。在 320、500、720 和 960 像素宽度下，检查单任务卡片横向铺满、高度保持 106 像素，按钮紧跟标题。
 
-分别发起登录和确认交接。脚本触发的点击应被忽略。用户点击「接管」后，只有对应任务页切到前台。在 Chrome 交还后，原任务恢复 `running`，窗口重新最小化。再点「预览」，确认对应标签页切到前台，控制轮次不变，助手下一次读取成功。英文用例保留另一个并行任务。核对最后一项完成后关窗、保存偏好、取消断开、拒绝过期确认、关闭多个任务窗口及保留普通窗口。
+分别发起登录和确认交接。脚本触发的点击应被忽略。用户点击「接管」后，只有对应任务页切到前台。在 Chrome 交还后，原任务恢复 `running`，窗口重新最小化。再点「预览」，确认对应标签页切到前台，控制轮次不变，助手下一次读取成功。英文用例保留另一个并行任务。核对最后一项完成后关闭空窗、保存偏好、取消断开、拒绝过期确认、清理旧版遗留的多个待命窗口及保留普通窗口。用 `stop` 保留一个标签，结束其余任务后再发起新任务，检查窗口编号不变，保留页仍在且助手不能访问。加入无关标签后，再次发起任务也不能开第二个窗口。
 
 在临时 Chrome 配置里确认「设置 → 常用设置 → 交还后最小化窗口」默认开启。接管期间关闭并保存，本次交还时窗口应保持展开。重新加载后检查保存结果。开关两种状态下都应校验标签和来源、保留其他接管任务的窗口，任务完成时仍按独立的 `autoCloseWindow` 设置处理。
 

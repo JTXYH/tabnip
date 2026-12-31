@@ -6,7 +6,8 @@
 - On `connected`, keep using that environment within the permissions granted for each command. For an existing task, check `tabnip status TASK` before resuming. Never replay a command that may have reached Chrome.
 - Only after confirming the profile is offline, ask the user to click **Connect** in Chrome, then check **Connection** in the Mac app. A new profile requires the user to click **Confirm pairing** in Chrome within two minutes. Stop viewing the screen while they confirm. Reconnect if it expires.
 - If moving the extension changed its ID, have the user finish all tasks, disconnect all profiles and review both IDs under **Connection → Chrome Extension → Change Extension**.
-- On a window error, ask the user to prepare the task window. For a stalled return, check `status TASK`, use one `wait TASK` if needed or have the user click **Connection → Confirm Return**. Resume only on `running`.
+- Tabnip opens at most one task window per Chrome profile. If it cannot verify the existing window, check `tabnip status` and ask the user to recover that window. Leave personal and stopped tabs alone. Starting more tasks won’t open another window.
+- For a stalled return, check `status TASK`, use one `wait TASK` if needed or have the user click **Connection → Confirm Return**. Resume only on `running`.
 
 ## Chat card
 

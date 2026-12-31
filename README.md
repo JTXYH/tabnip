@@ -97,7 +97,7 @@ Use Tabnip to read https://example.org/ in read-only mode.
 Summarize its purpose in one sentence and finish the task.
 ```
 
-By default, each task needs approval. Check the address and read-only access in Chrome before clicking **Allow**. Tabnip opens the task window on demand and closes it by default when the last task finishes.
+By default, each task needs approval. Check the address and read-only access in Chrome before clicking **Allow**. Tabnip opens at most one task window per Chrome profile. Tasks share it in separate tab groups. By default, the window closes after the last task finishes if only the standby tab remains.
 
 <details>
 <summary>Try the same flow in Terminal</summary>

@@ -74,6 +74,10 @@ async function setup(t, extra = {}) {
   })
   return f
 }
+test('a window holding a stopped page is not offered for closure', async (t) => {
+  const { get } = await setup(t, { prepared: true, tabs: 2 })
+  assert.equal(get('window').hidden, true)
+})
 test('auto-close defaults on for upgrades, survives settings changes and respects an opt-out', async (t) => {
   const { get, receive, trigger, sent } = await setup(t)
   trigger('settings')
