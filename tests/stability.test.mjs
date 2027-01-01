@@ -2681,13 +2681,25 @@ const completion = '<output>上传完毕</output><span>私享</span>' + privateL
 async function pendingClip(
   t,
   url,
-  { consumed = false, before = '', caption = '', expected, modified = 1234, limit } = {},
+  {
+    consumed = false,
+    before = '',
+    caption = '',
+    expected,
+    modified = 1234,
+    limit,
+    owner = '',
+    shared = false,
+  } = {},
 ) {
   const f = await harness(
     t,
-    '<div role="dialog" data-draft-id="draft-one"><input type="file" hidden aria-label="Clip">' +
+    owner +
+      '<div role="dialog" data-draft-id="draft-one"><input type="file" hidden aria-label="Clip">' +
+      (shared ? '<figure>' : '') +
       '<textarea aria-label="Description"></textarea><button>Post</button>' +
       before +
+      (shared ? '</figure>' : '') +
       '</div>',
     url,
   )
@@ -4404,4 +4416,131 @@ test('a final probe past its deadline cannot confirm an upload or erase the last
   assert.equal(reply.evidence.reportedReady, 'confirmed')
   assert.equal(reply.evidence.processed, 'unknown')
   assert.equal((await editor.cmd('finish')).kept, true)
+})
+
+test('a prior rendered account marker remains bound across a modal, never a hidden new or changed marker', async (t) => {
+  for (const [url, owner] of [
+    ['https://writer.example.test/editor', '<header data-current-account="writer">Writer</header>'],
+    [
+      composer,
+      '<button data-testid="SideNav_AccountSwitcher_Button"><span><span>@</span><span>writer</span></span></button>',
+    ],
+  ]) {
+    for (const mode of ['same', 'changed', 'replaced', 'duplicate', 'hidden-cold']) {
+      const markup =
+        mode === 'hidden-cold'
+          ? '<div aria-hidden="true">' + owner + '</div>'
+          : '<div>' + owner + '</div>'
+      const f = await pendingClip(t, url, { consumed: true, owner: markup })
+      const marker = f.doc.querySelector(
+        '[data-current-account],[data-testid="SideNav_AccountSwitcher_Button"]',
+      )
+      const wrap = marker.parentElement
+      wrap.setAttribute('aria-hidden', 'true')
+      f.draft.setAttribute('aria-modal', 'true')
+      point(f.doc, f.draft)
+      attachPreview(f)
+      f.draft.insertAdjacentHTML('beforeend', readyLine)
+      if (mode === 'changed') {
+        if (marker.hasAttribute('data-current-account')) marker.dataset.currentAccount = 'other'
+        else marker.querySelector('span span:last-child').textContent = 'other'
+      }
+      if (mode === 'replaced') marker.replaceWith(marker.cloneNode(true))
+      if (mode === 'duplicate') wrap.append(marker.cloneNode(true))
+      const peek = await f.cmd('receipt', { detail: 'attachments' })
+      assert.equal(
+        peek.attachmentCheck.owner,
+        mode === 'same' ? 'same' : mode === 'hidden-cold' ? 'unavailable' : 'changed',
+        mode + ' ' + JSON.stringify(peek),
+      )
+      const result = await f.resume()
+      if (mode === 'same') assert.equal(result.outcome, 'attached', JSON.stringify(result))
+      else if (mode !== 'hidden-cold') assert.equal(result.upload, 'unknown', JSON.stringify(result))
+      assert.deepEqual(f.events, ['input', 'change'])
+    }
+  }
+})
+
+test('a labelled visual preview can own an ARIA-decorative raster, but not hidden, unrelated or mismatching content', async (t) => {
+  for (const url of [composer, 'https://writer.example.test/editor']) {
+    for (const mode of ['visible', 'hidden', 'avatar', 'pixels']) {
+      const f = await pendingImage(t, { name: 'sample.png', url })
+      const { img } = namedAttachment(f, namedActions, mode === 'pixels' ? 5 : 42)
+      const wrapper = f.doc.createElement('div')
+      wrapper.setAttribute('role', 'img')
+      wrapper.setAttribute('aria-label', 'Preview of sample.png')
+      img.replaceWith(wrapper)
+      wrapper.append(img)
+      img.setAttribute('aria-hidden', 'true')
+      if (mode === 'hidden') img.hidden = true
+      if (mode === 'avatar') img.className = 'avatar'
+      const result = await f.resume()
+      assert.equal(result.outcome === 'attached', mode === 'visible', mode + JSON.stringify(result))
+      assert.deepEqual(f.events, ['change'])
+    }
+  }
+})
+
+test('a text budget inside a broad media wrapper needs a dedicated toolbar and the same numeric text count', async (t) => {
+  for (const mode of ['same', 'changed', 'unlabelled', 'real transfer']) {
+    const markup =
+      '<div role="toolbar"><div role="progressbar" aria-label="' +
+      (mode === 'unlabelled' ? '' : 'Character count') +
+      '" aria-valuemax="320" aria-valuenow="8"></div></div>'
+    const f = await pendingClip(t, 'https://writer.example.test/compose', {
+      consumed: true,
+      caption: 'Sea wind',
+      limit: 320,
+      before: markup,
+      shared: true,
+    })
+    attachPreview(f)
+    f.draft.insertAdjacentHTML('beforeend', readyLine)
+    if (mode === 'changed')
+      f.draft.querySelector('[role=progressbar]').setAttribute('aria-valuenow', '7')
+    if (mode === 'real transfer') f.draft.insertAdjacentHTML('beforeend', '<progress></progress>')
+    const result = await f.resume()
+    assert.equal(result.outcome === 'attached', mode === 'same', mode + JSON.stringify(result))
+    assert.deepEqual(f.events, ['input', 'change'])
+  }
+})
+
+test('unlinked playback clocks need an exclusive player group and a semantic playback toolbar', async (t) => {
+  for (const mode of ['same', 'wrong clock', 'no control', 'real transfer', 'other player']) {
+    const f = await pendingClip(t, 'https://writer.example.test/compose', { consumed: true })
+    const group = f.doc.createElement('figure')
+    f.draft.append(group)
+    attachPreview({ doc: f.doc, draft: group })
+    group.insertAdjacentHTML(
+      'beforeend',
+      readyLine +
+        '<div role="toolbar"><button>Play</button><div role="progressbar" aria-valuemax="16.5" aria-valuenow="0" aria-valuetext="0:00 / 0:16"></div></div>',
+    )
+    if (mode === 'wrong clock')
+      group.querySelector('[role=progressbar]').setAttribute('aria-valuetext', '0:00 / 0:15')
+    if (mode === 'no control') group.querySelector('[role=toolbar] button').remove()
+    if (mode === 'real transfer') group.append(f.doc.createElement('progress'))
+    if (mode === 'other player') attachPreview({ doc: f.doc, draft: group }, false)
+    const result = await f.resume()
+    assert.equal(result.outcome === 'attached', mode === 'same', mode + JSON.stringify(result))
+    assert.deepEqual(f.events, ['input', 'change'])
+  }
+})
+
+test('a workspace context label is not its media transfer status', async (t) => {
+  for (const [markup, blocked] of [
+    ['<div>正在处理：你的个人资料</div>', false],
+    ['<span>Processing: your workspace</span>', false],
+    ['<output>Processing: your workspace</output>', true],
+    ['<figure><span>正在处理：你的个人资料</span></figure>', true],
+    ['<div>Processing: sample.png</div>', true],
+    ['<div>Processing: unknown queue</div>', true],
+  ]) {
+    const f = await pendingImage(t, { name: 'sample.png', url: 'https://editor.example.test/create' })
+    namedAttachment(f, namedActions)
+    f.root.insertAdjacentHTML('beforeend', markup)
+    const result = await f.resume()
+    assert.equal(result.outcome === 'attached', !blocked, markup + JSON.stringify(result))
+    assert.deepEqual(f.events, ['change'])
+  }
 })

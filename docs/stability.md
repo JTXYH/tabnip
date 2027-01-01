@@ -121,3 +121,10 @@
 - 早期的进度卡片测试有两次等待本地页面超时。随后 56 次独立首次导航检查和最终包连续 4 轮中英文卡片测试均通过，未确认最初超时的原因。另在扩展弹窗关闭、任务窗口最小化后静置 120 秒，原任务可继续操作和回读。
 - 安装后通过正常连接另开两个本机示例任务。一个页面始终没有返回响应头，首次结束耗时 50.42 毫秒，重复结束耗时 6.23 毫秒。另一个编辑器中的三项示例值在保存和重开后逐字一致，关闭慢页后仍能读到原值。最后任务数为 0。
 - 真实站点只核对 X 和 YouTube Studio 的已登录入口、Pinterest 上传前的表单、已有作品详情和重开的编辑器。折叠时保留未确认状态，展开后逐项比对单字段和整表回执。上传、保存和提交的写入测试均使用隔离示例页，未向真实平台发布测试内容。
+
+
+### Rendered editor scope
+
+Opening a modal can suppress its background account marker in the accessibility tree. Only the same unique, previously observed account marker may carry its identity into the modal, and only while it is still rendered and unchanged in the original document. An absent, replaced, conflicting or actually hidden marker never grants a new account identity. A visible preview may contain a decorative raster hidden only from accessibility: read that raster only inside its own rendered, explicitly labelled preview. Pixel differences, hidden/duplicated images and another editor never confirm the selected file.
+
+A progress indicator inside a shared composer wrapper is not automatically a file transfer. Require a stable, independently checkable text budget in its own semantic toolbar, or a unique native media player, an exact clock and a corresponding playback control. A workspace context label is not an upload status when it names a recognized non-file context and is structurally separate from file or live status controls. Unknown, changing, conflicting, and real transfer indicators remain blocking. These scoped observations do not establish server-side byte identity, restored-draft lineage, upload processing or public publication where the site does not expose those facts.
