@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
-  "description": "A minimal Chrome extension for agent tasks and human handoff",
+  "description": "Run tasks in a separate Chrome window and take over any tab.",
   "type": "module",
   "engines": {
     "node": ">=22.14"

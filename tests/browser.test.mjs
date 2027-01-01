@@ -21,6 +21,8 @@ import {
   knownTab,
   recoverMembers,
   retirePage,
+  keepPage,
+  expectedGroup,
   taskTabs,
 } from '../dist/extension/browser.js'
 
@@ -32,6 +34,8 @@ const guard = () => {}
 function fakeBrowser(t) {
   const calls = []
   const groups = new Map()
+  // A closed group's menu entry can outlive its last open tab.
+  const savedGroups = new Set()
   const live = { state: 'minimized', id: 7, focused: false, incognito: false, type: 'normal', tabs: [] }
   const slot = {
     win: 7,
@@ -98,8 +102,25 @@ function fakeBrowser(t) {
         assert.equal(target.groupId, -1)
         const id = nextGroup++
         groups.set(id, { id, windowId: 7, shared: false })
+        savedGroups.add(id)
         target.groupId = id
         return id
+      },
+      ungroup: async (ids) => {
+        calls.push(['ungroup', ...ids])
+        for (const id of ids) {
+          const target = lookup(id)
+          const group = target.groupId
+          assert.ok(groups.has(group))
+          assert.equal(groups.get(group).shared, false)
+          assert.deepEqual(
+            live.tabs.filter((t) => t.groupId === group),
+            [target],
+          )
+          target.groupId = -1
+          groups.delete(group)
+          savedGroups.delete(group)
+        }
       },
       update: async (id, opts) => {
         calls.push(['update', id, opts])
@@ -172,6 +193,7 @@ function fakeBrowser(t) {
     lookup,
     activate,
     groups,
+    savedGroups,
     slot,
     calls,
     context,
@@ -434,6 +456,8 @@ test('disconnect closes only the exact verified tabs and extra singleton standby
   const begin = t.mock.fn()
   await plan.close(begin)
   assert.equal(begin.mock.callCount(), 1)
+  assert.deepEqual(f.calls.at(-1), ['ungroup', b.tab, a.tab])
+  assert.equal(f.savedGroups.size, 0)
   assert.deepEqual(remove.mock.calls[0].arguments, [[a.tab, b.tab, f.slot.anchor, 87]])
   assert.equal(standby(), undefined)
 })
@@ -569,9 +593,10 @@ test('operate only on the approved document and keep the same anchor on finish',
   await browser.minimize(page, origin, guard)
   await browser.close(page, origin, guard)
   assert.deepEqual(prepared(), f.slot)
-  assert.deepEqual(f.calls.slice(-3), [
+  assert.deepEqual(f.calls.slice(-4), [
     ['window', { state: 'normal', focused: true }],
     ['window', { state: 'minimized' }],
+    ['ungroup', 13],
     ['remove', 13],
   ])
 })
@@ -915,13 +940,14 @@ test('a visible standby can show a new task but an existing preview keeps its ta
 })
 
 test('closing a group leaves the other group available and the standby page reusable', async (t) => {
-  const { a, b, slot, live, groups, calls } = await startPair(t)
+  const { a, b, slot, live, groups, savedGroups, calls } = await startPair(t)
   calls.length = 0
   await browser.close(a, origin, guard)
   assert.equal(knownTab(a.tab), false)
   assert.equal(knownTab(b.tab), true)
   assert.equal(taskTabs(), 1)
   assert.deepEqual([...groups.keys()], [b.group])
+  assert.deepEqual([...savedGroups], [b.group])
   assert.deepEqual(
     live.tabs.map((t) => t.id),
     [slot.anchor, b.tab],
@@ -930,15 +956,117 @@ test('closing a group leaves the other group available and the standby page reus
   await browser.check(b, origin)
   await browser.close(b, origin, guard)
   assert.deepEqual(calls, [
+    ['ungroup', a.tab],
     ['remove', a.tab],
+    ['ungroup', b.tab],
     ['remove', b.tab],
   ])
+  assert.equal(savedGroups.size, 0)
   assert.equal(taskTabs(), 0)
   assert.equal(prepared(), slot)
   assert.deepEqual(
     live.tabs.map((t) => t.id),
     [slot.anchor],
   )
+})
+
+test('only the expected ungroup event belongs to the task being closed', async (t) => {
+  const { a, b, calls } = await startPair(t)
+  const ungroup = chrome.tabs.ungroup
+  assert.equal(expectedGroup(a, -1), false)
+  chrome.tabs.ungroup = async (ids) => {
+    assert.deepEqual(ids, [a.tab])
+    assert.equal(expectedGroup(a, -1), true)
+    assert.equal(expectedGroup(a, b.group), false)
+    assert.equal(expectedGroup(b, -1), false)
+    await ungroup(ids)
+  }
+  calls.length = 0
+  await browser.close(a, origin, guard)
+  assert.deepEqual(calls, [
+    ['ungroup', a.tab],
+    ['remove', a.tab],
+  ])
+  assert.equal(expectedGroup(b, b.group), true)
+  await browser.check(b, origin)
+})
+
+test('a refused ungroup never closes the tab or grants access to a manually ungrouped tab', async (t) => {
+  const { a, b, calls, lookup, savedGroups } = await startPair(t)
+  calls.length = 0
+  chrome.tabs.ungroup = async () => {
+    throw Error('not editable')
+  }
+  await assert.rejects(browser.close(a, origin, guard), /not editable/)
+  assert.deepEqual(calls, [])
+  assert.ok(savedGroups.has(a.group))
+  assert.equal(expectedGroup(a, -1), false)
+  lookup(a.tab).groupId = -1
+  await assert.rejects(browser.close(a, origin, guard), { reason: 'moved' })
+  assert.equal(agentTab(a, lookup(a.tab)), false)
+  assert.ok(lookup(b.tab))
+  assert.deepEqual(calls, [])
+})
+
+test('a failed startup releases only its newly created group and keeps the tab', async (t) => {
+  const f = fakeBrowser(t)
+  await restoreSlot(f.slot)
+  chrome.tabGroups.update = async () => {
+    throw Error('label failed')
+  }
+  await assert.rejects(browser.begin(url, guard, firstTask), /label failed/)
+  assert.equal(f.savedGroups.size, 0)
+  assert.deepEqual(f.calls.at(-1), ['ungroup', 13])
+  assert.equal(f.lookup(13).url, 'about:blank')
+  assert.equal(knownTab(13), false)
+})
+
+for (const [reason, change] of Object.entries({
+  'a new group': (f) => {
+    f.lookup(f.a.tab).groupId = f.b.group
+  },
+  'a move': (f) => {
+    f.lookup(f.a.tab).windowId = 85
+  },
+  'a foreign origin': (f) => {
+    f.lookup(f.a.tab).url = 'https://another.test/'
+  },
+  'revoked access': (f) => f.revoke(),
+  'a replaced anchor': (f) => {
+    f.context.documentUrl = 'about:blank'
+  },
+  'a new personal tab': (f) => f.live.tabs.push({ id: 90, windowId: f.slot.win, groupId: -1 }),
+})) {
+  test('close rechecks after ungroup and leaves the page intact after ' + reason, async (t) => {
+    const f = await startPair(t)
+    const ungroup = chrome.tabs.ungroup
+    chrome.tabs.ungroup = async (ids) => {
+      await ungroup(ids)
+      change(f)
+    }
+    f.calls.length = 0
+    await assert.rejects(browser.close(f.a, origin, guard))
+    assert.deepEqual(f.calls, [['ungroup', f.a.tab]])
+    assert.ok(f.lookup(f.a.tab))
+    assert.ok(f.lookup(f.b.tab))
+    assert.deepEqual([...f.savedGroups], [f.b.group])
+  })
+}
+
+test('disconnect checks the window again after ungroup, before any tab removal', async (t) => {
+  const f = await startPair(t)
+  const plan = await planWindowClosure([f.a, f.b])
+  const ungroup = chrome.tabs.ungroup
+  chrome.tabs.ungroup = async (ids) => {
+    await ungroup(ids)
+    f.live.tabs.push({ id: 99, windowId: f.slot.win, groupId: -1 })
+  }
+  const begin = t.mock.fn()
+  f.calls.length = 0
+  await assert.rejects(plan.close(begin), /stale/)
+  assert.equal(begin.mock.callCount(), 0)
+  assert.deepEqual(f.calls, [['ungroup', f.a.tab, f.b.tab]])
+  assert.ok(f.lookup(99))
 })
 
 test('committed same-origin HTML can be inspected before slow resources complete, never a pending navigation', async (t) => {
@@ -1181,7 +1309,7 @@ test('handoff actions are restricted to the displayed task, current round, state
   await browser.minimize(f.a, origin, guard)
   Object.assign(tasks[0], { phase: 'returned', round: 5 })
   await update()
-  assert.equal(events.at(-1).activity, '等待助手确认')
+  assert.equal(events.at(-1).activity, '正在确认交还')
   send({ op: 'give', round: 5 })
   await tick()
   assert.equal(actions.length, 2)
@@ -1234,21 +1362,72 @@ test('a late script reply cannot attach to a closed, hidden, or replaced documen
   assert.equal(light.attached, false)
 })
 
-test('a stopped group remains visible but cannot run or be closed by a task', async (t) => {
-  const { a, b, calls, lookup } = await startPair(t)
+test('stopping dissolves the group but retains an inert page across worker recovery', async (t) => {
+  const { a, b, calls, lookup, savedGroups } = await startPair(t)
   calls.length = 0
-  await retirePage(a)
-  assert.equal(lookup(a.tab).groupId, a.group)
+  const kept = await keepPage(a)
+  assert.equal(lookup(a.tab).groupId, -1)
+  assert.equal(lookup(a.tab).url, url)
+  assert.deepEqual(kept, { ...a, group: -1 })
+  assert.deepEqual([...savedGroups], [b.group])
   await assert.rejects(browser.watch(a, guard), { reason: 'moved' })
   await assert.rejects(browser.check(a, origin))
   await assert.rejects(browser.execute(a, { mode: 'read', origin, view: 'v' }, guard))
   await assert.rejects(browser.close(a, origin, guard))
   await browser.check(b, origin)
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, [['ungroup', a.tab]])
+  retirePage(kept)
+  recoverMembers([kept, b])
+  assert.equal(knownTab(kept.tab), true)
+  await browser.check(b, origin)
+  await assert.rejects(browser.watch(kept, guard), { reason: 'moved' })
+  await assert.rejects(browser.close(kept, origin, guard))
+  const c = await browser.begin(url, guard, 'Work')
+  assert.notEqual(c.tab, kept.tab)
+  await browser.close(c, origin, guard)
   await chrome.tabs.remove(a.tab)
   forgetTab(a.tab)
   await browser.check(b, origin)
 })
+
+for (const [reason, change] of Object.entries({
+  'shared group': (f) => {
+    f.groups.get(f.a.group).shared = true
+  },
+  'different group': (f) => {
+    f.lookup(f.a.tab).groupId = f.b.group
+  },
+  'extra group member': (f) => {
+    f.live.tabs.push({ ...f.lookup(f.a.tab), id: 999 })
+  },
+  'moved tab': (f) => {
+    f.lookup(f.a.tab).windowId = 999
+  },
+  'pinned tab': (f) => {
+    f.lookup(f.a.tab).pinned = true
+  },
+  'missing anchor': (f) => {
+    f.context.documentUrl = 'about:blank'
+  },
+  'failed browser API': () => {
+    chrome.tabs.ungroup = async () => {
+      throw Error('busy')
+    }
+  },
+})) {
+  test('stop revokes access without removing an unverifiable group or page: ' + reason, async (t) => {
+    const f = await startPair(t)
+    change(f)
+    f.calls.length = 0
+    const kept = await keepPage(f.a)
+    assert.equal(kept.group, f.a.group)
+    assert.equal(agentTab(f.a, f.lookup(f.a.tab)), false)
+    assert.deepEqual(f.calls, [])
+    assert.equal(f.savedGroups.size, 2)
+    assert.ok(f.lookup(f.a.tab))
+    assert.ok(f.lookup(f.b.tab))
+  })
+}
 
 test('watch selects only the requested tab and keeps both tasks runnable', async (t) => {
   const { a, b, slot, lookup, calls, activate } = await startPair(t)
@@ -1807,7 +1986,10 @@ test('a redirected tab can be discarded without accessing the foreign site or af
   )
   assert.deepEqual(f.calls, [])
   await browser.close(a, origin, guard, true)
-  assert.deepEqual(f.calls, [['remove', a.tab]])
+  assert.deepEqual(f.calls, [
+    ['ungroup', a.tab],
+    ['remove', a.tab],
+  ])
   assert.ok(f.lookup(b.tab))
   assert.ok(f.lookup(f.slot.anchor))
   await browser.check(b, origin)
@@ -1885,7 +2067,10 @@ test('two finish requests during a never-committing navigation close only the ow
   )
   assert.equal(first.kept, false)
   assert.equal(second.alreadyFinished, true)
-  assert.deepEqual(f.calls, [['remove', target]])
+  assert.deepEqual(f.calls, [
+    ['ungroup', target],
+    ['remove', target],
+  ])
   assert.deepEqual([...saved], [b.task])
   assert.ok(f.lookup(other))
   assert.ok(f.lookup(f.slot.anchor))
@@ -1928,7 +2113,10 @@ test('a loading task can close without a renderer but never after a control, anc
   )
   assert.deepEqual(f.calls, [])
   await browser.close(f.a, origin, guard)
-  assert.deepEqual(f.calls, [['remove', f.a.tab]])
+  assert.deepEqual(f.calls, [
+    ['ungroup', f.a.tab],
+    ['remove', f.a.tab],
+  ])
   assert.ok(f.lookup(f.b.tab))
   f.revoke()
   await assert.rejects(browser.close(f.b, origin, guard), { reason: 'permission' })
@@ -1978,5 +2166,8 @@ test('a stalled close identity query cannot block its neighbours or perform a la
   assert.ok(agentTab(a, lookup(a.tab)))
   await browser.close(b, origin, guard)
   assert.ok(agentTab(a, lookup(a.tab)))
-  assert.deepEqual(calls, [['remove', b.tab]])
+  assert.deepEqual(calls, [
+    ['ungroup', b.tab],
+    ['remove', b.tab],
+  ])
 })

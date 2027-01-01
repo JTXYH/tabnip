@@ -5,6 +5,8 @@ import {
   preparedFor,
   recoverMembers,
   retirePage,
+  keepPage,
+  expectedGroup,
   knownTab,
   taskTabs,
   forgetTab,
@@ -112,13 +114,12 @@ const tasks = new Tasks(
     async save(id, task, ended) {
       if (task?.page && task.phase !== 'running' && task.phase !== 'verify') titles.delete(task.page)
       if (task) return chrome.storage.session.set({ [sessionKey(id)]: task })
-      if (ended) retirePage(ended)
       // Even the last stopped page remains an inert neighbor. Retain its
       // binding so the next task can use the same verified window.
-      const keep = ended && knownTab(ended.tab)
-      if (keep) retained.add(ended.tab)
+      const keep = ended && (await keepPage(ended))
+      if (keep) retained.add(keep.tab)
       await Promise.all([
-        keep && chrome.storage.session.set({ [retainedKey(ended.tab)]: ended }),
+        keep && chrome.storage.session.set({ [retainedKey(keep.tab)]: keep }),
         chrome.storage.session.remove(sessionKey(id)),
         ended && sites.unbind(ended.tab),
       ])
@@ -996,7 +997,7 @@ async function planDisconnect(port: chrome.runtime.Port) {
         broadcast()
       }
       try {
-        if (close) await plan.close(begin)
+        if (close) await plan.close(begin, validate)
         else begin()
       } catch (error) {
         if (ending) throw Error('closeFailed')
@@ -1395,7 +1396,7 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (!t?.page || !driver) return
   if (altered || change.frozen) glow.forget(id)
   if (change.status === 'loading') driver.loading(id)
-  if (change.groupId !== undefined && change.groupId !== t.page.group)
+  if (change.groupId !== undefined && !expectedGroup(t.page, change.groupId))
     return void driver.interrupt('moved')
   // Protect an interactive document even if an image or video is still loading.
   if (

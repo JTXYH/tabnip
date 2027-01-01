@@ -147,7 +147,7 @@ test('the summary distinguishes a returned task and never offers takeover for a 
   for (const language of ['zh', 'en']) {
     const zh = language === 'zh'
     state([returned], { language })
-    assertStatus(get, zh ? '等待助手确认' : 'Waiting for assistant')
+    assertStatus(get, zh ? '正在确认交还' : 'Confirming return')
     assert.equal(action(returned, 'take'), null)
     state([manual, other], { language })
     assertStatus(get, zh ? '2 个待处理' : '2 pending')

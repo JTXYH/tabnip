@@ -25,11 +25,8 @@ const hex = (size) => ({ type: 'string', pattern: '^[a-f0-9]{' + size + '}$' })
 const binding = { session: hex(24), round: { type: 'integer', minimum: 0 } }
 const invoke = progressCards()
 const instructions =
-  'Call tabnip_card_show once per group in this chat, before the first wait or page read, even for approval. ' +
-  'Pass only progressCard.arguments from a successful Tabnip start, including group when present. ' +
-  'Reuse the inline progress card for later starts in the group. Never call show again for them. ' +
-  'If group is absent, show once per task. Keep the card through retries, handoff and return. ' +
-  'If the user opts out or cards are unavailable, give text updates and continue the same task.'
+  'tabnip_card_show takes progressCard.arguments from a successful start before the first wait or read. ' +
+  'One inline card per chat group, or per task without a group. Later starts, retries and handoffs reuse it.'
 function tool(name, description, properties, required = Object.keys(properties)) {
   return {
     name: 'tabnip_card_' + name,
@@ -44,7 +41,7 @@ function tool(name, description, properties, required = Object.keys(properties))
 const tools = [
   tool(
     'show',
-    '同一对话同一 group 仅首次调用一次，后续任务自动加入，不要重复调用。等待审批或首次读网页前传入完整的 progressCard.arguments。无 group 时每个任务调用一次。Show once per chat group. Reads progress only.',
+    '用 progressCard.arguments 在会话中显示任务进度。同组任务共用一张卡片。',
     { task: hex(12), profile: hex(12), group: hex(32) },
     ['task'],
   ),

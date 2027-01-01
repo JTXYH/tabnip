@@ -32,13 +32,7 @@ function anchors(source) {
 }
 
 // These files ship at the archive root and in Tabnip.app/Contents/Resources.
-export const bundledDocs = Object.freeze([
-  'AI_INSTALL.md',
-  'AI_INSTALL.zh-CN.md',
-  'INSTALL.md',
-  'PRIVACY.md',
-  'LICENSE',
-])
+export const bundledDocs = Object.freeze(['INSTALL.md', 'PRIVACY.md', 'LICENSE'])
 const bundled = (name) => bundledDocs.includes(name) || name.startsWith('skills/tabnip/')
 
 export function checkDocs(files, read) {

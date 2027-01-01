@@ -72,14 +72,14 @@ const labels: Record<string, [string, string]> = {
   duration: ['记录保留时长', 'Keep activity for'],
   customDays: ['自定义天数', 'Custom days'],
   privacy: [
-    '仅在本机保存任务名、助手、域名、动作和时间。',
-    'Task names, agents, domains, actions and times stay on this Mac.',
+    '仅在本机保存任务名、来源名称、域名、动作和时间。',
+    'Task names, source names, domains, actions and times stay on this Mac.',
   ],
   automation: ['任务与通知', 'Tasks and notifications'],
   auto: ['自动执行任务', 'Run tasks automatically'],
   autoHint: [
-    '已配对的 Agent 可读取和操作所选范围内未被禁止的网站。',
-    'Allow your paired agent to read and interact with unblocked sites in the selected scope.',
+    '已配对的本机程序可读取和操作所选范围内未被禁止的网站。',
+    'Paired apps can read and interact with sites in this scope unless blocked.',
   ],
   autoScope: ['自动执行范围', 'Automatic access'],
   https: ['仅 HTTPS', 'HTTPS only'],
@@ -102,7 +102,7 @@ const labels: Record<string, [string, string]> = {
   ],
   add: ['＋ 添加网站', '+ Add site'],
   insert: ['加入名单', 'Add to list'],
-  blockHint: ['包含子域名 · 仅限制 Agent', 'Subdomains included · Agent only'],
+  blockHint: ['包含子域名 · 仅限制任务访问', 'Includes subdomains · Tasks only'],
   undo: ['撤销', 'Undo'],
   cancel: ['取消', 'Cancel'],
   save: ['保存设置', 'Save settings'],
@@ -114,9 +114,9 @@ export function stepText(step: Step) {
     case 'take':
       return tr('人工接管', 'Manual takeover')
     case 'give':
-      return tr('交还给 Agent', 'Returned to agent')
+      return tr('已交还', 'Control returned')
     case 'resume':
-      return tr('Agent 已继续', 'Agent resumed')
+      return tr('任务已继续', 'Task resumed')
     case 'expect':
       return tr('已核对结果', 'Verified result')
     default:

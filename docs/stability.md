@@ -23,15 +23,7 @@
 
 `state` 描述任务控制权。`outcome` 描述操作结果。`steps` 按顺序记录批次各步。[命令示例](cli.md#等待目标出现)列出具体输入格式。
 
-- `dispatched` 记录动作已发出。无后续证据时整条命令返回 `ok: false`、`outcome: "unknown"`。`loading` 时只能重查读取。`ready` 确认指定目标或已绑定的界面变化，具体变化见 `effect`。
-- `committed` 表示控件保留输入或实际生成标签。`selected` 只证明文件已选入。`attached` 只表示媒体已附到草稿。`uploaded` 还需要能归属本次选择的完成证据。私享视频链接不能证明发布成功。
-
-- 核对账号切换时，允许同源页面重载，连续两次在同一文档读到唯一的目标账号才确认。切换后若有账号冲突，保留原核对条件，允许再次只读检查。换表单或草稿时不会沿用绑定到原编辑区的结果。
-- 比对草稿附件时，素材编号、像素、传输进度和上传完成分别判断。`same_id` 只能补充说明目标编号连续，像素不同时仍保留 `different`。独立控件的进度指示需要排除和附件的双向关联。
-- `saved` 需要新的页面提示和同一编辑区中全部指定值逐项吻合。要求持久保存时，再打开同一份内容比对。`submitted` 通常需要新提示及其唯一的新作品链接。普通编辑页的 `sameDraft: true` 要求同一稿件的新书签链接和明确提示连续两次匹配。Studio 要求同一视频连续两次显示公开。仍需独立核对作品和可见范围。
-- `failed`、`timeout`、`cancelled` 和 `unknown` 分开处理。`status TASK` 可查询 `lastOperation`。在 `verify` 中可只读检查或 `cancel`。用 `expect TASK --resume` 继续核对。后台重启后，交还控制权且原文档仍保有本次选择记录时，可[复核待确认的上传](cli.md#上传文件)。证据不足时保留页面，禁止重放操作。
-- 任务、文档、草稿、账号或控件无法唯一确定时停止推断。空值只来自可读的空控件。已折叠、未展示、控件不支持、加载中或重名均不能当作空值。
-- 关闭只针对仍有控制权的自有标签。传输、人工接管、页面移走、组变化或授权丢失时不得关闭。未确认的上传和提交默认保留。用户明确要求关页时可以用 `finish TASK --close-unconfirmed`，原操作仍为未知。当前浏览器会话缓存近期关闭回执和未确认操作的类别。任务缺失和 `stop` 都不能证明关页成功。
+动作派发、字段回读、附件身份、上传完成和提交成功各自有独立的判断条件。结果缺失或冲突时保留未确认状态。恢复不重放操作，结束任务仅处理已核实归属的标签。
 
 ## 通用恢复的验收条件
 
@@ -47,7 +39,7 @@
 | 恢复 Studio 草稿、标题、描述、7 个标签、关联视频、公开选择、错视频、短暂回滚、丢回包、刷新、断线恢复和防重复发布 | [隔离 Chrome](../tests/drafts.mjs)、[页面证据](../tests/studio.test.mjs)、[原生桥](../tests/studio.integration.mjs)、[任务状态](../tests/stability.test.mjs) |
 | X 聚合按钮拆分、同名账号、刷新后实际账号、假切换和侧边栏 Post 导航 | [隔离 Chrome](../tests/x-accounts.mjs)、[独立引用](../tests/x-accounts.test.mjs)、[原生桥](../tests/x-accounts.integration.mjs) |
 | Pinterest 草稿字段、文档完成后迟到的预览、固有尺寸、素材标识、明确失败、重新加载、原生进程重连和防重复上传 | [隔离 Chrome](../tests/drafts.mjs)、[素材证据](../tests/pin-draft.test.mjs)、[原生桥](../tests/pin-draft.integration.mjs) |
-| 创建页上传、三项文案、异步保存、折叠、展开、重开编辑、空链接与 AI 开关。富文本复用评论输入组件时逐项比对 `field` 与 `pin`，排除独立评论列表 | [隔离 Chrome](../tests/stability.mjs)、[页面回归](../tests/stability.test.mjs)、[回执集成](../tests/receipts.integration.mjs) |
+| 创建页上传、三项文案、异步保存、折叠、展开、重开编辑、空链接与 披露选项。富文本复用评论输入组件时逐项比对 `field` 与 `pin`，排除独立评论列表 | [隔离 Chrome](../tests/stability.mjs)、[页面回归](../tests/stability.test.mjs)、[回执集成](../tests/receipts.integration.mjs) |
 | 原生、受控输入、富文本、开放式 Shadow DOM、弹窗、重复控件、标签、失焦回滚 | [页面](../tests/page.test.mjs)、[稳定性用例](../tests/stability.test.mjs) |
 | 图标按钮、悬停展开菜单、树项点击、自动切换和单次指定 CDP、每步断开调试连接 | [鼠标操作](../tests/pointer.mjs)、[完整 Chrome 流程](../tests/chrome.e2e.mjs) |
 | 文件选择、分块传输、拒绝、回执超时及恢复 | [文件框](../tests/upload.test.mjs)、[上传桥接](../tests/upload.integration.mjs)、[任务](../tests/tasks.test.mjs) |

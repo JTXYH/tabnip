@@ -2,70 +2,24 @@
 
 ## 0.0.1 · Unreleased developer preview
 
-- Resume recognized account switches across same-origin navigation and require two matching readings on the final document. Report conflicting account markers and changes of editor.
-- Keep asset ID continuity separate from exact pixels and upload completion. Check whether search and selection indicators belong to the attachment before treating them as upload progress.
+### Mac and Chrome
 
-- Compare locally readable CSS backgrounds and ordinary draft images using the same attachment checks. Distinguish text counters from transfers and reject conflicting evidence across attachment groups, accounts or drafts.
-- Recover a missing standby page on demand after an update. Leave the old window and unrelated tabs untouched.
-- Wait for controls to become usable, check edited values after rendering and verify bound navigation and control state changes. Check delayed upload and publication receipts without replaying a write.
-- Compare an existing draft preview with a local image using `attachments TASK --match IMAGE`. Use `expect TASK --resume --from READ_TASK` to check a public record behind a confirmation dialog.
-- Support an explicit `finish TASK --close-unconfirmed` while retaining the unresolved category. Ordinary finish keeps the uncertain task available for verification.
+- The universal Mac app registers the Chrome extension, manages pairing and checks the local connection.
+- Dock and menu bar icons can be shown independently. Quitting the app leaves Chrome tasks running.
+- The extension supports English and Chinese, light and dark themes, keyboard navigation and reduced motion.
 
-- Return authorized page text, field values, destination URLs, filenames and terminal results without automatic redaction. Ordinary reads still omit field values and password controls.
-- Use a compact, edge-to-edge toolbar popup with local site icons, a direct settings shortcut and per-task actions under **⋯**. The Mac app and the Codex chat card share the same visual style.
-- Recognize visible editor overlays with stale ARIA flags using focus and hit testing. Insert text into a single empty paragraph without replacing protected widgets beside it.
-- Run routine reads and edits directly in their task tabs. Give empty background pages one safe chance to render. Preserve live previews and handoffs when a gesture needs mouse input.
-- Serialize interactive X and Twitter tasks per profile and invalidate references when the visible account changes.
-- Read and fill same-origin frame editors, restrict modal actions to the current dialog and invalidate references on closure or frame replacement.
-- Block manual page input while the assistant has control. The task bar still accepts takeover and stop requests. Returning control restores the guard.
-- Fill expression editors with partially covered text areas or separate keyboard sinks. Check the rendered value before reporting a committed edit.
-- Read xterm.js output on request, including local recognition of supported terminal canvases. Send text and Enter separately. Neither event proves execution.
-- Use `tabnip --brief` for compact verified replies. Reuse the extension’s isolated code for actions on the same document and recheck ownership on every invocation.
+### Tasks
 
-- Detect active connections with read-only profile locks. The CLI reports `access_denied` for permission failures and distinguishes an unknown action result from a disconnection.
-- Use ordinary clicks for text menu rows with decorative icons. Interrupted browser mouse input reports the last attempted `pointerPhase` without replaying the gesture.
-- To keep the task window open when you return control, turn off **Minimize the window on return** under **General**. The saved choice applies on the next return.
-- Distinguish a **Post** navigation link from the final submit button. A missing editor no longer prevents inspection, same-origin navigation or safe task cleanup.
-- Recheck a pending upload with `expect TASK --resume` without selecting files again. Match a named X video status to the selected file. Check a new Studio video against its private save and completed checks if the upload notice disappears. Compare a Pin preview with the original pixels and require a separate completion notice. Publication requires separate evidence.
-- Show the Dock and menu bar icons independently. Click the menu bar cat once to open or restore the Mac manager. **Quit Tabnip** is at the bottom right of **Connection** and **Settings**.
-- Verify individual controls with `field` and read Pinterest creation and edit fields before publication. Unavailable required fields leave the read unconfirmed.
-- Use `hover TASK REF ID` or a batch `hover` followed by `expect` to open a menu without clicking. For hover and some clicks, interactive tasks use the required Chrome `debugger` permission only for the duration of the mouse input. No remote debugging port is needed.
-- Choose browser mouse input for one click with `click TASK REF ID --cdp` or `["click", LABEL, "cdp"]`. Ordinary clicks keep automatic selection. Check `inputMode` and `fallback` in the reply or batch step. A timeout never repeats a click.
-- Unverified hovers, clicks and navigation now exit nonzero. Inspect `outcome` and batch `steps` for control, account, upload, save and submission evidence. After timeout or cancellation, `expect TASK --resume` can continue the original check without replay.
-- Close a verified task tab during loading. Repeated `finish` checks its receipt. Keep human-controlled pages, active transfers and uncertain submissions or uploads open.
-- HTTP and HTTPS tasks with explicit ports, a selectable automation scope and same-origin checks after navigation.
-- Local Rust CLI and Manifest V3 extension for macOS Chrome.
-- Separate [English](AI_INSTALL.md) and [Simplified Chinese](AI_INSTALL.zh-CN.md) AI setup guides in the universal package and Mac app. Each README links to the matching guide.
-- New Chrome profiles run HTTP and HTTPS tasks automatically after pairing. Upgrades preserve individual approval, protocol choices and blocked sites.
-- If a Chrome update removes the standby page, use **Prepare window now** on an idle dashboard to recover in a new empty window. Existing tabs are left alone.
-- Independent tasks per Chrome profile, with named native tab groups and a popup task picker. Starting an ordinary task creates a minimized window when needed, including after you close the idle window. Individual approval still precedes site access by default.
-- The last successful `finish` closes the empty task window by default. Turn this off under **General** to reuse it. **Disconnect** now asks before ending tasks and closing verified Tabnip windows in this profile.
-- Same-origin links with site-specific parameters. Interactive tasks can operate dialogs, menus, tabs, forms and multiline editors, including send and publish buttons.
-- `upload TASK REF ID [--expect NOTICE] FILE [FILE ...]` distinguishes file selection from a new upload confirmation.
-- Dashboard with direct task previews, pending handoffs and a fixed panel for native host metrics and connection details.
-- Scrollable local task history with inline search and date filters, seven-day default retention, a configurable record limit, custom retention, clear and off controls.
-- Fixed-height settings dialog with a searchable, scrolling list of blocked sites, batch edits and opt-out task reminders.
-- Read, cancel or finish during verification. A timeout reports dispatched steps, the missing condition and a fresh snapshot or read error.
-- Verify each tag chip after comma or Enter submission, skip existing tags and distinguish verified, uncertain and untouched values on partial failure.
-- Inspect supported public links and media playback in the authorized task without using the clipboard.
-- Verify rich-text edits after blur. Use `links` for Pinterest permalinks and `pin` for a separate read of the current Pin detail or form, including AI disclosure states.
-- Search rendered text with `find` and get fresh matching controls with `refs`. Filter before paging, and check long paragraphs for existing evidence before dispatching a batch action.
-- Normalize verified bare YouTube video links to the www host before approval. A task paused for leaving its approved origin can close its verified tab without accessing the new site.
-- Recognize localized Pin descriptions and visible save pickers. Distinguish loading, missing and empty fields. Select an enabled AI disclosure switch using a fresh reference and check its state.
-- Compact snapshots and JSON batches. The action step records `dispatched` for a hover, click or navigation. An explicit `expect` can confirm new text or a new control as `ready`. A final read alone leaves the action `unknown`.
-- Standby recovery after restoring or minimizing an existing window, plus a manual path if Chrome replaces it with New Tab on reload.
-- The paired native host can acknowledge a manual return between CLI calls. Other groups keep working during a takeover.
-- Assistants following the [agent guide](skills/tabnip/SKILL.md) show one card per conversation in a configured MCP Apps client. The list opens when a second task joins. If you collapse it, progress updates keep it collapsed. The CLI returns an optional group ID in `progressCard.arguments`. Clients without a conversation ID keep separate task cards.
-- The [progress card](docs/tabnip-card.md#english) appears in chat. Expand recent actions for a single task. The card collapses when all tasks end and can be reopened. It shows the current action, step count and batch progress. **Preview** opens the task tab in Chrome while the assistant keeps working. **Take over** replaces it during a pending handoff. Return control in Chrome. The card runs over local stdio without screen capture, page input or a network listener. Website permissions cover HTTP and HTTPS only.
-- Confirm a new pairing in the Chrome popup. Existing pairings reconnect directly. Pairing and card control no longer require manual codes.
-- Scrolling detects main content panes and visible same-origin frames. At a boundary the CLI reports why the page stayed still.
-- Empty page reads retry while the site renders. An obstructed target or a result timeout leaves the task running without repeating the action.
-- Watch a running tab without pausing it. The visible task page has a blue edge that follows the active tab, respects reduced motion and disappears on takeover.
-- Approval and return are interruptible. A disconnected CLI cancels its pending plan or wait.
-- Hidden pairing input on macOS and a single output filter for internal credentials.
-- English and Chinese popup and CLI. Light and dark colors, keyboard focus and reduced motion.
-- Configurable task lifetime, including no expiry, and explicit opt-in for existing tasks. Active credentials survive later starts regardless of age.
-- Separate limits for concurrent tasks and ordinary CLI connections per profile. Both default to no limit. Upgrades preserve saved task limits. The native host reserves capacity for control commands when ordinary connections reach their limit.
-- New profiles default to 1,000 writes per task, 1,000 seconds for approval or return and 10 seconds per result check. All three settings accept 1–1,000 and retain saved values on upgrade. Batch result checks have independent timeouts. History detail and the sampling interval remain configurable.
-- A universal macOS app for extension registration, pairing, connection checks, bridge updates and removal. The standalone Chrome ZIP extracts directly to a loadable extension folder. Public builds require Developer ID and notarization.
-- **Change Extension** and `switch-extension OLD_ID NEW_ID` let users confirm an intentional ID change after disconnecting all profiles. **Reset Pairing** clears credentials for a single disconnected profile.
+- Each task has a tab group and its own access scope. Routine reads and edits run in the background.
+- The toolbar popup shows site icons, task names and progress. Preview a tab, take over to sign in or stop a task while keeping its page.
+- The [progress card](docs/tabnip-card.md#english) groups tasks in chat and collapses when the last one ends.
+- Tabnip removes its tab group when a task ends, even if you keep the page open.
+- The task window opens on demand and recovers a missing standby page. Settings control when it minimizes and closes.
+- The [command line](docs/cli.md) supports page search, forms, dialogs, same-origin frames, web terminals and file uploads.
+- Pending actions can be checked after a delay without sending them again.
+
+### Permissions and privacy
+
+- New profiles run HTTP and HTTPS tasks automatically after pairing. Existing profiles keep their settings. Users can require approval or block sites.
+- Access is read-only by default. [Page results](PRIVACY.md#english) reach the requesting program without automatic redaction.
+- Task lifetime, history retention and concurrency limits are configurable. The default task lifetime is two hours and history stays on this Mac for seven days.

@@ -264,8 +264,6 @@ try {
     origin + albumPath,
     '本机相册预览和接管测试',
     '--interact',
-    '--agent',
-    'Codex',
     '--name',
     '对话相册',
   )

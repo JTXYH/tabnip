@@ -43,6 +43,27 @@ export async function windowLifecycle({ ctx, worker, e, address, client, untilTr
   }
   const startCard = () => start('对话网页')
   const finish = async (id) => assert.equal((await e.cli(['finish', id])).ok, true)
+  // An empty tabGroups.query alone cannot distinguish a saved, closed group
+  // from an ungrouped tab. Record the events delivered by the real browser.
+  const trackGroups = () =>
+    worker.evaluate(async () => {
+      const tabs = (await chrome.tabs.query({})).filter((tab) => tab.groupId >= 0)
+      const events = new Map(tabs.map((tab) => [tab.id, []]))
+      const update = (id, change) => {
+        if (change.groupId === -1) events.get(id)?.push('ungrouped')
+      }
+      const remove = (id) => events.get(id)?.push('closed')
+      chrome.tabs.onUpdated.addListener(update)
+      chrome.tabs.onRemoved.addListener(remove)
+      globalThis.finishGroupTrace = () => {
+        chrome.tabs.onUpdated.removeListener(update)
+        chrome.tabs.onRemoved.removeListener(remove)
+        delete globalThis.finishGroupTrace
+        return [...events.values()]
+      }
+      return tabs.length
+    })
+  const groupTrace = () => worker.evaluate(() => globalThis.finishGroupTrace())
   await preferences()
   assert.ok(await item('autoCloseWindow').isChecked())
   assert.ok(await item('minimizeOnReturn').isChecked())
@@ -108,9 +129,14 @@ export async function windowLifecycle({ ctx, worker, e, address, client, untilTr
 
   const [left, right] = await Promise.all([start('Concurrent one'), start('Concurrent two')])
   assert.equal((await windows()).length, original.length + 1)
+  assert.equal(await trackGroups(), 2)
   await Promise.all([finish(left), finish(right)])
   assert.equal((await status()).taskCount, 0)
   assert.deepEqual(await windows(), original)
+  assert.deepEqual(await groupTrace(), [
+    ['ungrouped', 'closed'],
+    ['ungrouped', 'closed'],
+  ])
   await preferences()
   await requestDisconnect()
   assert.equal(await item('closeChoice').isVisible(), false)
@@ -175,8 +201,13 @@ export async function windowLifecycle({ ctx, worker, e, address, client, untilTr
   assert.match(await item('consequences').textContent(), /2 tasks|2 个任务/)
   assert.match(await item('closeLabel').textContent(), /2 Tabnip windows|2 个/)
   assert.ok(await item('closeChoice').isVisible())
+  assert.equal(await trackGroups(), 2)
   await confirmDisconnect()
   await untilTrue(async () => (await windows()).length === original.length, 'Task window still open')
+  assert.deepEqual(await groupTrace(), [
+    ['ungrouped', 'closed'],
+    ['ungrouped', 'closed'],
+  ])
   assert.deepEqual(await windows(), original)
   assert.ok(!client.isClosed() && !options.isClosed())
   assert.equal(
@@ -234,18 +265,23 @@ export async function windowLifecycle({ ctx, worker, e, address, client, untilTr
   assert.ok(keptTab)
   const peer = await start('Finish this one')
   assert.equal((await e.cli(['stop', keep])).kept, true)
+  assert.ok((await tabs()).includes(keptTab))
+  assert.equal((await groupedTabs()).length, 1)
+  assert.ok(!(await groupedTabs()).includes(keptTab))
   await finish(peer)
   assert.equal((await status()).taskCount, 0)
   assert.deepEqual(await windows(), before)
-  assert.deepEqual(await groupedTabs(), [keptTab])
+  assert.deepEqual(await groupedTabs(), [])
+  assert.ok((await tabs()).includes(keptTab))
   const reuse = await start('Reuse the original window')
   assert.deepEqual(await windows(), before)
   assert.equal((await e.cli(['find', keep, 'Local fixture heading'])).code, 'task')
   assert.ok((await e.cli(['find', reuse, 'Local fixture heading'])).ok)
   const grouped = await groupedTabs()
-  assert.equal(grouped.length, 2)
-  assert.ok(grouped.includes(keptTab))
-  console.log('A new task reused the original window without regaining access to a stopped page')
+  assert.equal(grouped.length, 1)
+  assert.ok(!grouped.includes(keptTab))
+  assert.ok((await tabs()).includes(keptTab))
+  console.log('Stop removed the group, kept the page and allowed independent window reuse')
 
   // The fixture owner moves the retained page out so the remaining window
   // qualifies for closure when the disconnect dialog is first opened.

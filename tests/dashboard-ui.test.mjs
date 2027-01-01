@@ -245,7 +245,7 @@ test('all eight live groups stay above a continuous history list and empty state
   assert.equal(get('empty').hidden, false)
   assert.ok(get('empty').querySelector('img'))
   assert.equal(get('tasks').querySelectorAll('[data-action="watch"]').length, 5)
-  assert.equal(get('tasks').querySelector('[data-action="give"]').textContent, '交还给 Agent')
+  assert.equal(get('tasks').querySelector('[data-action="give"]').textContent, '交还')
   const icon = get('tasks').querySelector('img')
   assert.match(icon.src, /chrome-extension:\/\/test\/_favicon\/\?pageUrl=https%3A%2F%2Fshop-1.test%2F/)
   const entries = Array.from({ length: 20 }, (_, i) => ({

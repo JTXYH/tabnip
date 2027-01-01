@@ -64,7 +64,15 @@ function withStrip<T>(fn: () => Promise<T>): Promise<T> {
 
 const members = new Map<number, Identity>()
 const retired = new WeakSet<Identity>()
-// A tab can be watched while the agent works. Ownership changes only
+// Only an acknowledged ungroup of this exact binding can change its expected
+// group. A manually ungrouped tab must still fail every ownership check.
+const releasing = new WeakSet<Identity>()
+const released = new WeakSet<Identity>()
+const groupFor = (page: Identity) => (released.has(page) ? -1 : page.group)
+export function expectedGroup(page: Identity, group: number) {
+  return group === groupFor(page) || (group === -1 && releasing.has(page))
+}
+// Preview keeps a task running. Ownership changes only
 // through the task driver, independently of Chrome's active tab and focus.
 let selection: { page: Identity } | undefined
 const controlled = new Map<number, Identity>()
@@ -86,9 +94,10 @@ export function taskTab(page: Identity, tab: chrome.tabs.Tab) {
   return (
     members.get(page.tab) === page &&
     !retired.has(page) &&
+    page.group >= 0 &&
     tab.id === page.tab &&
     tab.windowId === page.win &&
-    tab.groupId === page.group &&
+    tab.groupId === groupFor(page) &&
     !tab.pinned &&
     !tab.incognito &&
     !tab.discarded &&
@@ -122,7 +131,11 @@ export function recoverMembers(pages: Identity[], human: Identity[] = []) {
   controlled.clear()
   raisedForTakeover.clear()
   for (const page of pages) {
-    if (Number.isSafeInteger(page.group) && page.group >= 0) members.set(page.tab, page)
+    if (
+      Number.isSafeInteger(page.group) &&
+      (page.group >= 0 || (page.group === -1 && retired.has(page)))
+    )
+      members.set(page.tab, page)
   }
   for (const page of human) {
     if (members.get(page.tab) !== page || retired.has(page)) continue
@@ -132,7 +145,7 @@ export function recoverMembers(pages: Identity[], human: Identity[] = []) {
 
 async function identity(
   page: Slot | Identity,
-  mode: 'minimized' | 'manual' | 'task' = 'minimized',
+  mode: 'minimized' | 'manual' | 'task' | 'retire' = 'minimized',
   blank?: number,
 ) {
   const win = await chrome.windows.get(page.win, { populate: true })
@@ -150,7 +163,7 @@ async function identity(
     (anchor.pendingUrl && anchor.pendingUrl !== page.url) ||
     anchor.discarded ||
     !tab ||
-    ('tab' in page && (members.get(page.tab) !== page || retired.has(page))) ||
+    ('tab' in page && (members.get(page.tab) !== page || (mode !== 'retire' && retired.has(page)))) ||
     !active ||
     tabs.length !== members.size + (blank === undefined ? 1 : 2) ||
     tabs.some((t) => {
@@ -160,7 +173,7 @@ async function identity(
       const member = members.get(t.id)
       return (
         !member ||
-        member.group !== t.groupId ||
+        groupFor(member) !== t.groupId ||
         member.win !== page.win ||
         member.anchor !== page.anchor ||
         member.url !== page.url
@@ -172,7 +185,9 @@ async function identity(
   const visible = !minimized || win.focused
   if (mode === 'minimized' && visible) throw new Unsafe('window')
   if (mode === 'task' && 'tab' in page && controlled.has(page.tab)) throw new Unsafe('window')
-  if ('tab' in page) {
+  if ('tab' in page && !released.has(page)) {
+    if (page.group < 0 || tabs.some((t) => t.id !== page.tab && t.groupId === page.group))
+      throw new Unsafe('moved')
     const group = await chrome.tabGroups.get(page.group)
     if (group.id !== page.group || group.windowId !== page.win || group.shared) throw new Unsafe('moved')
   }
@@ -185,6 +200,37 @@ async function identity(
 async function ownAnchor(slot: Slot) {
   const contexts = await chrome.runtime.getContexts({ tabIds: [slot.anchor], windowIds: [slot.win] })
   if (!contexts.some((c) => c.documentUrl === slot.url && c.frameId === 0)) throw new Unsafe('moved')
+}
+
+// Closing grouped tabs can leave saved groups in Chrome's menu. Dissolve
+// only the verified task groups, using their tab IDs while holding withStrip.
+async function ungroup(pages: Identity[]) {
+  const targets = pages.filter((p) => !released.has(p))
+  const [first, ...rest] = targets
+  if (!first) return
+  for (const p of targets) releasing.add(p)
+  try {
+    await withinDeadline(chrome.tabs.ungroup([first.tab, ...rest.map((p) => p.tab)]))
+    for (const p of targets) released.add(p)
+  } finally {
+    for (const p of targets) releasing.delete(p)
+  }
+}
+
+async function releaseKeptGroup(page: Identity) {
+  if (members.get(page.tab) !== page || released.has(page) || page.group < 0) return
+  const [{ tab }] = await withinDeadline(Promise.all([identity(page, 'retire'), ownAnchor(page)]))
+  if (members.get(page.tab) !== page || tab.incognito || tab.discarded || tab.frozen) return
+  await ungroup([page])
+}
+
+export async function keepPage(page: Identity) {
+  retirePage(page)
+  if (members.get(page.tab) !== page) return
+  // Stopping must revoke access even if Chrome refuses a group change.
+  await withStrip(() => releaseKeptGroup(page)).catch(() => {})
+  if (members.get(page.tab) !== page) return
+  return { ...page, group: groupFor(page) }
 }
 
 // Readiness is about the verified workspace. Restoring a prepared window
@@ -338,8 +384,11 @@ async function disconnectTargets(pages: Identity[]) {
         for (const p of active) {
           const tab = tabs.find((tab) => tab.id === p.tab)
           if (!tab || p.anchor !== s.anchor || p.url !== s.url || !taskTab(p, tab)) return
-          const group = await chrome.tabGroups.get(p.group)
-          if (group.id !== p.group || group.windowId !== s.win || group.shared) return
+          if (!released.has(p)) {
+            if (tabs.some((t) => t.id !== p.tab && t.groupId === p.group)) return
+            const group = await chrome.tabGroups.get(p.group)
+            if (group.id !== p.group || group.windowId !== s.win || group.shared) return
+          }
         }
         await ownAnchor(s)
         const ids = active.map((p) => p.tab).sort((a, b) => a - b)
@@ -358,12 +407,19 @@ export async function planWindowClosure(pages: Identity[]) {
   return {
     count: targets.length,
     tabs: targets.reduce((n, target) => n + target.ids.length - 1, 0),
-    close(begin: () => void) {
+    close(begin: () => void, validate?: () => void) {
       return withStrip(async () => {
         const current = await disconnectTargets(pages)
         if (JSON.stringify(current) !== JSON.stringify(targets)) throw Error('stale')
         const ids = current.flatMap((target) => target.ids)
         const before = slot
+        const owned = pages.filter((p) => ids.includes(p.tab))
+        if (owned.length) {
+          validate?.()
+          await ungroup(owned)
+          if (JSON.stringify(await disconnectTargets(pages)) !== JSON.stringify(targets))
+            throw Error('stale')
+        }
         begin()
         if (!ids.length) return
         // Never use windows.remove: it could also close a new personal tab.
@@ -683,6 +739,7 @@ async function begin(url: string, guard: Guard, title: string) {
   const tab = await chrome.tabs.create({ windowId: s.win, url: 'about:blank', active: state.canSelect })
   const id = tab.id
   if (id === undefined || tab.windowId !== s.win) throw new Unsafe('moved')
+  let created: Identity | undefined
   try {
     guard()
     await identity(s, 'task', id)
@@ -695,6 +752,7 @@ async function begin(url: string, guard: Guard, title: string) {
     )
       throw new Unsafe('moved')
     const page = { ...s, tab: id, group }
+    created = page
     members.set(id, page)
     await identity(page, 'task')
     guard()
@@ -713,7 +771,8 @@ async function begin(url: string, guard: Guard, title: string) {
     })
     return page
   } catch (e) {
-    members.delete(id)
+    if (created) await releaseKeptGroup(created).catch(() => {})
+    if (created && members.get(id) === created) members.delete(id)
     await sites.unbind(id).catch(() => {})
     // Never remove a tab whose identity or contents are now uncertain.
     // A leftover tab prevents further automated access until removed.
@@ -797,26 +856,29 @@ export const browser: PageBridge = {
   },
   close(page, origin, guard, discardRedirect = false) {
     return withStrip(async () => {
-      // Closing an owned tab requires its live binding and original grant,
-      // never a committed document, visible controls or an active renderer.
-      guard()
-      // Bound the read-only preflight itself. A late query must never
-      // continue to the removal after the shared tab queue has moved on.
-      const [{ tab }] = await withinDeadline(
-        Promise.all([identity(page, 'task'), ownAnchor(page), access(origin)]),
-      )
-      if (!agentTab(page, tab) || page.tab === page.anchor || page.group < 0) throw new Unsafe('moved')
-      if (!discardRedirect) {
-        const blank = !tab.url || tab.url === 'about:blank'
-        if (
-          (tab.pendingUrl && !sameOrigin(tab.pendingUrl, origin)) ||
-          (blank ? !tab.pendingUrl && tab.status !== 'loading' : !sameOrigin(tab.url, origin))
+      const verify = async () => {
+        guard()
+        // Time out the lookup itself so a late reply cannot trigger a mutation.
+        const [{ tab }] = await withinDeadline(
+          Promise.all([identity(page, 'task'), ownAnchor(page), access(origin)]),
         )
-          throw new Unsafe('scope')
+        if (!agentTab(page, tab) || page.tab === page.anchor) throw new Unsafe('moved')
+        if (!discardRedirect) {
+          const blank = !tab.url || tab.url === 'about:blank'
+          if (
+            (tab.pendingUrl && !sameOrigin(tab.pendingUrl, origin)) ||
+            (blank ? !tab.pendingUrl && tab.status !== 'loading' : !sameOrigin(tab.url, origin))
+          )
+            throw new Unsafe('scope')
+        }
+        guard()
       }
-      guard()
-      // No selection, navigation, injection, group or window deletion. A
-      // beforeunload prompt can leave a tab alive after a removal request.
+      await verify()
+      if (!released.has(page)) {
+        await ungroup([page])
+        await verify()
+      }
+      // A beforeunload prompt can leave the tab alive even after removal.
       await withinDeadline(chrome.tabs.remove(page.tab))
       const win = await withinDeadline(chrome.windows.get(page.win, { populate: true }))
       if (win.id !== page.win || !win.tabs || win.tabs.some((t) => t.id === page.tab))

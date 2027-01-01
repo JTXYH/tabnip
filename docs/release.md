@@ -4,11 +4,11 @@
 
 | File in `dist/` | Intended use |
 | --- | --- |
-| `Tabnip-<version>-macos-universal.zip` | Move Tabnip.app to Applications. The archive also includes the CLI, extension folder, user guides, agent guide, build mode and notices. |
+| `Tabnip-<version>-macos-universal.zip` | Move Tabnip.app to Applications. The archive also includes the CLI, extension folder, documentation, build mode and notices. |
 | `Tabnip-<version>-chrome.zip` | Extract to a stable directory and load unpacked in Chrome. The manifest sits at the archive root. |
 | `SHA256SUMS` | Verify both ZIPs against checksums from a trusted release channel. |
 
-The universal ZIP and `Tabnip.app/Contents/Resources/` both contain the [English](../AI_INSTALL.md) and [Simplified Chinese](../AI_INSTALL.zh-CN.md) AI setup guides. Each README directs assistants to one guide. Routine browsing uses [SKILL.md](../skills/tabnip/SKILL.md).
+The universal ZIP and `Tabnip.app/Contents/Resources/` include the bilingual [installation guide](../INSTALL.md), [privacy notice](../PRIVACY.md), [command reference](../skills/tabnip/SKILL.md) and [license](../LICENSE).
 
 Local builds and public releases produce the same two ZIPs. For local testing of [trusted extension code](https://developer.chrome.com/docs/extensions/how-to/distribute), verify the Chrome ZIP and extract it. In `chrome://extensions`, enable Developer mode, click **Load unpacked** and select the directory containing `manifest.json`. The universal ZIP includes the same files under `extension/`. Use just one copy and keep the path stable. Register only the ID shown in the installed popup. The native host accepts one exact origin. A future Chrome Web Store release will need its own publisher review.
 

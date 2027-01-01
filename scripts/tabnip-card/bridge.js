@@ -13,10 +13,7 @@
   const actions = { take: el('take'), preview: el('preview') }
   actions.take.querySelector('span').textContent = say('接管', 'Take over')
   actions.preview.querySelector('span').textContent = say('预览', 'Preview')
-  actions.preview.title = say(
-    '在 Chrome 查看，助手继续执行',
-    'Show in Chrome while the assistant keeps working',
-  )
+  actions.preview.title = say('在 Chrome 查看，任务继续运行', 'Show in Chrome while the task continues')
   const steps = {
     open: ['正在打开网页', 'Opening page'],
     read: ['正在读取页面', 'Reading page'],

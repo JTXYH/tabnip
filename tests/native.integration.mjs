@@ -120,10 +120,8 @@ test('only a successful interactive start advertises CDP, once, using the CLI hi
     const result = await start
     assert.equal(result.cdpClick, undefined)
     if (interact) {
-      assert.match(
-        result.inputHint,
-        /CDP.*auto.*--cdp.*\["hover","Menu"\].*\["click","Details","cdp"\].*\["expect","Item"\].*Never replay/,
-      )
+      assert.match(result.inputHint, /CDP.*auto.*--cdp.*hover.*click.*expect.*Never replay/)
+      assert.doesNotMatch(result.inputHint, /\["(?:hover|click)"/)
     } else assert.equal(result.inputHint, undefined)
     const read = e.cli(['read', result.task])
     e.reply(await e.receive(), {
@@ -218,9 +216,8 @@ test('explicit CDP and automatic fallback preserve input evidence and offer safe
       const result = await timed
       assert.deepEqual(result.steps[0], click)
       assert.match(result.message, /勿重复提交|Do not submit again/)
-      if (inputMode === 'dom')
-        assert.match(result.message, /expect TASK --resume.*click TASK REF ID --cdp/)
-      else assert.doesNotMatch(result.message, /--cdp/)
+      if (inputMode === 'dom') assert.match(result.message, /expect TASK --resume/)
+      assert.doesNotMatch(result.message, /--cdp/)
     }
   }
 })

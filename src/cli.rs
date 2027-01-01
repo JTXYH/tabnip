@@ -44,8 +44,8 @@ fn help() {
         ),
         (
             "start URL SUMMARY [--interact] [--agent NAME] [--name NAME]",
-            "Read-only by default. Use --name for the tab group. Show progressCard once per chat group.",
-            "默认只读。用 --name 指定标签组名。按 progressCard 在同一对话中共用一张进度卡。",
+            "Start a read-only task by default. Set the tab group name with --name.",
+            "任务默认只读。用 --name 指定标签组名。",
         ),
         (
             "status [TASK]",
@@ -54,7 +54,7 @@ fn help() {
         ),
         (
             "activity TASK find|think|idle",
-            "Show what the agent is doing between page actions",
+            "Show a search, analysis or idle animation between page actions",
             "在网页操作之间显示查找、分析或待命动画",
         ),
         (
@@ -64,8 +64,8 @@ fn help() {
         ),
         (
             "batch TASK ID",
-            "Read JSON steps from stdin. Use [\"click\",\"Label\",\"cdp\"] to request CDP. Verify click, hover or open with expect.",
-            "从标准输入接收 JSON 步骤。可用 [\"click\",\"控件名\",\"cdp\"] 指定 CDP。在 click、hover 或 open 后用 expect 核对。",
+            "JSON steps on stdin. Optional mouse input with [\"click\",\"Label\",\"cdp\"].",
+            "从标准输入读取 JSON 步骤。[\"click\",\"控件名\",\"cdp\"] 可指定鼠标点击。",
         ),
         (
             "wait TASK [SECONDS]",
@@ -124,8 +124,8 @@ fn help() {
         ),
         (
             "click TASK REF ID [--cdp]",
-            "Choose input automatically or request Chrome DevTools Protocol (CDP) for one ordinary click. Never replay an uncertain action.",
-            "默认自动选择点击方式。可用 --cdp 指定这一次普通点击走 Chrome 调试协议。结果不明时不要补点。",
+            "Choose the click method automatically or use --cdp for one Chrome mouse click.",
+            "默认自动选择点击方式。--cdp 仅用于本次 Chrome 鼠标点击。",
         ),
         (
             "hover TASK REF ID",
@@ -174,8 +174,8 @@ fn help() {
         ),
         (
             "finish TASK [--close-unconfirmed] | stop TASK",
-            "Close the owned tab or stop and keep it. Only explicitly close an uncertain write at the user's request",
-            "关闭任务页或停止并保留页面。仅用户明确要求时才关闭结果未确认的页面",
+            "Finish closes the task tab. Stop keeps it. Closing an unconfirmed task requires explicit consent.",
+            "finish 关闭任务页，stop 保留页面。关闭结果未确认的任务需明确同意。",
         ),
         (
             "forget PROFILE | uninstall",
@@ -200,8 +200,8 @@ fn message(code: &str, locale: &str) -> &'static str {
             "已发出输入。请用新引用核对终端输出，勿重复输入或回车。",
         ),
         "upload_picker_changed" => (
-            "The page cleared or removed the picker after selection. Upload unconfirmed. Use tabnip expect TASK --resume on the original task. Do not select the file again.",
-            "选入文件后，页面清空或移除了文件框。上传结果待确认。请在原任务用 tabnip expect TASK --resume 核对，勿重选文件。",
+            "The file picker changed. Upload unconfirmed. Check with expect TASK --resume. Do not select the file again.",
+            "文件框已变化，上传结果待确认。用 expect TASK --resume 核对，勿重选文件。",
         ),
         "value_unstable" => (
             "The page did not retain the requested value. Read the same field again before continuing.",
@@ -212,8 +212,8 @@ fn message(code: &str, locale: &str) -> &'static str {
             "控件仍在忙或移动，尚未发送操作。请等它稳定后重新读取。",
         ),
         "finish_pending" => (
-            "The task stays open. Check with expect TASK --resume. Only if the user explicitly asks to close it anyway, use finish TASK --close-unconfirmed. Closing cannot confirm or repeat the write.",
-            "已保留任务页。请用 expect TASK --resume 核对。仅当用户明确要求未确认也关页时，使用 finish TASK --close-unconfirmed。关页不会确认或重做原操作。",
+            "Task kept open. Check with expect TASK --resume. Closing without confirmation ends recovery and requires explicit consent.",
+            "结果待确认，已保留任务页。可用 expect TASK --resume 核对。关闭页面需明确同意，关闭后无法继续核对。",
         ),
         "upload_failed" => (
             "The site rejected the file. Check the picker and upload status.",
@@ -225,8 +225,8 @@ fn message(code: &str, locale: &str) -> &'static str {
             "请检查目标控件并重新读取。",
         ),
         "blocked_click" => (
-            "Check the page and get fresh refs. Only for a safe new click with no prior effect, use tabnip click TASK REF ID --cdp. Never repeat a submission.",
-            "先核对页面并用 refs 获取新引用。仅在确认上次未生效且操作无副作用时，才可用 tabnip click TASK REF ID --cdp。勿重复提交。",
+            "Click blocked. Check the page and get a fresh reference. Never repeat a submission.",
+            "点击受阻。请检查页面并重新获取控件引用，勿重复提交。",
         ),
         "blocked_cdp" => (
             "CDP input blocked. Check the target and Chrome permissions. Respect cancellation. Do not retry or switch input methods.",
@@ -321,8 +321,8 @@ fn message(code: &str, locale: &str) -> &'static str {
             "预览和原图像素不同，尺寸和文件名无法证明图片一致。没有上传文件。",
         ),
         "same_asset_id" => (
-            "The asset ID matches an earlier exact comparison in this draft, but the pixels differ. Upload completion still needs a separate receipt.",
-            "素材编号与本任务先前核对过的原图一致，预览像素不同。上传完成仍需独立回执。",
+            "Same asset ID, different preview pixels. Upload completion is unconfirmed.",
+            "素材编号一致，预览像素不同。上传结果待确认。",
         ),
         "identity_loading" => (
             "The active account did not settle. Check the original task again without repeating the switch.",
@@ -443,8 +443,8 @@ fn message(code: &str, locale: &str) -> &'static str {
             "未在规定时间内等到目标。请核对页面和已完成的步骤，勿重复提交。",
         ),
         "dom_timeout" => (
-            "Check the page or resume verification with expect TASK --resume. Do not submit again. Only after confirming no effect on a harmless control, get fresh refs for a new click. Tabnip may switch to CDP automatically, or use tabnip click TASK REF ID --cdp.",
-            "先核对页面，或用 expect TASK --resume 继续检查。勿重复提交。仅在确认未生效且操作无副作用时，才可用新引用发起新点击。Tabnip 可自动切换到 CDP，也可指定 tabnip click TASK REF ID --cdp。",
+            "The result timed out. Check with expect TASK --resume. Do not submit again.",
+            "等待点击结果超时。可用 expect TASK --resume 继续核对，勿重复提交。",
         ),
         "timeout" => (
             "Timed out. Check status before continuing.",
@@ -1075,7 +1075,7 @@ fn request(dir: &Path, p: &str, parts: &[&str], deadline: Option<Instant>) -> Re
     {
         if args["interact"] == true && reply["cdpClick"] == true {
             reply["inputHint"] = json!(
-                r#"CDP auto or --cdp per click. Batch ["hover","Menu"] or ["click","Details","cdp"] then ["expect","Item"]. Never replay uncertain actions."#
+                "CDP auto or --cdp per click. Batch supports hover, click and expect. Never replay uncertain actions."
             );
         }
         reply["progressCard"] = crate::cards::register(dir, p, &task).unwrap_or_else(|| {
