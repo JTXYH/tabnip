@@ -623,10 +623,10 @@ export function execute(
       const native = el.localName === 'dialog' && el.matches(':modal')
       const declared = el.getAttribute('aria-modal') === 'true'
       if (!native && !el.textContent.trim() && !el.querySelector(actionTarget + ',iframe')) continue
-      const bounds = box(el)
-      if (!bounds || !editableHit(el, bounds)) continue
       const implicit = !native && !declared && implicitPortalModal(el, focus)
       if (!native && !declared && !implicit) continue
+      const bounds = box(el)
+      if (!bounds || !editableHit(el, bounds)) continue
       // Native and explicit modals take priority over an inferred portal.
       const score = (native ? 4 : declared ? 2 : 0) + (focus && inside(el, focus) ? 1 : 0)
       if (score < priority) continue
