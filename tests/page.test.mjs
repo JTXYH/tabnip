@@ -209,6 +209,64 @@ test('implicit modal inference rejects explicit non-modal, non-blocking or hidde
   assert.ok(labels().includes('Background'))
 })
 
+test('an unchanged rendered account can recover after a modal hydration gap without authorizing a write during that gap', (t) => {
+  for (const origin of ['https://catalog.test', 'https://x.com']) {
+    for (const variant of ['same', 'changed', 'replaced', 'duplicate', 'inert', 'detached', 'expired']) {
+      const owner = origin.endsWith('x.com')
+        ? '<button data-testid="SideNav_AccountSwitcher_Button"><span>@writer</span></button>'
+        : '<header data-current-account="writer">Writer</header>'
+      const { run, d, point, w } = fixture(
+        t,
+        '<div id="account">' +
+          owner +
+          '</div><button id="wait">Waiting</button>' +
+          '<div role="dialog" id="wrapper"><div role="dialog" aria-modal="true" id="panel" hidden>' +
+          '<h2>Drafts</h2><button id="back">Back</button></div></div>',
+        origin,
+      )
+      const marker = d.querySelector('#account').firstElementChild
+      const wrap = d.querySelector('#account'),
+        panel = d.querySelector('#panel')
+      let clicks = 0
+      d.querySelector('#wait').onclick = () => clicks++
+      d.querySelector('#back').onclick = () => clicks++
+      const read = () => run('read', { refs: true }).page.controls
+      const action = (label) => run('click', { ref: read().find((c) => c.label === label).ref })
+      point('#wait')
+      assert.ok(read().some((c) => c.label === 'Waiting'))
+      wrap.setAttribute('aria-hidden', 'true')
+      if (variant === 'changed') {
+        if (origin.endsWith('x.com')) marker.querySelector('span').textContent = '@other'
+        else marker.dataset.currentAccount = 'other'
+      } else if (variant === 'replaced') marker.replaceWith(marker.cloneNode(true))
+      else if (variant === 'duplicate') wrap.append(marker.cloneNode(true))
+      else if (variant === 'inert') wrap.setAttribute('inert', '')
+      else if (variant === 'detached') marker.remove()
+      // This is the real loading gap: the old account is AX-suppressed,
+      // but the new modal is not yet visible/hit-tested. No click allowed.
+      point('#wait')
+      assert.equal(action('Waiting').code, 'stale', origin + ' ' + variant)
+      assert.equal(clicks, 0)
+      if (variant === 'changed') {
+        if (origin.endsWith('x.com')) marker.querySelector('span').textContent = '@writer'
+        else marker.dataset.currentAccount = 'writer'
+      } else if (variant === 'replaced') wrap.replaceChildren(marker)
+      else if (variant === 'duplicate') wrap.replaceChildren(marker)
+      else if (variant === 'inert') wrap.removeAttribute('inert')
+      else if (variant === 'detached') wrap.append(marker)
+      if (variant === 'expired') {
+        const then = w.Date.now()
+        w.Date.now = () => then + 16_000
+      }
+      panel.hidden = false
+      point('#back')
+      const result = action('Back')
+      assert.equal(result.ok, variant === 'same', origin + ' ' + variant + ' ' + JSON.stringify(result))
+      assert.equal(clicks, variant === 'same' ? 1 : 0)
+    }
+  }
+})
+
 test('a picker and unnamed button cannot mask an inaccessible or loading editor', (t) => {
   const { run, d, point } = fixture(
     t,

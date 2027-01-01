@@ -385,7 +385,8 @@ export function execute(
     __tabnipSubmitted?: WeakMap<Element, { href: string; signature: string }>
     __tabnipStudio?: { view: string; href: string; id: string; scope?: string }
     __tabnipUpload?: UploadProof
-    __tabnipOwner?: { node: WeakRef<HTMLElement>; identity: string } | { invalid: true }
+    __tabnipOwner?:
+      { node: WeakRef<HTMLElement>; identity: string; pendingSince?: number } | { invalid: true }
     __tabnipPinSelection?: { view: string; account?: string }
     __tabnipDraft?: {
       probe: string
@@ -6512,15 +6513,26 @@ export function execute(
     const modal = activeModal(document)
     if (
       el &&
-      modal &&
-      !inside(modal, el) &&
+      (!modal || !inside(modal, el)) &&
       el.closest(hiddenAria) &&
       visible(el, omit.replace(hiddenAria, ':not(*)')) &&
       candidates.length === 1 &&
       candidates[0] === el &&
       identity(el, true) === prior.identity
-    )
-      return prior.identity
+    ) {
+      // During an SPA portal transition the account can become AX-hidden
+      // before the real modal has mounted or reached its hit-testable state.
+      // Keep only the earlier observation for a bounded hydration window;
+      // do not grant an identity or write while the scope is unresolved.
+      // A changed/replaced/missing/actually hidden marker still invalidates.
+      const now = Date.now()
+      if (!modal) prior.pendingSince ??= now
+      if (prior.pendingSince === undefined || now - prior.pendingSince <= 15_000) {
+        if (!modal) return null
+        delete prior.pendingSince
+        return prior.identity
+      }
+    }
     isolated.__tabnipOwner = { invalid: true }
     return null
   }
