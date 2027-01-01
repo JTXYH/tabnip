@@ -416,4 +416,207 @@ export async function mediaSurfaces({ ctx, local, start, dir }) {
   console.log(
     'One selection per editor, delayed image and background attachment, real busy and independent completion passed',
   )
+  await selectionCases(local, start, origin, path)
+}
+
+// The paired CLI must keep ownership when the site consumes a picker,
+// replaces it in a dialog or assigns the first ID to an empty editor.
+async function selectionCases(local, start, origin, art) {
+  const sceneClip = join(process.cwd(), 'tests/fixtures/portrait.webm')
+  for (const shape of ['toolbar', 'card', 'popup', 'sheet', 'nested', 'canvas', 'mixed', 'draft']) {
+    const movie = shape === 'toolbar' || shape === 'card'
+    const nested = shape === 'nested'
+    const popup = shape === 'popup' || shape === 'sheet' || nested
+    const pin = shape === 'canvas' || shape === 'mixed'
+    const address =
+      (pin
+        ? 'https://www.pinterest.com/pin-creation-tool/'
+        : shape === 'popup' || shape === 'toolbar'
+          ? 'https://x.com/compose/post'
+          : origin + '/editor') +
+      '?fixture=' +
+      shape
+    const dialog = movie || popup
+    const opening =
+      (nested ? '<div role="dialog" aria-modal="true"><div>' : '') +
+      (dialog ? '<section role="dialog">' : '<main role="form">')
+    const closing = (dialog ? '</section>' : '</main>') + (nested ? '</div></div>' : '')
+    const heading = '<header data-active-account="@writer">@writer</header>'
+    const other = popup
+      ? '<form><input type=file hidden aria-label="Background"><textarea>Background</textarea><progress></progress><output>Image upload complete</output></form>'
+      : ''
+    const accept = shape === 'mixed' ? 'image/*,video/*' : shape === 'draft' ? '.png,video/*' : 'image/*'
+    const input =
+      '<input type=file hidden aria-label="Choose file"' +
+      (movie ? '' : ' accept="' + accept + '"') +
+      '>'
+    const caption =
+      shape === 'toolbar'
+        ? '<textarea maxlength="32">Sea wind</textarea><div role="toolbar"><div role="progressbar" aria-valuenow="25" aria-valuemax="100" style="height:6px"></div><output>24</output></div>'
+        : '<input name="title" aria-label="Title"><textarea name="description" aria-label="Description">Sea wind</textarea>'
+    await local(
+      address,
+      heading +
+        other +
+        opening +
+        caption +
+        input +
+        '<div id="slot"></div><button type=button onclick="window.posts++">Publish</button>' +
+        closing +
+        `<script>
+        window.changes=window.posts=window.other=0
+        const pick=document.querySelector('[aria-label="Choose file"]')
+        const root=pick.parentElement, slot=document.querySelector('#slot')
+        const back=document.querySelector('form input')
+        if(back) back.onchange=()=>other++
+        pick.onchange=()=>{
+          changes++
+          const file=pick.files[0], src=URL.createObjectURL(file)
+          pick.value=''
+          if(${movie}){
+            slot.innerHTML='<button>Remove video</button><video muted preload="metadata" style="width:70px"></video><output>'+file.name+'：<strong>處理中</strong></output>'
+            if('${shape}'==='card'){
+              slot.setAttribute('role','group')
+              slot.innerHTML+='<div role="progressbar" aria-valuenow="70" aria-valuemax="100" style="height:4px"></div>'
+            }
+            slot.querySelector('video').src=src
+            return
+          }
+          if('${shape}'==='popup'||${nested}) pick.remove()
+          else if('${shape}'==='sheet') pick.replaceWith(pick.cloneNode())
+          else {
+            pick.remove()
+            root.dataset.draftId='fresh'
+            history.replaceState(null,'',location.pathname+'?draft=fresh')
+            root.insertAdjacentHTML('beforeend','<div role="complementary"><ul><li data-draft-id="archived"><span role="status">正在上传 12%</span><progress max="100" value="12"></progress></li></ul></div>')
+          }
+          slot.dataset.assetId='new-object'
+          const name=file.name
+          if(${pin}){
+            slot.innerHTML='<button aria-label="为创建 Pin 图上传的图片"><span style="display:block;width:120px;height:180px"></span></button><button>编辑 Pin 图</button>'
+            slot.querySelector('span').style.backgroundImage='url("'+src+'")'
+          }else{
+            slot.innerHTML='<img width=110 alt="Preview of '+name+'"><button aria-label="Edit '+name+'"></button><button aria-label="Remove '+name+'"></button><button>Add description</button>'
+            slot.querySelector('img').src=src
+          }
+          slot.insertAdjacentHTML('beforeend','<output>更改已保存！</output>')
+        }
+      </script>`,
+    )
+    const t = await start(address, true)
+    const controls = (await t.cli('refs', 'file')).controls
+    const picker = controls.find((c) => c.label === 'Choose file')
+    assert.ok(picker, JSON.stringify(controls))
+    if (popup) {
+      assert.equal(controls.length, nested ? 1 : 2)
+      assert.equal(picker.inDialog, true)
+    }
+    const measure = async (...args) => {
+      const start = performance.now()
+      const r = await t.cli(...args)
+      console.log(
+        shape,
+        args[0],
+        Math.round(performance.now() - start) + 'ms',
+        r.outcome,
+        r.issues ?? [],
+      )
+      assert.equal(r.submission, undefined)
+      assert.doesNotMatch(
+        JSON.stringify(r.attachmentCheck ?? {}),
+        /@writer|blob:|\.png|\.webm|new-object/,
+      )
+      return r
+    }
+    const first = await measure('upload', picker.ref, 'one', movie ? sceneClip : art)
+    if (movie) {
+      assert.equal(first.upload, 'unknown', JSON.stringify(first))
+      assert.ok(first.issues.includes('video_processing'))
+      await t.page.locator('strong').evaluate((el) => (el.textContent = '已備妥'))
+    }
+    if (shape === 'card') {
+      const active = await measure('expect', '--resume', '1')
+      assert.equal(active.upload, 'unknown')
+      const held = await measure('attachments')
+      assert.equal(held.attachmentCheck.blocked, 1)
+      assert.equal(held.attachmentCheck.meter.location, 'attachment')
+      assert.equal(held.attachmentCheck.meter.value, 'incomplete')
+      await t.page
+        .locator('[role=progressbar]')
+        .evaluate((el) => el.setAttribute('aria-valuenow', '100'))
+    }
+    const preview = await measure('attachments', ...(movie ? [] : ['--match', art]))
+    assert.equal(preview.attachment?.status, 'preview', JSON.stringify(preview))
+    if (movie) {
+      assert.equal(preview.attachmentCheck.video, 'ready')
+      assert.equal(preview.attachmentCheck[shape === 'toolbar' ? 'quotas' : 'terminal'], 1)
+      assert.equal(preview.upload, 'unknown')
+    } else {
+      assert.equal(preview.attachment.pixels, 'match')
+      if (popup) {
+        assert.equal(preview.attachmentCheck.scope, 'selection')
+        assert.equal(preview.attachmentCheck.selection, shape === 'sheet' ? 'replaced' : 'removed')
+        assert.equal(first.outcome, 'attached')
+      } else {
+        assert.equal(first.upload, 'unknown')
+        assert.equal(preview.upload, 'unknown')
+        assert.equal(preview.attachmentCheck.draft, 'new')
+        assert.equal(preview.attachmentCheck.receipts, 0)
+        if (pin) {
+          const check = await measure('pin', '--timing')
+          assert.equal(check.pin.asset.status, 'preview')
+          assert.equal(check.upload, 'unknown')
+        }
+        // A genuine moving signal in the same slot wins over an apparent
+        // success, even though the still image can already be compared.
+        await t.page.locator('#slot').evaluate((el) => {
+          el.querySelector('output').textContent = 'Image upload complete'
+          const transfer = document.createElement('p')
+          transfer.id = 'transfer'
+          transfer.textContent = 'Processing 48%'
+          el.append(transfer)
+        })
+        const busy = await measure('attachments', '--match', art)
+        assert.equal(busy.ok, false)
+        assert.equal(busy.upload, 'unknown')
+        assert.equal(busy.attachment.status, 'busy')
+        assert.equal(busy.attachment.pixels, 'match')
+        assert.equal(busy.attachmentCheck.activity, 'text')
+        const blocked = await measure('expect', '--resume', '1')
+        assert.equal(blocked.upload, 'unknown')
+        assert.ok(blocked.issues.includes('transfer_active'))
+        assert.equal((await t.cli('finish')).kept, true)
+        await t.page.locator('#transfer').evaluate((el) => el.remove())
+        if (!pin) {
+          // A one-pixel change is not an exact match. A derivative may
+          // inherit only the ID learned from two earlier exact reads.
+          await t.page.locator('#slot img').evaluate(async (el) => {
+            const c = document.createElement('canvas')
+            c.width = el.naturalWidth
+            c.height = el.naturalHeight
+            const g = c.getContext('2d')
+            g.drawImage(el, 0, 0)
+            g.fillStyle = '#fff'
+            g.fillRect(0, 0, 1, 1)
+            el.src = URL.createObjectURL(await new Promise((done) => c.toBlob(done)))
+            await el.decode()
+          })
+          const converted = await measure('attachments', '--match', art)
+          assert.equal(converted.attachment.pixels, 'different')
+          assert.equal(converted.attachment.asset, 'same_id')
+          assert.equal(converted.upload, 'unknown')
+          assert.equal(converted.ok, false)
+        }
+      }
+    }
+    const result = first.ok ? first : await measure('expect', '--resume', '2')
+    assert.equal(result.outcome, dialog ? 'attached' : 'uploaded', JSON.stringify(result))
+    const counts = await t.page.evaluate(() => [changes, posts, other])
+    assert.deepEqual(counts, [1, 0, 0])
+    const closed = await t.cli('finish')
+    assert.equal(closed.kept, false, JSON.stringify(closed))
+  }
+  console.log(
+    'Eight editor transitions, exactly eight selections, zero submissions or background changes.',
+  )
 }

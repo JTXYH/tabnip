@@ -3,7 +3,13 @@
 use crate::{Result, wire};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::{fs::File, io::Read, os::unix::fs::OpenOptionsExt, path::Path, time::UNIX_EPOCH};
+use std::{
+    fs::File,
+    io::Read,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+    time::UNIX_EPOCH,
+};
 
 // Base64 needs four bytes for every three bytes. Leave space for the envelope.
 const CHUNK: usize = (wire::LIMIT - 4096) / 4 * 3;
@@ -33,11 +39,31 @@ pub fn stream(
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64);
+        // Keep one open file description. A renamed, replaced or edited
+        // source must not cause a mixed stream to reach the selection frame.
+        let fingerprint = |m: &std::fs::Metadata| {
+            (
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )
+        };
         let mut remaining = meta.len();
         // Empty files also produce one frame so names and order are preserved.
         loop {
             let size = remaining.min(CHUNK as u64) as usize;
             file.read_exact(&mut buffer[..size]).map_err(|_| "file")?;
+            if remaining == size as u64
+                && (fingerprint(&file.metadata().map_err(|_| "file")?) != fingerprint(&meta)
+                    || fingerprint(&std::fs::metadata(path).map_err(|_| "file")?)
+                        != fingerprint(&meta))
+            {
+                return Err("file");
+            }
             let last = remaining == size as u64 && index + 1 == paths.len();
             let mut chunk = json!({
                 "sequence": sequence,
@@ -60,4 +86,29 @@ pub fn stream(
         }
     }
     Err("usage")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, fs};
+
+    #[test]
+    fn a_same_size_replacement_cannot_reach_the_final_selection_frame() {
+        let root = std::env::temp_dir().join(format!("tabnip-stream-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("example.dat");
+        fs::write(&path, vec![0; CHUNK + 1]).unwrap();
+        let frames = Cell::new(0);
+        let result = stream(&[path.to_str().unwrap()], &mut json!({"args":{}}), |msg| {
+            frames.set(frames.get() + 1);
+            assert_eq!(msg["args"]["chunk"]["last"], false);
+            fs::rename(&path, root.join("original")).unwrap();
+            fs::write(&path, vec![1; CHUNK + 1]).unwrap();
+            Ok(json!({"ok":true}))
+        });
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(result, Err("file"));
+        assert_eq!(frames.get(), 1);
+    }
 }

@@ -111,6 +111,141 @@ test('Pin compares the actual selection with its decoded preview and waits for a
   assert.equal((await f.select('b')).code, 'duplicate_file')
 })
 
+test('a newly assigned draft must own the original pixels, unique asset and a fresh completion', async (t) => {
+  for (const mode of [
+    'same root',
+    'empty ID',
+    'late ID',
+    'replaced editor',
+    'mixed picker',
+    'mixed exact type',
+    'mixed no asset',
+    'mixed loose receipt',
+    'mixed wrong type',
+    'mixed multiple',
+    'mixed no type',
+    'mixed video only',
+    'mixed unrelated draft',
+    'derived',
+    'one sample',
+    'old draft',
+    'old asset',
+    'duplicate id',
+    'duplicate draft',
+    'same size',
+    'same file twice',
+    'account',
+    'moved',
+    'live',
+    'busy landmark',
+    'unrelated receipt',
+    'missing completion',
+    'failed',
+    'missing owner',
+    'different asset',
+    'changed source',
+    'missing identity',
+  ]) {
+    const f = pixelPin(t)
+    let changes = 0
+    let root = f.root
+    if (mode === 'empty ID') root.dataset.draftId = ''
+    else root.removeAttribute('data-draft-id')
+    root.setAttribute('role', 'form')
+    if (mode.startsWith('mixed')) f.picker.accept = 'image/*,video/*'
+    if (mode === 'mixed exact type') f.picker.accept = 'video/*, image/png'
+    if (mode === 'mixed wrong type') f.picker.accept = 'image/jpeg,video/*'
+    if (mode === 'mixed multiple') f.picker.multiple = true
+    if (mode === 'mixed no type') f.picker.removeAttribute('accept')
+    if (mode === 'mixed video only') f.picker.accept = 'video/*'
+    if (mode === 'missing owner') root.removeAttribute('data-active-account')
+    if (mode === 'old draft' || mode === 'old asset') {
+      const history = f.doc.createElement('aside')
+      history.innerHTML =
+        '<span data-draft-id="' +
+        (mode === 'old draft' ? 'new' : 'other') +
+        '" data-asset-id="' +
+        (mode === 'old asset' ? 'selected' : 'older') +
+        '">Saved</span>'
+      f.doc.body.append(history)
+    }
+    f.picker.onchange = () => {
+      changes++
+      f.picker.files = []
+      f.picker.remove()
+      if (mode === 'replaced editor') {
+        const next = root.cloneNode(true)
+        root.replaceWith(next)
+        root = next
+      }
+      if (mode !== 'late ID') root.dataset.draftId = 'new'
+      f.w.history.replaceState({}, '', '/pin-creation-tool/?draft=new')
+    }
+    assert.equal((await f.select()).code, 'unknown', mode)
+    f.doc.querySelector('aside')?.remove()
+    if (mode === 'late ID') {
+      assert.equal((await f.resume()).verified, undefined)
+      root.dataset.draftId = 'new'
+    }
+    const img = f.preview()
+    const area = f.doc.createElement('figure')
+    if (mode !== 'missing identity' && mode !== 'mixed no asset') area.dataset.assetId = 'selected'
+    const control = img.parentElement
+    area.append(control)
+    root.append(area)
+    const out = root.querySelector('output')
+    area.append(out)
+    out.textContent = 'Changes saved'
+    if (mode === 'same size') img.pixel = 55
+    if (mode === 'duplicate id')
+      root.insertAdjacentHTML('beforeend', '<span data-asset-id="selected">Other</span>')
+    if (mode === 'duplicate draft')
+      f.doc.body.insertAdjacentHTML('beforeend', '<aside data-draft-id="new">Other</aside>')
+    if (mode === 'same file twice') {
+      const second = f.preview()
+      area.append(second.parentElement)
+    }
+    assert.equal((await f.resume()).verified, undefined, mode)
+    if (mode !== 'one sample') assert.equal((await f.resume()).verified, undefined, mode)
+    if (['derived', 'one sample', 'missing identity', 'different asset'].includes(mode)) img.pixel = 9
+    if (mode === 'different asset') area.dataset.assetId = 'different'
+    if (mode === 'account') root.dataset.activeAccount = 'other'
+    if (mode === 'moved' || mode === 'mixed unrelated draft') root.dataset.draftId = 'different'
+    if (mode === 'mixed loose receipt') root.append(out)
+    if (mode === 'live') area.insertAdjacentHTML('beforeend', '<progress value="1" max="2"></progress>')
+    if (mode === 'busy landmark')
+      area.insertAdjacentHTML('beforeend', '<div role="complementary"><p>Uploading 48%</p></div>')
+    if (mode === 'failed')
+      area.insertAdjacentHTML('beforeend', '<p role="alert">Image upload failed</p>')
+    if (mode === 'unrelated receipt') {
+      const other = f.doc.createElement('figure')
+      other.append(out)
+      root.append(other)
+    }
+    if (mode !== 'missing completion') out.textContent = 'Image upload complete'
+    const reading = f.resume()
+    if (mode === 'changed source') img.src = 'blob:https://www.pinterest.com/other'
+    const first = await reading
+    const expected = [
+      'same root',
+      'empty ID',
+      'late ID',
+      'replaced editor',
+      'mixed picker',
+      'mixed exact type',
+      'derived',
+    ].includes(mode)
+      ? 'uploaded'
+      : undefined
+    assert.equal(first.verified, expected, mode + ' ' + JSON.stringify(first))
+    if (expected) {
+      assert.equal(first.rebound, true)
+      assert.equal((await f.resume()).verified, expected)
+    }
+    assert.equal(changes, 1, mode)
+  }
+})
+
 test('Pin pixel recovery stops on a changed editor, image, ownership or unreadable pixels', async (t) => {
   for (const mode of [
     'account',

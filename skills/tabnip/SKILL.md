@@ -35,7 +35,7 @@ A successful start returns `task` and may include `progressCard`. In a supported
 | Authorized file selection | `tabnip upload TASK REF ID [--expect TEXT] FILE [FILE ...]` |
 | Read-only media checks | `tabnip attachments TASK [--match IMAGE]`, `tabnip links TASK`, `tabnip media TASK`, `tabnip pin TASK [--timing]` |
 | Ordered JSON steps on standard input | `tabnip batch TASK ID` |
-| Wait for new text or recheck a pending result | `tabnip expect TASK TEXT [SECONDS]`, `tabnip expect TASK --resume [SECONDS]` |
+| Wait for new text or recheck a pending result | `tabnip expect TASK TEXT [SECONDS]`, `tabnip expect TASK --resume [--from READ_TASK] [SECONDS]` |
 
 `--brief` before the command shortens successful replies. Filters ignore case. `more` indicates a partial result. Use `next` with the same filter for the next page.
 
@@ -46,6 +46,10 @@ Each write needs a unique operation ID. Individual page actions use a current vi
 A batch uses exact, unique control labels. For example, `[["click","Details"],["expect","Item details"]]` checks the result of a click. `inputHint` describes supported pointer modes. Tabnip chooses mouse input automatically when needed. `--cdp` requests it for one eligible click.
 
 `dispatched` means an action was sent, `committed` confirms a field change and `selected` confirms a file choice. Each is distinct from a confirmed upload or submission. For an uncertain outcome, check `status` and the original task. Never repeat a write, file selection or submission to resolve uncertainty.
+
+`attachments` can return `attachmentCheck` to identify a competing editor or progress indicator. Matching pixels can coexist with a busy upload. Use `expect TASK --resume` on the original task to check for completion.
+
+Keep the original task open. If a separately authorized, read-only list is available on the same origin, `expect TASK --resume --from READ_TASK [SECONDS]` can check processing of a single new asset or the public entry for an acknowledged submission. Both records must stay consistent across repeated reads. A missing or conflicting record leaves the operation unresolved. `evidence.reportedReady` describes a local status. Only `evidence.processed` records independent processing confirmation. A public list entry does not establish anonymous access.
 
 ## Finish
 

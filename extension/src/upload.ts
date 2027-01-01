@@ -157,8 +157,41 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
     state.files.some((file, i) => target.files?.[i] !== file)
   )
     return { ok: false, code: 'unknown' }
-  target.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
-  target.dispatchEvent(new Event('change', { bubbles: true }))
+  // The site can synchronously replace a FileList or dispatch a second
+  // selection from inside either handler. Never send change for a substituted
+  // list, even if the replacement has exactly the same name and size.
+  const inputEvent = new Event('input', { bubbles: true, composed: true })
+  const changeEvent = new Event('change', { bubbles: true })
+  const watch = new AbortController()
+  const changed: PageOutput = { ok: false, code: 'unknown', issues: ['upload_file_changed'] }
+  let nested = false
+  const observe = (event: Event) => {
+    const field = event.composedPath()[0]
+    if (
+      event !== inputEvent &&
+      event !== changeEvent &&
+      field instanceof HTMLInputElement &&
+      field.type === 'file'
+    )
+      nested = true
+  }
+  const replaced = () =>
+    nested ||
+    (!!target.files?.length &&
+      (target.files.length !== state.files.length ||
+        state.files.some((file, i) => target.files?.[i] !== file)))
+  try {
+    for (const node of [window, target])
+      for (const type of ['input', 'change'])
+        node.addEventListener(type, observe, { capture: true, signal: watch.signal })
+    target.dispatchEvent(inputEvent)
+    if (replaced()) return changed
+    if (!target.files?.length) return { ok: false, code: 'unknown', issues: ['upload_picker_cleared'] }
+    target.dispatchEvent(changeEvent)
+    if (replaced()) return changed
+  } finally {
+    watch.abort()
+  }
   const rejected = record()
   // Selection is the only effect under our control. A site may consume,
   // reject or replace the picker synchronously or on its next render.
@@ -167,7 +200,11 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
     return { ok: false, code: 'scope' }
   // Once the events have fired, a cleared or replaced picker says nothing
   // about server acceptance. Report what changed and keep the original guard.
-  if (cache.href !== location.href || (input.deadline !== undefined && Date.now() > input.deadline))
+  if ((input.deadline !== undefined && Date.now() > input.deadline) || location.origin !== input.origin)
+    return { ok: false, code: 'unknown' }
+  // Report an editor transition only after a verified selection in this
+  // document, with both events dispatched. A lost response is still unknown.
+  if (cache.href !== location.href)
     return { ok: false, code: 'unknown', issues: ['upload_context_changed'] }
   if (!target.isConnected) return { ok: false, code: 'unknown', issues: ['upload_picker_removed'] }
   if (!entry.isCurrent()) return { ok: false, code: 'unknown', issues: ['upload_context_changed'] }

@@ -138,7 +138,7 @@ document.querySelector('textarea').oninput=()=>s.edits++
 document.querySelector('input').onchange=()=>s.uploads++
 document.querySelector('button').onclick=()=>s.posts++
 </script>`
-const actions = String.raw`<!doctype html><meta charset="utf-8">
+export const actionEditor = String.raw`<!doctype html><meta charset="utf-8">
 <header data-active-account>@first</header><button id="switch">Switch</button>
 <ul role="listbox"><li aria-current="true">@second</li></ul>
 <section data-draft-id="post">
@@ -152,7 +152,13 @@ document.querySelector('input').onchange=({target})=>{
  s.selections++
  const video=document.createElement('video')
  video.height=180
- video.src=URL.createObjectURL(target.files[0])
+ const file=target.files[0]
+ video.onloadedmetadata=()=>{
+   const report=()=>document.querySelector('[role=status]').textContent=file.name+': Ready'
+   if(window.holdReceipt)window.reportReady=report
+   else report()
+ }
+ video.src=URL.createObjectURL(file)
  target.value=''
  const remove=document.createElement('button')
  remove.textContent='Remove media'
@@ -195,7 +201,7 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
   await ctx.route(studioUrl, html(studio))
   for (const path of ['/waiting', '/profile']) await ctx.route(origin + path, html(profile))
   await ctx.route(origin + '/home', html('<h1>Home timeline</h1>'))
-  for (const path of ['/action', '/uncertain']) await ctx.route(origin + path, html(actions))
+  for (const path of ['/action', '/uncertain']) await ctx.route(origin + path, html(actionEditor))
   const slow = 'http://127.0.0.1:8080/pending'
   const webPages = () => ctx.pages().filter((p) => /^https?:/.test(p.url()))
   async function scenario(name, url, run) {
@@ -467,7 +473,7 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
           ])
           assert.equal(switched.outcome, 'ready', JSON.stringify(switched))
           // A synthetic portrait clip lets Chrome decode real metadata.
-          // No player property or upload receipt is stubbed here.
+          // Only a named ready attachment is expected. No upload or publication is implied.
           const [picker] = (await cli('refs', 'file')).controls
           const attached = await cli(
             'upload',
@@ -475,12 +481,12 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
             'clip',
             resolve('tests/fixtures/portrait.webm'),
           )
-          assert.equal((await cli('expect', '--resume', '3')).code, 'stale')
           assert.deepEqual(
             [attached.ok, attached.outcome, attached.upload, attached.submission],
             [true, 'attached', undefined, undefined],
             JSON.stringify(attached),
           )
+          assert.equal((await cli('expect', '--resume', '3')).code, 'stale')
           const [media] = (await cli('media')).media
           assert.deepEqual([media.width, media.height, media.duration], [1080, 1920, 16.5])
           assert.equal(await page.evaluate(() => window.stats.clicks), 0)

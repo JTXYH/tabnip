@@ -5,7 +5,9 @@ import { join, resolve } from 'node:path'
 import { environment } from './native.mjs'
 import { popup } from './popup.mjs'
 import { muteNotifications } from './settings.mjs'
+import { evidenceScenarios, checkEvidence } from './evidence-browser.mjs'
 import { mediaSurfaces } from './media-surfaces.mjs'
+import { actionEditor } from './stability.mjs'
 
 assert.equal(process.env.TABNIP_ISOLATED_TEST, '1')
 assert.equal(process.platform, 'darwin')
@@ -323,6 +325,134 @@ try {
   )
 
   await mediaSurfaces({ ctx, local, start, dir: e.dir })
+  checkEvidence(await evidenceScenarios({ local, start, dir: e.dir }))
+  // One real file selection per disposable page. Nothing leaves the synthetic
+  // editor. A second, independent progressbar stays in the toolbar throughout.
+  const clip = resolve('tests/fixtures/portrait.webm')
+  // Run the same editor as the stability benchmark, withholding only the
+  // terminal status. A decoded player and Remove button alone are not proof.
+  const pendingClipUrl = 'https://x.com/action'
+  await local(pendingClipUrl, actionEditor)
+  const waiting = await start(pendingClipUrl, true)
+  await waiting.page.evaluate(() => {
+    window.holdReceipt = true
+  })
+  const picker = waiting.observation.page.controls.find((c) => c.role === 'file')
+  const previewOnly = await waiting.cli('upload', picker.ref, 'once', clip)
+  assert.equal(previewOnly.upload, 'unknown', JSON.stringify(previewOnly))
+  const [decoded] = (await waiting.cli('media')).media
+  assert.deepEqual([decoded.width, decoded.height, decoded.duration], [1080, 1920, 16.5])
+  assert.equal((await waiting.cli('expect', '--resume', '1')).upload, 'unknown')
+  assert.equal((await waiting.cli('finish')).kept, true)
+  await waiting.page.evaluate(() => window.reportReady())
+  const late = await waiting.cli('expect', '--resume', '3')
+  assert.equal(late.outcome, 'attached', JSON.stringify(late))
+  assert.equal(late.submission, undefined)
+  assert.deepEqual(await waiting.page.evaluate(() => window.stats), {
+    selections: 1,
+    clicks: 0,
+    switches: 0,
+  })
+  assert.equal((await waiting.cli('finish')).kept, false)
+  console.log(
+    'Unlabelled preview remained pending until a named ready status. One selection, zero submissions.',
+  )
+  for (const rich of [false, true]) {
+    const path = (rich ? 'https://note.example.test' : origin) + '/compose/clip'
+    const field = rich
+      ? '<div role="textbox" contenteditable="true">Sea wind</div>'
+      : '<textarea>Sea wind</textarea>'
+    await local(
+      path,
+      '<section role="dialog" data-draft-id="doc-37">' +
+        field +
+        '<input hidden type=file aria-label="Add clip"><figure></figure>' +
+        '<div role="toolbar"><div role="progressbar" aria-valuemin="0" aria-valuemax="320" aria-valuenow="8" style="height:4px"></div></div>' +
+        '<button onclick="window.posts++">Publish</button></section>' +
+        `<script>
+        window.changes=window.posts=0
+        document.querySelector('input').onchange=({target})=>{
+          changes++
+          const file=target.files[0]
+          target.value=''
+          const group=document.querySelector('figure')
+          group.innerHTML='<video muted preload="metadata" style="width:90px"></video>'+
+            '<button>Remove video</button><output><span>'+file.name+'</span>：<strong>處理中</strong></output>'+
+            '<progress max="100" value="70"></progress>'
+          group.querySelector('video').src=URL.createObjectURL(file)
+        }
+      </script>`,
+    )
+    const f = await start(path, true)
+    const ref = f.observation.page.controls.find((c) => c.role === 'file').ref
+    const pending = await f.cli('upload', ref, 'only', clip)
+    assert.equal(pending.upload, 'unknown', JSON.stringify(pending))
+    assert.ok(pending.issues.includes('video_processing'), JSON.stringify(pending))
+    await f.page
+      .locator('strong')
+      .evaluate((node, text) => (node.textContent = text), rich ? 'Ready' : '已備妥')
+    const busy = await f.cli('expect', '--resume', '1')
+    assert.equal(busy.upload, 'unknown', JSON.stringify(busy))
+    assert.ok(busy.issues.includes('attachment_busy'), JSON.stringify(busy))
+    await f.page.locator('progress').evaluate((el) => el.remove())
+    const peek = await f.cli('attachments')
+    assert.equal(peek.attachment.status, 'preview', JSON.stringify(peek))
+    assert.equal(peek.upload, 'unknown')
+    const confirmed = await f.cli('expect', '--resume', '3')
+    assert.equal(confirmed.outcome, 'attached', JSON.stringify(confirmed))
+    assert.deepEqual(await f.page.evaluate(() => [changes, posts]), [1, 0])
+    assert.equal((await f.cli('finish')).kept, false)
+  }
+  console.log(
+    'Independent text quotas with native and rich editors did not mask a real progressbar. One selection, zero submissions per page.',
+  )
+
+  for (const structured of [true, false]) {
+    const path = structured
+      ? origin + '/workspaces/team/material'
+      : 'https://studio.youtube.com/channel/demo/videos/upload'
+    const initial = structured ? ' data-draft-id="work-1"' : ''
+    const row = structured
+      ? '<figure data-file-id="clip-9"><output>Processing</output></figure>'
+      : '<span>portrait.webm</span><span>已儲存為私人影片</span><output>檢查中</output><a href="https://youtu.be/AbCdEf12345">Video link</a>'
+    await local(
+      path,
+      '<header data-current-account="author">Author</header><div role="dialog"' +
+        initial +
+        '><input type="file" hidden aria-label="Clip"></div>' +
+        `<script>
+       window.changes=window.posts=0
+       document.querySelector('input').onchange=({target})=>{
+         changes++
+         const file=target.files[0]
+         target.value=''
+         history.replaceState(null,'',location.pathname+'?details')
+         const dialog=document.createElement('section')
+         dialog.setAttribute('role','dialog')
+         dialog.innerHTML='${row}<input type=file hidden aria-label="Another file"><button onclick="window.posts++">Publish</button>'
+         const record=dialog.querySelector('figure')
+         if(record) {
+           dialog.dataset.draftId='work-1'
+           record.dataset.fileName=file.name
+           record.dataset.fileSize=file.size
+         }
+         target.parentNode.replaceWith(dialog)
+         setTimeout(()=>dialog.querySelector('output').textContent=record?'Upload complete':'檢查完畢。未發現任何問題。',250)
+       }
+      </script>`,
+    )
+    const f = await start(path, true)
+    const ref = f.observation.page.controls.find((c) => c.role === 'file').ref
+    const result = await f.cli('upload', ref, 'only', clip)
+    assert.equal(result.outcome, 'uploaded', JSON.stringify(result))
+    assert.equal((await f.cli('expect', '--resume', '1')).code, 'stale')
+    assert.deepEqual(await f.page.evaluate(() => [changes, posts]), [1, 0])
+    assert.equal((await f.cli('finish')).kept, false)
+  }
+  console.log(
+    'One selected clip followed its new draft editor to a delayed server receipt on two independent origins.',
+  )
+
   for (const entry of ['click', 'batch']) {
     const path = origin + '/feedback/' + entry
     await local(
@@ -396,6 +526,8 @@ try {
     const button = target.observation.page.controls.find((c) => c.label === 'Publish')
     const sent = await target.cli('click', button.ref, 'only')
     assert.equal(sent.submission, 'unknown', JSON.stringify(sent))
+    assert.ok(sent.issues?.includes('public_row_missing'), JSON.stringify(sent))
+    assert.match(sent.message, /--from READ_TASK/)
     const verify = (task = source.task) => target.cli('expect', '--resume', '--from', task, '1')
     const bad = await verify()
     assert.equal(bad.submission, 'unknown', JSON.stringify(bad))
@@ -418,6 +550,20 @@ try {
       .locator('[role=row]')
       .last()
       .evaluate((el) => el.remove())
+    // Re-render the acknowledgement as a static chain with the identity
+    // on the outside and details inside. Keep the original modal open.
+    await target.page.locator('dialog').evaluate(
+      (el, { kind, id }) => {
+        el.setAttribute('data-' + kind + '-id', id)
+        el.innerHTML =
+          kind === 'video'
+            ? '<h2>发布于 2027年1月1日</h2><div role="dialog"><input readonly value="https://youtu.be/' +
+              id +
+              '"><button>Close</button></div>'
+            : '<div role="dialog"><output>Published</output><button>Close</button></div>'
+      },
+      { kind, id },
+    )
     const acknowledged = await verify()
     assert.deepEqual(
       [acknowledged.outcome, acknowledged.publicRow, acknowledged.submission],

@@ -203,6 +203,38 @@ fn message(code: &str, locale: &str) -> &'static str {
             "The file picker changed. Upload unconfirmed. Check with expect TASK --resume. Do not select the file again.",
             "文件框已变化，上传结果待确认。用 expect TASK --resume 核对，勿重选文件。",
         ),
+        "resource_missing" => (
+            "The original selection has no verified resource binding. Do not select the file again.",
+            "原选择与素材编号还没对应上。请勿重新选文件。",
+        ),
+        "resource_conflict" => (
+            "The account, draft or resource does not match. Keep the pending operation.",
+            "账号、草稿或素材存在冲突。原操作仍待确认。",
+        ),
+        "resource_rejected" => (
+            "The matching record reports an error. Check the original operation without retrying.",
+            "对应的处理记录报错。请核对原操作，勿重传。",
+        ),
+        "resource_pending" => (
+            "Processing or stable confirmation is pending. Do not upload again.",
+            "仍在处理或等待稳定读回。请勿重传。",
+        ),
+        "resource_row_missing" => (
+            "No independent processing record for this selection. Do not upload again.",
+            "未找到与本次选择对应的独立处理记录。请勿重传。",
+        ),
+        "source_changed" => (
+            "The authorised result task changed. The original operation remains unconfirmed.",
+            "已授权的结果页有变化。原操作仍待确认。",
+        ),
+        "public_row_missing" => (
+            "Confirmation found. Verify the public record with expect TASK --resume --from READ_TASK using an authorized read-only list. Do not submit again.",
+            "已找到提交回执。可用 expect TASK --resume --from READ_TASK 核对已授权只读任务中的公开记录，勿重复提交。",
+        ),
+        "publication_receipt_missing" => (
+            "No matching confirmation yet. Check the original task with expect TASK --resume. Do not submit again.",
+            "尚未找到匹配的提交回执。用 expect TASK --resume 继续核对原任务，勿重复提交。",
+        ),
         "value_unstable" => (
             "The page did not retain the requested value. Read the same field again before continuing.",
             "网页没有稳定保留填入的值，请先回读该字段。",
@@ -1411,6 +1443,30 @@ pub fn run(args: &[String]) -> ExitCode {
             .and_then(Value::as_str);
         let hint_code = match (code, command[0]) {
             ("busy", _) if issue == Some("shared_session") => "shared_session",
+            ("timeout" | "stale" | "unknown", "expect" | "upload")
+                if matches!(
+                    issue,
+                    Some(
+                        "resource_missing"
+                            | "resource_conflict"
+                            | "resource_pending"
+                            | "resource_rejected"
+                            | "resource_row_missing"
+                            | "source_changed"
+                    )
+                ) =>
+            {
+                issue.unwrap()
+            }
+            ("timeout" | "unknown" | "dispatched", "click" | "expect" | "batch")
+                if reply["submission"] == "unknown"
+                    && matches!(
+                        issue,
+                        Some("public_row_missing" | "publication_receipt_missing")
+                    ) =>
+            {
+                issue.unwrap()
+            }
             ("media_unavailable", "attachments") | ("timeout", "pin" | "expect" | "batch")
                 if matches!(
                     issue,
@@ -1477,7 +1533,11 @@ pub fn run(args: &[String]) -> ExitCode {
                         issues.iter().any(|v| {
                             matches!(
                                 v.as_str(),
-                                Some("upload_picker_cleared" | "upload_picker_removed")
+                                Some(
+                                    "upload_picker_cleared"
+                                        | "upload_picker_removed"
+                                        | "upload_context_changed"
+                                )
                             )
                         })
                     }) =>

@@ -283,3 +283,33 @@ test('selection is verified after change, never inferred from event dispatch or 
     assert.doesNotMatch(JSON.stringify(result), /demo|png|AQ==/)
   }
 })
+
+test('an input handler cannot replace the source or smuggle a second picker into a receipt', async (t) => {
+  for (const swap of ['identical', 'nested', 'other', 'clear']) {
+    const f = fixture(t, '<input type="file" hidden><input type="file" hidden>')
+    let changes = 0
+    f.target.onchange = () => {
+      changes++
+    }
+    f.target.oninput = () => {
+      if (swap === 'identical')
+        f.target.files = [new f.w.File(['a'], 'same.txt', { lastModified: 1700000000123 })]
+      else if (swap === 'clear') f.target.files = []
+      else
+        (swap === 'other' ? f.d.querySelector('input:last-child') : f.target).dispatchEvent(
+          new f.w.Event('change', { bubbles: true }),
+        )
+    }
+    const chunk = { sequence: 0, data: 'YQ==', last: true, file: file('same.txt', 1) }
+    const reply = await f.send(chunk)
+    assert.equal(reply.code, 'unknown', swap)
+    assert.equal(
+      reply.issues[0],
+      swap === 'clear' ? 'upload_picker_cleared' : 'upload_file_changed',
+      swap,
+    )
+    assert.equal(changes, swap === 'nested' ? 1 : 0)
+    assert.equal((await f.send(chunk)).code, 'stale')
+    assert.equal(f.w.__tabnipUpload, undefined)
+  }
+})

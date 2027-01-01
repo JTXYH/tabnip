@@ -1,13 +1,15 @@
 import { Unsafe, type Guard, type PageBridge } from './browser.js'
+import { attachmentFacts, uploadEvidence } from './evidence.js'
 import { AssetReference, ImageComparison, sameSample } from './attachments.js'
 import { compact, runBatch } from './batch.js'
 import { checkpoint, conclude, lastActionStep, phaseOf, unverified } from './outcome.js'
 import type { EffectWatch, ImageSample, PageInput, PageOutput } from './page.js'
 import { isUploadChunk } from './upload.js'
-import { ObservationWindow, consumedPicker } from './recovery.js'
+import { ObservationWindow, changedPicker } from './recovery.js'
 import {
   Verification,
   publicationDigest,
+  resourceDigest,
   pinObjectDigest,
   studioOrigin,
   taskDigest,
@@ -81,7 +83,7 @@ interface Observation {
   page: Snapshot
   viewport: boolean
   incompleteText?: boolean
-  upload?: { action: string; ref: string; next: number; count: number }
+  upload?: { action: string; ref: string; next: number; count: number; digest?: string }
 }
 type Answer = (result: Reply) => void
 type Timer = ReturnType<typeof setTimeout>
@@ -439,11 +441,19 @@ export class Driver {
     key: 'pendingUpload' | 'pendingSubmission',
     lastOperation: NonNullable<Task['lastOperation']>,
     guard: Guard,
+    stillValid?: () => boolean,
   ) {
     const pending = task[key]
     if (!pending || pending === true) throw new Unsafe('interrupted')
     const next: Task = { ...task, phase: 'running', lastOperation }
     delete next[key]
+    if (
+      lastOperation.phase === 'uploaded' &&
+      'independentRequired' in pending &&
+      pending.independentRequired &&
+      pending.streamDigest
+    )
+      next.reconciledFiles = [...(task.reconciledFiles ?? []), pending.streamDigest]
     if (lastOperation.phase === 'submitted' && 'studio' in pending)
       next.submittedVideos = [...(task.submittedVideos ?? []), pending.studio]
     if (lastOperation.phase === 'submitted' && 'publication' in pending && pending.publication)
@@ -453,11 +463,20 @@ export class Driver {
     await this.save(false, undefined, next)
     guard()
     if (pending !== task[key]) throw new Unsafe('interrupted')
+    // The other task may have gone away during the asynchronous save.
+    // Keep the live reservation, including in session storage.
+    if (stillValid && !stillValid()) {
+      await this.save(false)
+      guard()
+      return false
+    }
     delete task[key]
+    if (next.reconciledFiles) task.reconciledFiles = next.reconciledFiles
     if (next.submittedVideos) task.submittedVideos = next.submittedVideos
     if (next.submittedItems) task.submittedItems = next.submittedItems
     if (next.submittedDrafts) task.submittedDrafts = next.submittedDrafts
     task.lastOperation = lastOperation
+    return true
   }
 
   private clearView() {
@@ -801,6 +820,10 @@ export class Driver {
       const op: Operation =
         raw.op === 'batch' ? (lastActionStep(reply.steps)?.op ?? 'read') : (raw.op as Operation)
       const result = conclude(op, reply, reply.steps)
+      if (raw.op === 'receipt' && raw.args.detail === 'attachments' && result.attachment)
+        result.evidence = uploadEvidence(attachmentFacts(result.attachmentCheck, result.attachment))
+      if (raw.op === 'upload' && result.selected && result.outcome === 'selected')
+        result.evidence = uploadEvidence(undefined, 'selected')
       if (task.pendingUpload) result.upload = 'unknown'
       if (task.pendingSubmission) result.submission = 'unknown'
       else if (result.outcome === 'submitted') result.submission = 'submitted'
@@ -970,7 +993,12 @@ export class Driver {
       latest,
       'submission',
     )
-    if (verified.code === 'timeout') return sent
+    if (verified.code === 'timeout')
+      return {
+        ...sent,
+        ...(verified.issues?.length ? { issues: verified.issues } : {}),
+        ...(verified.evidence ? { evidence: verified.evidence } : {}),
+      }
     if (!verified.ok || verified.outcome !== 'submitted')
       return { ...verified, dispatched: [this.progress?.step ?? 1] }
     return {
@@ -1078,6 +1106,31 @@ export class Driver {
     guard()
     if (upload !== t.pendingUpload || upload.pinAssetDigest !== undefined) return
     upload.pinAssetDigest = digest
+    await this.save(false)
+    guard()
+  }
+
+  private async rememberResource(t: Task, result: PageOutput & { documentId: string }, guard: Guard) {
+    const upload = t.pendingUpload
+    const item = result.uploadFacts?.resource
+    if (
+      !item ||
+      !upload ||
+      upload === true ||
+      upload.resourceConflict ||
+      upload.round !== t.round ||
+      upload.count !== 1 ||
+      upload.documentId !== result.documentId ||
+      t.pendingSubmission ||
+      !result.ok ||
+      result.code
+    )
+      return
+    const digest = await resourceDigest(t, item)
+    guard()
+    if (upload !== t.pendingUpload || !digest || upload.resourceDigest === digest) return
+    if (upload.resourceDigest) upload.resourceConflict = true
+    else upload.resourceDigest = digest
     await this.save(false)
     guard()
   }
@@ -1352,8 +1405,9 @@ export class Driver {
         const window = this.observations(Math.min(until, Date.now() + this.pageBudget), guard)
         input.view = random(8)
         if (local) input.sample = true
-        let previous: { sample: ImageSample; kind: string; key?: string } | undefined
+        let previous: { sample: ImageSample; kind: string; key?: string; busy?: true } | undefined
         let busy: Reply['attachment']
+        let attachmentCheck: Reply['attachmentCheck']
         let bound: string | undefined
         while (window.remaining) {
           const epoch = this.loads
@@ -1363,16 +1417,46 @@ export class Driver {
           if (!observation.ok || !attachment || !documentId) return fail(observation.code ?? 'unknown')
           if (bound && bound !== documentId) return fail('stale')
           bound = documentId
+          attachmentCheck = observation.attachmentCheck
           if (!local)
             return {
               ...this.status(),
               attachment,
+              ...(attachmentCheck ? { attachmentCheck } : {}),
               ...(observation.issues?.length ? { issues: observation.issues } : {}),
             }
           if (attachment.status === 'busy') {
             busy = attachment
-            window.recordIssues(epoch, observation.issues ?? ['upload_busy'])
-            previous = undefined
+            const issues = observation.issues ?? ['upload_busy']
+            window.recordIssues(epoch, issues)
+            // Two consistent observations can answer the pixel question even
+            // during a transfer. Never seed the task's asset reference here.
+            if (
+              sample &&
+              attachment.kind &&
+              sample.w === attachment.width &&
+              sample.h === attachment.height
+            ) {
+              if (
+                previous?.busy &&
+                previous.kind === attachment.kind &&
+                previous.key === assetKey &&
+                sameSample(previous.sample, sample)
+              ) {
+                return {
+                  ...this.status(),
+                  ...fail('media_unavailable'),
+                  issues,
+                  attachment: {
+                    ...attachment,
+                    pixels: sameSample(local, sample) ? 'match' : 'different',
+                  },
+                  ...(attachmentCheck ? { attachmentCheck } : {}),
+                }
+              }
+              previous = { kind: attachment.kind, sample, key: assetKey, busy: true }
+              window.progress()
+            } else previous = undefined
           } else {
             busy = undefined
             if (
@@ -1385,17 +1469,26 @@ export class Driver {
               return {
                 ...this.status(),
                 attachment: { ...attachment, pixels: 'unavailable' },
+                ...(attachmentCheck ? { attachmentCheck } : {}),
                 ...fail('media_unavailable'),
               }
             if (
               previous?.kind === attachment.kind &&
+              !previous.busy &&
               previous.key === assetKey &&
               sameSample(previous.sample, sample)
             ) {
               const compared = this.assetReference.compare(assetKey, local, sample)
+              if (
+                attachmentCheck &&
+                attachmentCheck.resource !== 'conflict' &&
+                compared.pixels === 'different'
+              )
+                attachmentCheck.resource = compared.asset === 'same_id' ? 'same_id' : 'different'
               return {
                 ...this.status(),
                 attachment: { ...attachment, ...compared },
+                ...(attachmentCheck ? { attachmentCheck } : {}),
                 ...(compared.pixels === 'match' ? {} : fail('unconfirmed')),
               }
             }
@@ -1412,6 +1505,7 @@ export class Driver {
             ...this.status(),
             issues,
             attachment: { ...busy, pixels: 'unavailable' },
+            ...(attachmentCheck ? { attachmentCheck } : {}),
             ...fail('media_unavailable'),
           }
         return fail('timeout')
@@ -1895,7 +1989,7 @@ export class Driver {
       const consumed =
         m.autoVerify === true &&
         selected.code === 'unknown' &&
-        consumedPicker(selected.issues) &&
+        changedPicker(selected.issues) &&
         t.pendingUpload &&
         t.pendingUpload !== true
       if ((!selected.ok && !consumed) || this.task !== t || this.fence !== generation)
@@ -1913,7 +2007,11 @@ export class Driver {
       // No additional selection is sent. Keep the first useful diagnostic
       // together with the reason the final observation was inconclusive.
       if (consumed && checked.code === 'timeout')
-        return { ...selected, issues: [...new Set([...selected.issues!, ...(checked.issues ?? [])])] }
+        return {
+          ...selected,
+          ...(checked.evidence ? { evidence: checked.evidence } : {}),
+          issues: [...new Set([...selected.issues!, ...(checked.issues ?? [])])],
+        }
       return {
         ...checked,
         selected: checked.selected ?? selected.selected,
@@ -1981,8 +2079,6 @@ export class Driver {
     }
     if (chunk.sequence === 0) {
       if (t.actions.length >= (t.maxActions ?? defaults.maxActions)) return fail('limit')
-      t.actions.push(action)
-      this.baseline = undefined
     } else if (
       seen.upload?.action !== action ||
       seen.upload.ref !== ref ||
@@ -1990,10 +2086,36 @@ export class Driver {
     ) {
       return fail('stale')
     }
+    // Fingerprint the ordered frames as received. Only a duplicate veto
+    // within this task, never a server digest or a cross-task identifier.
+    const digest =
+      count === 1 && (!chunk.sequence || seen.upload?.digest)
+        ? await taskDigest(
+            t,
+            JSON.stringify([
+              'file',
+              chunk.sequence ? seen.upload?.digest : '',
+              chunk.sequence,
+              chunk.data,
+            ]),
+          )
+        : undefined
+    guard()
+    if (digest && chunk.last && t.reconciledFiles?.includes(digest)) {
+      if (chunk.sequence) this.observation = undefined
+      return fail('duplicate_file')
+    }
+    if (!chunk.sequence) {
+      t.actions.push(action)
+      this.baseline = undefined
+    }
     // Reserve the check before the only frame that can select files. A lost
     // reply may leave no live observation, even in the same document.
     if (chunk.last)
       t.pendingUpload = {
+        round: t.round,
+        action,
+        ...(digest ? { streamDigest: digest } : {}),
         view: seen.page.view,
         documentId: seen.documentId,
         count,
@@ -2051,7 +2173,7 @@ export class Driver {
         this.record(t, 'upload')
         this.hooks.changed('activity')
       } else {
-        seen.upload = { action, ref, next: chunk.sequence + 1, count }
+        seen.upload = { action, ref, next: chunk.sequence + 1, count, digest }
         this.observation = seen
       }
       return { ...this.status(), ...(chunk.last ? { selected: count } : {}) }
@@ -2450,7 +2572,7 @@ export class Driver {
   // Both grants must be current and must address distinct tabs of this exact
   // origin. Only the read-only source can supply rows. Never send either
   // grant, an item ID, or data from one page to the other document.
-  private publicationSource(owner: Task, id: string, grant: unknown) {
+  private resultSource(owner: Task, id: string, grant: unknown) {
     const source = this.hooks.source?.(id)
     const task = source?.task
     if (
@@ -2469,10 +2591,15 @@ export class Driver {
       return
     const generation = source.fence,
       round = task.round,
+      loads = source.loads,
       page = task.page
+    let documentId: string | undefined,
+      changed = false
     const valid = () =>
       this.hooks.source?.(id) === source &&
       source.task === task &&
+      !changed &&
+      source.loads === loads &&
       source.fence === generation &&
       task.round === round &&
       !expired(task) &&
@@ -2484,7 +2611,7 @@ export class Driver {
     if (!valid()) return
     return {
       valid,
-      read: async (signal: AbortSignal, end: number) => {
+      read: async (signal: AbortSignal, end: number, resource: boolean) => {
         if (!valid() || source.queued || source.checking || source.batching) return
         let result: (PageOutput & { documentId: string }) | undefined
         await source
@@ -2495,13 +2622,20 @@ export class Driver {
             }
             result = await source.probe(
               task,
-              { mode: 'check', origin: task.origin, view: '', publication: 'rows' },
+              {
+                mode: 'check',
+                origin: task.origin,
+                view: '',
+                ...(resource ? { resourceRows: true as const } : { publication: 'rows' as const }),
+              },
               guard,
               signal,
               end,
             )
           })
           .catch(() => {})
+        if (documentId && result && result.documentId !== documentId) changed = true
+        documentId ??= result?.documentId
         if (valid()) return result
         return
       },
@@ -2526,12 +2660,21 @@ export class Driver {
     const upload = t.pendingUpload
     const submission = typeof t.pendingSubmission === 'object' ? t.pendingSubmission : undefined
     const from = m.args.from
-    const source =
-      typeof from === 'string' ? this.publicationSource(t, from, m.args.sourceGrant) : undefined
-    if (from !== undefined && (!source || !submission?.publication || !resume || batch || upload))
+    const source = typeof from === 'string' ? this.resultSource(t, from, m.args.sourceGrant) : undefined
+    if (
+      from !== undefined &&
+      (!source ||
+        (!submission?.publication && !upload) ||
+        !resume ||
+        batch ||
+        (upload &&
+          (upload === true || upload.round !== t.round || upload.count !== 1 || !!upload.pinDraft)))
+    )
       return {
         ...fail('stale'),
-        issues: [submission?.publication ? 'source_changed' : 'publication_receipt_missing'],
+        issues: [
+          !source ? 'source_changed' : upload ? 'resource_missing' : 'publication_receipt_missing',
+        ],
       }
     if (upload && !batch && !resume) return fail('stale')
     if (upload === true || t.pendingSubmission === true || (upload && submission))
@@ -2593,8 +2736,18 @@ export class Driver {
         expected,
         resume,
         !!checkSubmission,
-        m.autoVerify === true,
+        m.autoVerify === true || (!!upload && resume),
+        !!source,
       )
+      // A probe that races the deadline can erase the last useful
+      // diagnostic. Keep only a non-final observation from this load.
+      // The verifier never reads this copy to advance an operation.
+      let reportEpoch = this.loads
+      let diagnostic: Verification['report']
+      const report = (completed = false) => {
+        const evidence = completed ? verification.report : diagnostic
+        return evidence && reportEpoch === this.loads && (!source || source.valid()) ? { evidence } : {}
+      }
       const identity = evidence(expected) && 'account' in expected
       const diagnostics = () =>
         window.issuesAt(this.loads) ?? (identity ? ['identity_loading' as const] : undefined)
@@ -2605,26 +2758,45 @@ export class Driver {
           guard()
           if (t.phase !== 'verify' || !t.page) throw new Unsafe('interrupted')
           try {
-            const result = await this.probe(
-              t,
-              {
-                origin: t.origin,
-                mode: 'check',
-                view: baseline.view ?? '',
-                viewport: baseline.viewport,
-                expected,
-                ...(upload
-                  ? { uploadCount: upload.count, resumeUpload: resume, pinDraft: upload.pinDraft }
-                  : {}),
-                ...(checkSubmission ? { submission: true } : {}),
-                ...(source ? { publication: 'receipt' as const } : {}),
-              },
-              guard,
-              abort.signal,
-              end,
-            )
+            const observeOwner = () =>
+              this.probe(
+                t,
+                {
+                  origin: t.origin,
+                  mode: 'check',
+                  view: baseline.view ?? '',
+                  viewport: baseline.viewport,
+                  expected,
+                  ...(upload
+                    ? {
+                        uploadCount: upload.count,
+                        resumeUpload: resume,
+                        pinDraft: upload.pinDraft,
+                        observeUpload: true as const,
+                      }
+                    : {}),
+                  ...(checkSubmission ? { submission: true } : {}),
+                  ...(source && checkSubmission
+                    ? { publication: 'receipt' as const }
+                    : checkSubmission && submission?.publication
+                      ? { publication: 'bound' as const }
+                      : {}),
+                },
+                guard,
+                abort.signal,
+                end,
+              )
+            let result = await observeOwner()
             guard()
+            if (!result && Date.now() >= end) return
             if (upload && resume && result) window.recordIssues(loads, result.issues)
+            if (!source && checkSubmission && submission?.publication && result?.ok) {
+              window.recordIssues(loads, [
+                result.acknowledgement || result.issues?.includes('public_row_missing')
+                  ? 'public_row_missing'
+                  : 'publication_receipt_missing',
+              ])
+            }
             if (identity && result) {
               if (loads !== this.loads) {
                 verification.reset()
@@ -2638,11 +2810,81 @@ export class Driver {
               window.recordIssues(loads, result.issues)
             }
             if (result?.pinObject) await this.rememberPinObject(t, result, guard)
-            const rows =
-              source && result?.acknowledgement ? await source.read(abort.signal, end) : undefined
+            if (result?.uploadFacts?.resource) await this.rememberResource(t, result, guard)
+            if (
+              source &&
+              upload &&
+              result?.uploadFacts?.resource &&
+              upload.resourceDigest &&
+              !upload.independentRequired
+            ) {
+              // After asking for an independent check, a later single-page
+              // signal must not erase a contrary or missing result.
+              upload.independentRequired = true
+              await this.save(false)
+              guard()
+            }
+            let rows =
+              source && (result?.acknowledgement || result?.uploadFacts?.resource)
+                ? await source.read(abort.signal, end, !!upload)
+                : undefined
             guard()
-            const decision = await verification.observe(source && !rows ? undefined : result, rows)
+            // Seal both sides. A late denial or replacement in the editor
+            // while the result tab was being read invalidates this pair.
+            if (rows && result && source?.valid()) {
+              const seal = await observeOwner()
+              guard()
+              if (
+                !seal ||
+                seal.documentId !== result.documentId ||
+                JSON.stringify([
+                  seal.acknowledgement,
+                  seal.uploadFacts,
+                  seal.verified,
+                  seal.issues,
+                  seal.ok,
+                  seal.code,
+                ]) !==
+                  JSON.stringify([
+                    result.acknowledgement,
+                    result.uploadFacts,
+                    result.verified,
+                    result.issues,
+                    result.ok,
+                    result.code,
+                  ])
+              ) {
+                verification.reset()
+                if (!seal && Date.now() >= end) return
+                diagnostic = undefined
+                window.recordIssues(loads, ['source_changed'])
+                return
+              }
+              result = seal
+              if (verification.confirming) {
+                const checked = await source.read(abort.signal, end, !!upload)
+                guard()
+                if (!checked || JSON.stringify(checked) !== JSON.stringify(rows)) {
+                  verification.reset()
+                  if (!checked && Date.now() >= end) return
+                  diagnostic = undefined
+                  window.recordIssues(loads, ['source_changed'])
+                  if (source.valid()) return
+                  rows = undefined
+                } else rows = checked
+              }
+            }
+            if (source && loads !== this.loads) {
+              verification.reset()
+              window.recordIssues(this.loads, ['source_changed'])
+              return
+            }
+            const decision = await verification.observe(result, rows)
+            reportEpoch = loads
+            diagnostic = decision ? undefined : verification.report
             guard()
+            if (upload && verification.issue && !source)
+              window.recordIssues(loads, [...new Set([...(result?.issues ?? []), verification.issue])])
             if (source) {
               if (!source.valid()) {
                 t.phase = 'running'
@@ -2650,7 +2892,24 @@ export class Driver {
                 reply = { ...this.status(), ...fail('stale'), issues: ['source_changed'] }
                 return
               }
-              if (result?.ok)
+              if (upload) {
+                if (
+                  verification.issue === 'resource_rejected' &&
+                  !upload.resourceRejected &&
+                  t.pendingUpload === upload &&
+                  upload.independentRequired
+                ) {
+                  upload.resourceRejected = true
+                  await this.save(false)
+                  guard()
+                }
+                window.recordIssues(loads, [
+                  ...new Set([
+                    ...(result?.issues ?? []),
+                    ...(verification.issue ? [verification.issue] : []),
+                  ]),
+                ])
+              } else if (result?.ok)
                 window.recordIssues(loads, [
                   result.acknowledgement ? 'public_row_missing' : 'publication_receipt_missing',
                 ])
@@ -2678,8 +2937,20 @@ export class Driver {
                   : undefined
             if (release) {
               const state = kind === 'failed' ? fail(decision.code) : { ok: true, outcome: kind }
-              await this.resolvePending(t, release, checkpoint('expect', state, t.lastOperation), guard)
+              const committed = await this.resolvePending(
+                t,
+                release,
+                checkpoint('expect', state, t.lastOperation),
+                guard,
+                source ? () => source.valid() && loads === this.loads : undefined,
+              )
               guard()
+              if (!committed) {
+                t.phase = 'running'
+                this.show(t)
+                reply = { ...this.status(), ...fail('stale'), issues: ['source_changed'] }
+                return
+              }
             }
             if (kind === 'failed') {
               if (release) this.baseline = undefined
@@ -2687,7 +2958,7 @@ export class Driver {
               this.show(t)
               if (!release) await this.save(false)
               guard()
-              reply = { ...this.status(), ...fail(decision.code) }
+              reply = { ...this.status(), ...report(true), ...fail(decision.code) }
               return
             }
             this.baseline = undefined
@@ -2701,6 +2972,7 @@ export class Driver {
             guard()
             reply = {
               ...this.status(),
+              ...report(true),
               ...(upload ? { selected: upload.count } : {}),
               ...baseline.mouse,
               code: 'ready',
@@ -2715,6 +2987,7 @@ export class Driver {
           } catch (e) {
             if (why(e) !== 'loading' && why(e) !== 'page_unavailable') throw e
             verification.reset()
+            if (Date.now() < end) diagnostic = undefined
             if (generation === this.fence && motionFor(t) !== 'loading') this.show(t, 'loading')
           }
         })
@@ -2729,7 +3002,7 @@ export class Driver {
       if (automatic) {
         t.phase = 'running'
         this.show(t)
-        return { ...fail('timeout'), issues: diagnostics() }
+        return { ...fail('timeout'), ...report(), issues: diagnostics() }
       }
       const snapshot = await this.inspect(
         t,
@@ -2746,6 +3019,7 @@ export class Driver {
       return {
         ...this.status(),
         ...baseline.mouse,
+        ...report(),
         ...(snapshot.page ? compact(snapshot.page) : { readError: snapshot.code }),
         ...fail('timeout'),
         ...(observedIssues?.length ? { issues: observedIssues } : {}),

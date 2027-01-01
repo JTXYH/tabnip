@@ -235,6 +235,8 @@ export interface Task {
   submittedVideos?: string[]
   submittedItems?: string[]
   submittedDrafts?: string[]
+  // Only task-scoped duplicate vetoes, never a grant or an upload receipt.
+  reconciledFiles?: string[]
   // Old sessions only set a flag and have no document-bound proof to resume.
   pendingUpload?:
     | true
@@ -243,6 +245,15 @@ export interface Task {
         documentId: string
         count: number
         completionRequired?: true
+        // A new independent check must still belong to the same control
+        // round and operation. Never save an account, filename or object ID.
+        round?: number
+        action?: string
+        streamDigest?: string
+        resourceDigest?: string
+        independentRequired?: true
+        resourceRejected?: true
+        resourceConflict?: true
         pinDraft?: string
         pinAssetDigest?: string
       }
@@ -316,6 +327,39 @@ export interface AttachmentReceipt {
   // A previously matched original and the current, different render share
   // one independently observed object ID. This is not transfer evidence.
   asset?: 'same_id'
+}
+// Structural facts for the current read only. No page contents or IDs are
+// stored for diagnostics, and none of these fields are verification inputs.
+export interface AttachmentCheck {
+  scope: 'document' | 'dialog' | 'selection' | 'ambiguous'
+  conflict?: 'dialog' | 'editor' | 'picker' | 'preview'
+  editors?: number
+  pickers?: number
+  previews?: number
+  selection?: 'retained' | 'cleared' | 'removed' | 'replaced' | 'changed'
+  owner?: 'same' | 'changed' | 'unavailable'
+  draft?: 'same' | 'new' | 'changed' | 'anonymous'
+  resource?: 'observed' | 'matched' | 'different' | 'same_id' | 'conflict'
+  video?: 'processing' | 'ready' | 'failed' | 'conflict' | 'unconfirmed'
+  meters?: number
+  independent?: number
+  playback?: number
+  unbound?: number
+  related?: number
+  quotas?: number
+  terminal?: number
+  blocked?: number
+  meter?: {
+    type: 'busy' | 'native' | 'value' | 'spinner'
+    location: 'attachment' | 'toolbar' | 'editor'
+    history: 'prior' | 'new' | 'untracked'
+    label: 'transfer' | 'other' | 'none'
+    value: 'complete' | 'incomplete' | 'unspecified'
+  }
+  otherMeters?: NonNullable<AttachmentCheck['meter']>[]
+  namedControls?: number
+  activity?: 'file' | 'notice' | 'label' | 'text'
+  receipts?: number
 }
 export interface PinReceipt {
   view: 'detail' | 'edit' | 'create'
@@ -401,6 +445,11 @@ export type PageIssue =
   | 'publication_receipt_missing'
   | 'public_row_missing'
   | 'source_changed'
+  | 'resource_missing'
+  | 'resource_conflict'
+  | 'resource_pending'
+  | 'resource_rejected'
+  | 'resource_row_missing'
   | 'focus_moved'
   | 'not_editable'
   | 'nested_editor'
@@ -433,6 +482,7 @@ export type PageIssue =
   | 'pin_pixels_unavailable'
 
 export interface Reply extends TagReceipt, MouseInput {
+  evidence?: import('./evidence.js').OperationEvidence
   // An explicit receipt for closing a page, never confirmation of a write.
   unresolved?: 'upload' | 'submission'
   issues?: PageIssue[]
@@ -456,6 +506,7 @@ export interface Reply extends TagReceipt, MouseInput {
   timing?: PinTiming
   media?: MediaInfo[]
   attachment?: AttachmentReceipt
+  attachmentCheck?: AttachmentCheck
   dispatched?: number[]
   unmatched?: Expectation
   seconds?: number

@@ -1,5 +1,14 @@
 import type { PageOutput, PublicationItem } from './page.js'
 import {
+  compareRecord,
+  submissionEvidence,
+  uploadEvidence,
+  type Resource,
+  type Truth,
+  type OperationEvidence,
+} from './evidence.js'
+import type { PageIssue } from './protocol.js'
+import {
   evidence,
   evidenceKind,
   matchingControls,
@@ -52,6 +61,34 @@ export function publicationDigest(task: Task, item: PublicationItem) {
   return taskDigest(task, JSON.stringify(['publication', task.origin, item.scope, item.kind, item.id]))
 }
 
+export async function resourceDigest(task: Task, item: Resource) {
+  const pending = task.pendingUpload
+  if (
+    !pending ||
+    pending === true ||
+    !pending.action ||
+    task.actions?.at(-1) !== pending.action ||
+    !['asset', 'file', 'video'].includes(item.kind) ||
+    (item.draft !== undefined && (typeof item.draft !== 'string' || !/^[\w-]{1,128}$/.test(item.draft)))
+  )
+    return
+  const digest = await publicationDigest(task, item)
+  if (!digest || task.pendingUpload !== pending) return
+  return taskDigest(
+    task,
+    JSON.stringify([
+      'selection',
+      pending.action,
+      pending.view,
+      pending.documentId,
+      pending.round,
+      pending.streamDigest,
+      digest,
+      item.draft,
+    ]),
+  )
+}
+
 type Observation = PageOutput & { documentId: string }
 type Decision =
   | { kind: 'ready' | 'saved' | 'attached' | 'uploaded' }
@@ -68,6 +105,7 @@ export class Verification {
     documentId: string
     kind:
       | 'public'
+      | 'resource'
       | 'refresh'
       | 'sameDraft'
       | 'rejected'
@@ -78,6 +116,9 @@ export class Verification {
       | 'account'
     identity?: string
   }
+  report?: OperationEvidence
+  issue?: PageIssue
+  private readonly round: number
   private readonly upload: Task['pendingUpload']
   private readonly submission: Task['pendingSubmission']
 
@@ -88,13 +129,17 @@ export class Verification {
     private readonly resume: boolean,
     private readonly checkSubmission: boolean,
     private readonly requireStable = false,
+    private readonly separate = false,
   ) {
+    this.round = task.round
     this.upload = task.pendingUpload
     this.submission = task.pendingSubmission
   }
 
   reset() {
     this.previous = undefined
+    this.report = undefined
+    this.issue = undefined
   }
 
   get confirming() {
@@ -102,16 +147,110 @@ export class Verification {
   }
 
   async observe(result?: Observation, source?: Observation): Promise<Decision | undefined> {
+    const decision = await this.decide(result, source)
+    if (
+      this.upload !== this.task.pendingUpload ||
+      this.submission !== this.task.pendingSubmission ||
+      this.round !== this.task.round
+    ) {
+      this.reset()
+      return
+    }
+    if (!result || !result.documentId) return
+    if (this.upload && this.upload !== true && !this.report) {
+      this.report = uploadEvidence(
+        result.documentId === this.documentId ? result.uploadFacts : undefined,
+        decision?.kind === 'failed' && decision.code === 'upload_failed'
+          ? 'upload_failed'
+          : decision?.kind === 'uploaded' || decision?.kind === 'attached'
+            ? decision.kind
+            : undefined,
+        'unknown',
+        result.issues,
+      )
+    }
+    if (this.checkSubmission && this.submission && this.submission !== true) {
+      const bound = !!this.submission.publication
+      const success = decision?.kind === 'submitted'
+      const row = success && ('publicRow' in decision || 'videoId' in decision)
+      const ack = result.acknowledgement
+      const match =
+        bound &&
+        ack &&
+        result.documentId === this.documentId &&
+        (await publicationDigest(this.task, ack)) === this.submission.publication
+      if (
+        this.submission !== this.task.pendingSubmission ||
+        this.upload !== this.task.pendingUpload ||
+        this.round !== this.task.round
+      ) {
+        this.reset()
+        return
+      }
+      const bad = decision?.kind === 'failed'
+      const acknowledged: Truth = bad
+        ? 'rejected'
+        : ack && !match
+          ? 'conflict'
+          : (match && result.ok && !result.code && !result.issues?.length) || (success && !row)
+            ? 'confirmed'
+            : 'unknown'
+      const record =
+        match && ack && source?.ok
+          ? compareRecord(ack, source.publicationRows, source.resultScope)
+          : 'unknown'
+      const visible: Truth = row
+        ? 'confirmed'
+        : bad
+          ? 'rejected'
+          : record === 'confirmed' || this.previous?.kind === 'public'
+            ? 'pending'
+            : record
+      this.report = submissionEvidence(
+        !!this.task.lastOperation?.dispatched?.length || success || !!match,
+        bound || 'studio' in this.submission,
+        acknowledged,
+        visible,
+        !!source,
+      )
+    }
+    return decision
+  }
+
+  private async decide(result?: Observation, source?: Observation): Promise<Decision | undefined> {
     const previous = this.previous
     this.reset()
     if (!result || !result.documentId) return
     const { task, expected, resume, upload, submission } = this
-    if (upload !== task.pendingUpload || submission !== task.pendingSubmission) return
+    if (
+      upload !== task.pendingUpload ||
+      submission !== task.pendingSubmission ||
+      this.round !== task.round
+    )
+      return
+    if (source && source.documentId === result.documentId) return
+    if (result.rebound !== undefined && (result.rebound !== true || !upload)) return
     if (result.pinObject && !upload) return
+    if (
+      result.rowScope !== undefined &&
+      (!this.checkSubmission || upload || result.acknowledgement || source)
+    )
+      return
     const changed = result.documentId !== this.documentId
     const studioEvidence = result.studioPublic || result.studioFailed || result.studioRefresh
-    if ((result.acknowledgement || result.publicRows || source) && (!this.checkSubmission || upload))
+    if (
+      (result.acknowledgement || result.publicRows || (source && !upload)) &&
+      (!this.checkSubmission || upload)
+    )
       return
+    if (
+      result.resourceRows ||
+      result.publicationRows ||
+      (source?.resourceRows && !upload) ||
+      (source?.publicationRows && upload)
+    )
+      return
+    if (this.separate && !source && !upload) return
     const consecutive = (kind: NonNullable<typeof this.previous>['kind'], identity?: string) => {
       if (
         previous?.documentId === result.documentId &&
@@ -135,6 +274,131 @@ export class Verification {
         result.sameDraft
       )
         return
+      const facts = result.uploadFacts
+      if (
+        upload.resourceConflict ||
+        (facts &&
+          (facts.owner === 'changed' ||
+            facts.localSource === 'conflict' ||
+            facts.attachment === 'conflict' ||
+            facts.reportedReady === 'conflict'))
+      ) {
+        this.issue = 'resource_conflict'
+        this.report = uploadEvidence(facts, undefined, 'conflict', result.issues)
+        return
+      }
+      if (upload.resourceRejected) {
+        // A bound rejection and a later positive observation are contrary
+        // evidence. Do not silently turn either one into permission to retry.
+        this.issue = 'resource_rejected'
+        this.report = uploadEvidence(facts, undefined, 'rejected', result.issues)
+        return
+      }
+      if (!this.separate && !source && upload.independentRequired) {
+        this.issue = 'resource_row_missing'
+        return
+      }
+      if (this.separate || source) {
+        // The independent route is a distinct contract. It cannot fall
+        // through to the less specific one-page verifier on a missed read.
+        const item = facts?.resource
+        this.issue = 'resource_missing'
+        if (
+          !resume ||
+          changed ||
+          upload.count !== 1 ||
+          upload.round !== task.round ||
+          !Number.isSafeInteger(upload.round) ||
+          !upload.streamDigest ||
+          !/^[a-f0-9]{64}$/.test(upload.streamDigest) ||
+          upload.pinDraft ||
+          upload.pinAssetDigest ||
+          !item ||
+          !upload.resourceDigest ||
+          result.pinObject ||
+          result.pinDraft ||
+          result.urls ||
+          result.sameDraft ||
+          !result.ok ||
+          result.code ||
+          (result.verified && result.verified !== 'uploaded' && result.verified !== 'attached') ||
+          (upload.completionRequired && result.verified !== 'uploaded' && !facts.requestedReceipt)
+        )
+          return
+        const key = await resourceDigest(task, item)
+        if (key !== upload.resourceDigest || upload !== task.pendingUpload || task.pendingSubmission) {
+          this.issue = 'resource_conflict'
+          return
+        }
+        this.issue = 'resource_row_missing'
+        if (
+          !source?.documentId ||
+          !source.ok ||
+          source.code ||
+          source.verified ||
+          source.issues?.length ||
+          source.acknowledgement ||
+          source.publicRows ||
+          source.studioPublic ||
+          source.studioFailed ||
+          source.studioRefresh ||
+          source.rebound ||
+          source.urls ||
+          source.sameDraft ||
+          source.pinObject ||
+          source.uploadFacts ||
+          !source.resultScope
+        )
+          return
+        const record = compareRecord(item, source.resourceRows, source.resultScope)
+        // Only the named independent path can supply an otherwise missing
+        // receipt. Every other warning remains a veto, including a live meter.
+        const blocks = result.issues?.filter((issue) => issue !== 'upload_unconfirmed')
+        const review = uploadEvidence(facts, undefined, record, blocks)
+        const stable =
+          review.processed === 'confirmed' &&
+          consecutive(
+            'resource',
+            JSON.stringify([
+              key,
+              source.documentId,
+              facts.binding,
+              facts.representation,
+              facts.submitEnabled,
+              facts.requestedReceipt,
+            ]),
+          )
+        this.report = stable
+          ? review
+          : uploadEvidence(facts, undefined, record === 'confirmed' ? 'pending' : record, blocks)
+        if (!stable) {
+          if (record === 'conflict') this.issue = 'resource_conflict'
+          else if (record === 'rejected') this.issue = 'resource_rejected'
+          else if (record !== 'unknown') this.issue = 'resource_pending'
+          return
+        }
+        this.issue = undefined
+        return { kind: 'uploaded' }
+      }
+      if (facts?.reportedReady === 'rejected' && result.code !== 'upload_failed') return
+      if (result.rebound) {
+        if (
+          resume &&
+          !changed &&
+          upload.count === 1 &&
+          result.ok &&
+          !result.code &&
+          !result.issues?.length &&
+          !result.pinObject &&
+          !result.pinDraft &&
+          !upload.pinDraft &&
+          !upload.pinAssetDigest &&
+          result.verified === 'uploaded' &&
+          consecutive('uploaded', 'replacement')
+        )
+          return { kind: 'uploaded' }
+        return
+      }
       // A saved Pin is the only selection we can identify across documents.
       if (changed) {
         if (
@@ -214,6 +478,9 @@ export class Verification {
           result.sameDraft ||
           result.issues?.length ||
           !list.documentId ||
+          (source?.resultScope !== undefined && source.resultScope !== item.scope) ||
+          (source?.publicationRows !== undefined &&
+            compareRecord(item, source.publicationRows, source.resultScope) !== 'confirmed') ||
           !list.ok ||
           list.code ||
           list.verified ||
@@ -223,6 +490,8 @@ export class Verification {
           list.studioFailed ||
           list.studioRefresh ||
           list.studioPublic ||
+          list.rebound !== undefined ||
+          list.rowScope !== undefined ||
           (source && (result.publicRows || source.acknowledgement)) ||
           !Array.isArray(list.publicRows) ||
           (await publicationDigest(task, item)) !== submission.publication ||
@@ -286,6 +555,12 @@ export class Verification {
         result.verified ||
         result.urls ||
         result.sameDraft ||
+        (result.issues?.length &&
+          !(
+            result.studioRefresh &&
+            result.issues.length === 1 &&
+            result.issues[0] === 'public_row_missing'
+          )) ||
         task.origin !== studioOrigin
       )
         return
@@ -294,8 +569,23 @@ export class Verification {
       const refresh = result.studioRefresh
       for (const id of new Set([...published, ...failed, ...(refresh ? [refresh] : [])])) {
         if (!videoIdPattern.test(id) || (await taskDigest(task, id)) !== submission.studio) continue
-        if (Number(published.includes(id)) + Number(failed.includes(id)) + Number(refresh === id) !== 1)
+        if (
+          published.filter((entry) => entry === id).length +
+            failed.filter((entry) => entry === id).length +
+            Number(refresh === id) !==
+          1
+        )
           return
+        // The platform-specific list must prove the same account and
+        // workspace as a cross-panel check, even after a document reload.
+        if (
+          submission.publication &&
+          (!result.rowScope ||
+            (await publicationDigest(task, { scope: result.rowScope, kind: 'video', id })) !==
+              submission.publication)
+        )
+          return
+        if (submission !== task.pendingSubmission || task.pendingUpload) return
         if (failed.includes(id)) return { kind: 'failed', code: 'submission_failed' }
         const kind = refresh === id ? 'refresh' : 'public'
         if (kind === 'refresh' && (changed || submission.refreshed || !task.interact)) return

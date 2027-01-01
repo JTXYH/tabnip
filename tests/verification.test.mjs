@@ -67,6 +67,72 @@ async function studio() {
 const start = (task) =>
   new Verification(task, original.documentId, undefined, true, !!task.pendingSubmission)
 
+test('a replacement picker needs two uninterrupted observations of its own one-file operation', async () => {
+  const task = { origin: site, pendingUpload: { ...upload } }
+  const proof = { ...observation, verified: 'uploaded', rebound: true }
+  for (const gap of [
+    undefined,
+    { ...proof, documentId: 'new' },
+    { ...proof, issues: ['upload_busy'] },
+    { ...proof, verified: 'attached' },
+    { ...proof, rebound: 'yes' },
+    { ...proof, rowScope: 'owner' },
+    { ...proof, pinDraft: 'foreign' },
+    { ...proof, rebound: undefined },
+  ]) {
+    const gate = new Verification(task, 'page', undefined, true, false, true)
+    assert.equal(await gate.observe(proof), undefined)
+    assert.equal(await gate.observe(gap), undefined)
+    assert.equal(await gate.observe(proof), undefined)
+    assert.deepEqual(await gate.observe(proof), { kind: 'uploaded' })
+  }
+  for (const [resume, count] of [
+    [false, 1],
+    [true, 2],
+  ]) {
+    const gate = new Verification(
+      { origin: site, pendingUpload: { ...upload, count } },
+      'page',
+      undefined,
+      resume,
+      false,
+    )
+    assert.equal(await gate.observe(proof), undefined)
+    assert.equal(await gate.observe(proof), undefined)
+  }
+})
+
+test('a bound video list requires the original owner and an unambiguous row after refresh', async () => {
+  const task = await studio()
+  task.pendingSubmission.publication = await publicationDigest(task, {
+    kind: 'video',
+    scope: 'owner',
+    id: video,
+  })
+  const row = { ...visible, documentId: 'next', rowScope: 'owner' }
+  for (const gap of [
+    { ...row, rowScope: 'other' },
+    { ...row, rowScope: undefined },
+    { ...row, issues: ['public_row_missing'] },
+    { ...row, studioPublic: [video, video] },
+    { ...row, studioFailed: [video] },
+    { ...row, studioPublic: [other] },
+  ]) {
+    const gate = start(task)
+    assert.equal(await gate.observe(row), undefined)
+    assert.equal(await gate.observe(gap), undefined)
+    assert.equal(await gate.observe(row), undefined)
+    assert.deepEqual(await gate.observe(row), { kind: 'submitted', videoId: video })
+  }
+  const check = start(task)
+  const pending = { ...stale, rowScope: 'owner', issues: ['public_row_missing'] }
+  assert.equal(await check.observe(pending), undefined)
+  assert.deepEqual(await check.observe(pending), { kind: 'refresh', videoId: video })
+  task.pendingSubmission.refreshed = true
+  assert.equal(await check.observe(pending), undefined)
+  assert.equal(await check.observe(pending), undefined)
+})
+
 test('every interrupted pair of observations needs a fresh complete pair in the same document', async () => {
   const drafts = { origin: site, pendingSubmission: publisher }
   const youtube = await studio()

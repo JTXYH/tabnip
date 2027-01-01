@@ -1,7 +1,9 @@
+import type { Resource, ResourceRow, UploadFacts } from './evidence.js'
 import type { PrepareUpload, UploadChunk } from './upload.js'
 import type { InputShield } from './strip.js'
 import type {
   Action,
+  AttachmentCheck,
   AttachmentReceipt,
   Box,
   Control,
@@ -26,7 +28,9 @@ export type ImageSample = { w: number; h: number; digest: string }
 // Internal row identities. Never accepted as task arguments or as a URL.
 export type PublicationItem = { id: string; kind: string; scope: string }
 export interface PageInput {
-  publication?: 'receipt' | 'rows'
+  publication?: 'receipt' | 'rows' | 'bound'
+  observeUpload?: true
+  resourceRows?: true
   sample?: true
   watch?: boolean
   checkEffect?: EffectWatch
@@ -75,7 +79,13 @@ export interface PageOutput extends TagReceipt, MouseInput {
   binding?: PublicationItem
   acknowledgement?: PublicationItem
   publicRows?: PublicationItem[]
+  publicationRows?: ResourceRow[]
+  resourceRows?: ResourceRow[]
+  resultScope?: string
+  uploadFacts?: UploadFacts
+  rowScope?: string
   attachment?: AttachmentReceipt
+  attachmentCheck?: AttachmentCheck
   // For local comparison only. Never forwarded to a CLI or page.
   sample?: ImageSample
   assetKey?: string
@@ -120,6 +130,7 @@ export interface PageOutput extends TagReceipt, MouseInput {
   terminalFrame?: TerminalFrame
   verified?: 'account' | 'submitted' | 'saved' | 'uploaded' | 'attached'
   localIdentity?: true
+  rebound?: true
   currentUrl?: string
   pin?: PinReceipt
   // Internal, bound to a single selection. Never forwarded to the CLI.
@@ -276,17 +287,45 @@ export function execute(
     keys: Set<string>
     recovered?: true
     previousCompletionGone?: true
+    scope?: string
+    priorObjects?: Set<string>
+    opened?: WeakRef<HTMLElement>
+    replacement?: { key: string; context: Proof }
+    events?: AbortController
     video: boolean
     audio?: boolean
     file?: { name: string; size: number }
     mediaKey?: string
     mediaNode?: WeakRef<HTMLMediaElement>
+    meter?: {
+      node: WeakRef<HTMLElement>
+      group: WeakRef<Element>
+      player: WeakRef<HTMLMediaElement>
+      max: string
+    }
     fileObject?: string
+    resource?: Resource
+    resourceConflict?: true
+    assigned?: Resource
     videoName?: string
     sawVideoName?: true
     studioObject?: string
     studioConfirmed?: string
     imageName?: string
+    renewed?: WeakRef<HTMLInputElement>
+    shell?: HTMLElement
+    mixedPicker?: true
+    initialRoot?: HTMLElement
+    priorDrafts?: Set<string>
+    photoDraft?: {
+      root: HTMLElement
+      id: string
+      href: string
+      resource?: string
+      exact?: ImageBinding
+      stable?: true
+      conflict?: true
+    }
     pinObject?: string
     originalImage?: ReturnType<typeof imageIdentity>
     identifiedImage?: ImageBinding
@@ -344,7 +383,7 @@ export function execute(
     __tabnipProof?: Proof
     __tabnipSubmission?: SubmissionProof
     __tabnipSubmitted?: WeakMap<Element, { href: string; signature: string }>
-    __tabnipStudio?: { view: string; href: string; id: string }
+    __tabnipStudio?: { view: string; href: string; id: string; scope?: string }
     __tabnipUpload?: UploadProof
     __tabnipPinSelection?: { view: string; account?: string }
     __tabnipDraft?: {
@@ -2206,7 +2245,21 @@ export function execute(
   // when its actual textbox is the Pin description. Classify the control
   // by its own name or field marker, then check only its editor subtree.
   // A separate discussion, recommendation or search region never qualifies.
+  // A side panel is independent only when it owns another editor. Never
+  // drop a status merely because the current attachment uses a landmark.
+  function separateDraftPanel(el: HTMLElement, root: HTMLElement) {
+    const pane = closest(el, '[role="complementary"],[role="navigation"]')
+    if (
+      !pane ||
+      inside(pane, root) ||
+      closest(pane, 'figure,[data-asset-id],[data-file-id],[data-file-name]')
+    )
+      return false
+    const owner = closest(el, '[data-draft-id],form,[role="form"]')
+    return !!owner && inside(pane, owner)
+  }
   function inPinEditor(el: HTMLElement, root: HTMLElement, specific: boolean) {
+    if (separateDraftPanel(el, root)) return false
     let node: Element | null = el
     while (node && node !== root) {
       if (
@@ -2681,7 +2734,13 @@ export function execute(
     let text = ''
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const parent = n.parentElement
-      if (!parent || parent.closest('a[href],' + omitEvidence) || !present(parent)) continue
+      if (
+        !parent ||
+        parent.closest('a[href],' + omitEvidence) ||
+        separateDraftPanel(parent, el) ||
+        !present(parent)
+      )
+        continue
       text += n.nodeValue
     }
     return lineText(text)
@@ -2726,6 +2785,17 @@ export function execute(
   }
 
   type EditorQuery = (selector: string) => HTMLElement[]
+  // Attachment discovery excludes editable content. Text quota checks need
+  // the field itself, so use the original editor boundary on both paths.
+  function uploadQuery(proof: Proof): EditorQuery {
+    const pane = proof.composer ?? proof.draft ?? proof.dialog ?? proof.form
+    const root = pane instanceof HTMLElement ? pane : document.body
+    return (selector) => {
+      const found = findControls(root, selector)
+      if (root.matches(selector)) found.unshift(root)
+      return found.filter((el) => sameEditor(el, proof))
+    }
+  }
   // Keep existing markup hints as fallbacks. An inner file row takes
   // precedence over a shared toolbar wrapping several attachments.
   const mediaRegions =
@@ -2748,6 +2818,8 @@ export function execute(
   }
   const mediaMeters = 'progress,[role="progressbar"],[aria-busy="true"]'
   const transferWords = /upload|process|transfer|上传|上傳|处理|處理/iu
+  const processingComplete =
+    /^(?:processing (?:complete|finished)|processed|处理完成|處理完成|处理完毕|處理完畢)[.!。！]?$/iu
   // A search or a selector can update independently of a file in the
   // same editor. Only discard its own meter when the control, its linked
   // results and any reverse references are all disjoint from media.
@@ -2862,22 +2934,455 @@ export function execute(
     )
   }
 
+  // Some composers expose their text budget as an unnamed progressbar.
+  // Only identify it before selection, with the exact same field, DOM
+  // placement, range and count on subsequent reads. A percentage alone
+  // cannot identify a quota. It must also agree with a declared text limit
+  // and an independent remaining-character counter in the same toolbar.
+  type Quota = {
+    field: HTMLElement
+    parent: Element | null
+    count: number
+    limit: number
+    remaining?: HTMLElement
+    length: number
+  }
+  function textQuota(el: HTMLElement, scoped: EditorQuery): Quota | undefined {
+    if (
+      !el.matches('[role="progressbar"][aria-valuenow][aria-valuemax]') ||
+      el.matches(
+        'progress,[aria-valuetext],[aria-labelledby],[aria-describedby],[aria-details],[aria-owns],[aria-controls]',
+      ) ||
+      controlLabel(el) ||
+      el.textContent.trim() ||
+      el.title ||
+      el.hasAttribute('aria-label') ||
+      closest(el, attachmentGroups + ',[data-file-id],[aria-busy="true"]') ||
+      el.querySelector('video,audio,img,canvas,input,[aria-busy="true"]') ||
+      !/^(?:0|[1-9]\d*)$/.test(el.getAttribute('aria-valuenow')!) ||
+      !/^[1-9]\d*$/.test(el.getAttribute('aria-valuemax')!) ||
+      (el.hasAttribute('aria-valuemin') && el.getAttribute('aria-valuemin') !== '0')
+    )
+      return
+    const count = Number(el.getAttribute('aria-valuenow'))
+    const limit = Number(el.getAttribute('aria-valuemax'))
+    if (!Number.isSafeInteger(limit) || limit < 100 || count > limit) return
+    const texts = scoped('textarea,input[type="text"],[role="textbox"],' + editor).filter(
+      (node) => shown(node) && !closest(node, 'article,aside,nav,[role="search"],[aria-busy="true"]'),
+    )
+    const fields = texts.filter((node) => !texts.some((other) => other !== node && inside(node, other)))
+    const field = fields[0]
+    if (!field || fields.length !== 1 || !sameEditor(el, contextOf(field))) return
+    const native = field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement
+    if (!native && !field.matches(editor)) return
+    const value = native ? field.value : (field.innerText ?? field.textContent)
+    let remaining: HTMLElement | undefined
+    if (limit === 100) {
+      const bar = closest(el, '[role="toolbar"]')
+      if (
+        !native ||
+        field.maxLength <= 0 ||
+        !(bar instanceof HTMLElement) ||
+        bar.querySelector('video,audio,canvas,[data-asset-id],[data-file-id],[aria-busy="true"]') ||
+        bar.querySelectorAll(mediaMeters).length !== 1 ||
+        Math.round((value.length * 100) / field.maxLength) !== count
+      )
+        return
+      const counters = findControls(bar, 'output,[role="status"]').filter(shown)
+      remaining = counters[0]
+      if (
+        counters.length !== 1 ||
+        !remaining ||
+        remaining.contains(el) ||
+        remaining.textContent.trim() !== String(field.maxLength - value.length) ||
+        transferWords.test(controlLabel(remaining))
+      )
+        return
+    } else if (
+      (native && field.maxLength > 0 && field.maxLength !== limit) ||
+      (value.length !== count && Array.from(value).length !== count)
+    )
+      return
+    if (linkedMeter(el, el.getRootNode() as Document | ShadowRoot)) return
+    return {
+      field,
+      parent: el.parentElement,
+      count,
+      limit: remaining && native ? field.maxLength : limit,
+      remaining,
+      length: value.length,
+    }
+  }
+  function linkedMeter(el: HTMLElement, tree: Document | ShadowRoot) {
+    if (!el.id) return false
+    const relations = [
+      'aria-controls',
+      'aria-owns',
+      'aria-describedby',
+      'aria-details',
+      'aria-labelledby',
+    ]
+    return (
+      Array.from(tree.querySelectorAll('[id]')).some((node) => node !== el && node.id === el.id) ||
+      Array.from(tree.querySelectorAll(relations.map((a) => '[' + a + ']').join(','))).some((owner) =>
+        relations.some((a) => owner.getAttribute(a)?.split(/\s+/).includes(el.id)),
+      )
+    )
+  }
+  function selectionQuota(el: HTMLElement, proof: UploadProof | undefined): boolean {
+    const prior = proof?.before.quotas?.get(el)
+    if (
+      !proof ||
+      !prior ||
+      proof.href !== location.href ||
+      !sameEditor(el, proof) ||
+      proof.draftId !== (proof.draft?.getAttribute('data-draft-id') ?? null) ||
+      proof.before.account !== activeOwner()
+    )
+      return false
+    const now = textQuota(el, uploadQuery(proof))
+    return (
+      !!now &&
+      prior.field === now.field &&
+      prior.parent === now.parent &&
+      prior.remaining === now.remaining &&
+      prior.length === now.length &&
+      prior.limit === now.limit &&
+      prior.count === now.count
+    )
+  }
+
+  // aria-controls alone can point at the upload itself. Require a unique,
+  // visible target and an independently checkable unit and range. Never
+  // infer a playback position from a percentage or a pre-existing bar.
+  function meterTarget(meter: HTMLElement) {
+    if (
+      !meter.matches('[role="progressbar"][aria-controls][aria-valuenow][aria-valuemax]') ||
+      meter.matches('progress,[aria-owns],[aria-describedby],[aria-details],[aria-labelledby]') ||
+      closest(meter, '[aria-busy="true"]') ||
+      (meter.hasAttribute('aria-valuemin') && meter.getAttribute('aria-valuemin') !== '0') ||
+      transferWords.test(
+        [controlLabel(meter), meter.textContent, meter.title, meter.getAttribute('aria-valuetext')].join(
+          ' ',
+        ),
+      )
+    )
+      return
+    const tree = meter.getRootNode() as Document | ShadowRoot
+    const id = meter.getAttribute('aria-controls')
+    if (!id || /\s/u.test(id) || linkedMeter(meter, tree)) return
+    const target = tree.getElementById(id)
+    if (
+      !(target instanceof HTMLElement) ||
+      !visible(target, hidden) ||
+      !sameEditor(meter, contextOf(target)) ||
+      Array.from(tree.querySelectorAll('[id]')).filter((node) => node.id === id).length !== 1 ||
+      closest(target, '[aria-busy="true"],[inert],article,aside,nav') ||
+      meter.contains(target) ||
+      target.contains(meter)
+    )
+      return
+    const value = meter.getAttribute('aria-valuenow')!
+    const max = meter.getAttribute('aria-valuemax')!
+    if (
+      !/^\d+(?:\.\d+)?$/.test(value) ||
+      !/^\d+(?:\.\d+)?$/.test(max) ||
+      !Number.isFinite(+max) ||
+      +max <= 0 ||
+      +value > +max
+    )
+      return
+    if (
+      (target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLInputElement && target.type === 'text')) &&
+      !closest(meter, attachmentGroups + ', [data-file-id]') &&
+      !closest(target, attachmentGroups) &&
+      target.maxLength > 0 &&
+      target.maxLength === +max &&
+      target.value.length === +value &&
+      !meter.hasAttribute('aria-valuetext') &&
+      (!controlLabel(meter) || textMeter.test(controlLabel(meter)))
+    )
+      return { kind: 'text' as const, target, value, max, parent: meter.parentElement }
+    if (
+      !(target instanceof HTMLMediaElement) ||
+      target.error ||
+      !Number.isFinite(target.duration) ||
+      target.duration <= 0 ||
+      target.readyState < HTMLMediaElement.HAVE_METADATA ||
+      !attachmentGroup(target) ||
+      attachmentGroup(target) !== attachmentGroup(meter)
+    )
+      return
+    // A clock readout plus matching native seconds is positive evidence of
+    // playback. Reject a ratio, a stale association or another media group.
+    const clock = /^(\d+):([0-5]\d)\s*\/\s*(\d+):([0-5]\d)$/.exec(
+      meter.getAttribute('aria-valuetext') ?? '',
+    )
+    if (
+      !clock ||
+      +clock[1]! * 60 + +clock[2]! !== Math.floor(target.currentTime) ||
+      +clock[3]! * 60 + +clock[4]! !== Math.floor(target.duration) ||
+      Math.abs(+value - target.currentTime) > 0.1 ||
+      Math.abs(+max - target.duration) > 0.1
+    )
+      return
+    return { kind: 'playback' as const, target, value, max, parent: meter.parentElement }
+  }
+
+  function linkedIndicator(el: HTMLElement, proof?: UploadProof) {
+    if (
+      !proof ||
+      proof.href !== location.href ||
+      !sameEditor(el, proof) ||
+      proof.draftId !== (proof.draft?.getAttribute('data-draft-id') ?? null) ||
+      proof.before.account !== activeOwner() ||
+      !selectedFiles(proof)
+    )
+      return
+    const now = meterTarget(el)
+    if (!now) return
+    if (now.kind === 'text') {
+      const prior = proof.before.targets?.get(el)
+      if (
+        prior?.kind === 'text' &&
+        prior.target === now.target &&
+        prior.value === now.value &&
+        prior.max === now.max &&
+        prior.parent === now.parent
+      )
+        return now.kind
+    } else if (proof.videoName && !proof.before.videos) {
+      const clip = mediaSignals(proof, proof.videoName, false)
+      if (
+        clip?.fileLabel &&
+        clip.files === 1 &&
+        clip.ready === 1 &&
+        !clip.failed &&
+        !clip.processing &&
+        !clip.mismatch &&
+        attachmentGroup(clip.fileLabel) === attachmentGroup(now.target) &&
+        uploadQuery(proof)('video,audio').filter((node) => visible(node, hidden)).length === 1
+      )
+        return now.kind
+    }
+    return
+  }
+
+  // Remember an anonymous file meter only while this exact file is
+  // processing. A subsequent value of 100 on a different bar, player or
+  // attachment (or without a named terminal state) proves nothing.
+  function followMeter(proof: UploadProof, now: ReturnType<typeof uploadSignals>) {
+    const { clip, preview } = now
+    if (
+      !preview ||
+      !clip?.fileLabel ||
+      !clip.namedProcessing ||
+      clip.files !== 1 ||
+      clip.failed ||
+      clip.mismatch ||
+      clip.ready ||
+      now.failed ||
+      now.conflict ||
+      now.remove !== 1 ||
+      now.videos !== 1 ||
+      proof.before.remove ||
+      proof.meter ||
+      proof.mediaNode?.deref() !== preview
+    )
+      return
+    const group = attachmentGroup(preview)
+    if (
+      !(group instanceof HTMLElement) ||
+      group !== attachmentGroup(clip.fileLabel) ||
+      group.querySelector('textarea,input[type="file"],[role="textbox"],' + editor)
+    )
+      return
+    const bars = findControls(group, mediaMeters).filter(shown)
+    const bar = bars[0]
+    if (
+      bars.length !== 1 ||
+      !bar ||
+      proof.before.meters?.has(bar) ||
+      attachmentGroup(bar) !== group ||
+      !plainMeter(bar) ||
+      linkedMeter(bar, bar.getRootNode() as Document | ShadowRoot) ||
+      bar.hasAttribute('aria-labelledby') ||
+      bar.hasAttribute('aria-valuetext')
+    )
+      return
+    const max = bar.getAttribute('aria-valuemax')
+    const value = bar.getAttribute('aria-valuenow')
+    if (
+      !max ||
+      !value ||
+      !/^[1-9]\d*$/.test(max) ||
+      !Number.isSafeInteger(Number(max)) ||
+      !/^(?:0|[1-9]\d*)$/.test(value) ||
+      Number(value) >= Number(max)
+    )
+      return
+    proof.meter = {
+      node: new WeakRef(bar),
+      group: new WeakRef(group),
+      player: new WeakRef(preview),
+      max,
+    }
+  }
+
+  function plainMeter(el: HTMLElement) {
+    return (
+      el.matches('[role="progressbar"]') &&
+      !el.matches(
+        'progress,[aria-controls],[aria-owns],[aria-describedby],[aria-details],[aria-label]',
+      ) &&
+      !closest(el, '[aria-busy="true"]') &&
+      !el.textContent.trim() &&
+      !el.title &&
+      (!el.hasAttribute('aria-valuemin') || el.getAttribute('aria-valuemin') === '0')
+    )
+  }
+
+  function terminalMeter(el: HTMLElement, proof?: UploadProof): boolean {
+    if (
+      !proof?.videoName ||
+      proof.imageName ||
+      proof.before.videos ||
+      proof.before.clip?.files ||
+      proof.before.clip?.mismatch ||
+      proof.before.account !== activeOwner() ||
+      proof.href !== location.href ||
+      !sameEditor(el, proof) ||
+      !selectedFiles(proof) ||
+      !plainMeter(el) ||
+      !/^(?:100%)?$/u.test(el.getAttribute('aria-valuetext') ?? '')
+    )
+      return false
+    const max = el.getAttribute('aria-valuemax')
+    const group = attachmentGroup(el)
+    if (
+      !group ||
+      !max ||
+      !/^[1-9]\d*$/.test(max) ||
+      !Number.isSafeInteger(Number(max)) ||
+      max !== el.getAttribute('aria-valuenow')
+    )
+      return false
+    const clip = mediaSignals(proof, proof.videoName, false)
+    if (
+      !clip?.fileLabel ||
+      clip.ready !== 1 ||
+      clip.files !== 1 ||
+      clip.failed ||
+      clip.processing ||
+      clip.mismatch ||
+      attachmentGroup(clip.fileLabel) !== group
+    )
+      return false
+    const players = uploadQuery(proof)('video,audio').filter((node) => visible(node, hidden))
+    const player = players[0]
+    if (
+      players.length !== 1 ||
+      !(player instanceof HTMLMediaElement) ||
+      player.error ||
+      player.readyState < HTMLMediaElement.HAVE_METADATA ||
+      attachmentGroup(player) !== group
+    )
+      return false
+    const label = el.getAttribute('aria-labelledby')
+    const tree = el.getRootNode() as Document | ShadowRoot
+    if (label === null) {
+      const prior = proof.meter
+      return (
+        !!prior &&
+        prior.node.deref() === el &&
+        prior.group.deref() === group &&
+        prior.player.deref() === player &&
+        prior.max === max &&
+        !linkedMeter(el, tree)
+      )
+    }
+    if (!label || /\s/u.test(label)) return false
+    const nodes = Array.from(tree.querySelectorAll('[id]')).filter((node) => node.id === label)
+    return nodes.length === 1 && nodes[0] === clip.fileLabel
+  }
+
   // A status line can outlive its progress bar. Unrelated names and
   // contradictory signals cannot be positive evidence for this selection.
   type Blocker = 'attachment_busy' | 'editor_busy' | 'transfer_active' | 'progress_unbound'
   const busyIssues = (reason: Blocker): PageIssue[] => ['upload_busy', reason]
-  function transferState(scoped: EditorQuery, messages: string[], name?: string) {
+  function transferState(
+    scoped: EditorQuery,
+    messages: string[],
+    name?: string,
+    proof?: UploadProof,
+    baseline?: WeakMap<HTMLElement, Quota>,
+    check?: AttachmentCheck,
+  ): { busy?: Blocker; failed: boolean; conflict: boolean; independent: number } {
     // Keep the reason separate from the veto. An unidentified progress bar
     // blocks completion but cannot establish that the file is transferring.
-    const meter = scoped(mediaMeters).find(transferMeter)
-    let busy: Blocker | undefined = meter
-      ? closest(meter, attachmentGroups)
-        ? 'attachment_busy'
-        : 'progress_unbound'
-      : undefined
+    let busy: Blocker | undefined
+    let independent = 0
+    for (const meter of scoped(mediaMeters)) {
+      if (check && shown(meter)) check.meters = (check.meters ?? 0) + 1
+      if (baseline?.has(meter) || !transferMeter(meter)) continue
+      const indicator = linkedIndicator(meter, proof)
+      if (indicator || selectionQuota(meter, proof)) {
+        independent++
+        if (check) {
+          check.independent = independent
+          if (indicator === 'playback') check.playback = (check.playback ?? 0) + 1
+          else check.quotas = (check.quotas ?? 0) + 1
+        }
+        continue
+      }
+      if (terminalMeter(meter, proof)) {
+        if (check) check.terminal = (check.terminal ?? 0) + 1
+        continue
+      }
+      if (check) {
+        check.blocked = (check.blocked ?? 0) + 1
+        const name = [controlLabel(meter), meter.title, meter.getAttribute('aria-valuetext')]
+          .join(' ')
+          .trim()
+        const native = meter.matches('progress')
+        const current = meter.getAttribute(native ? 'value' : 'aria-valuenow')
+        const end = meter.getAttribute(native ? 'max' : 'aria-valuemax') ?? (native ? '1' : null)
+        if (
+          meter.hasAttribute('aria-controls') ||
+          meter.hasAttribute('aria-labelledby') ||
+          closest(meter, attachmentGroups)
+        )
+          check.related = (check.related ?? 0) + 1
+        else check.unbound = (check.unbound ?? 0) + 1
+        const detail: NonNullable<AttachmentCheck['meter']> = {
+          type: meter.matches('[aria-busy="true"]')
+            ? 'busy'
+            : meter.matches('progress')
+              ? 'native'
+              : current !== null
+                ? 'value'
+                : 'spinner',
+          location: attachmentGroup(meter)
+            ? 'attachment'
+            : closest(meter, '[role="toolbar"]')
+              ? 'toolbar'
+              : 'editor',
+          history: !proof ? 'untracked' : proof.before.meters?.has(meter) ? 'prior' : 'new',
+          label: transferWords.test(name) ? 'transfer' : name ? 'other' : 'none',
+          value: current && end ? (current === end ? 'complete' : 'incomplete') : 'unspecified',
+        }
+        // Keep the first blocker for existing readers. Bound the extra
+        // detail even if a page has many recycled or nested progress bars.
+        if (!check.meter) check.meter = detail
+        else if ((check.otherMeters?.length ?? 0) < 7) (check.otherMeters ??= []).push(detail)
+      }
+      if (closest(meter, attachmentGroups)) busy = 'attachment_busy'
+      else busy ??= 'progress_unbound'
+    }
     let failed = false,
       conflict = false
-    const examine = (message: string, notice: boolean) => {
+    const examine = (message: string, notice: boolean, label = false) => {
       const named = /^(.+\.[^\s:：]+)\s*[:：]\s*(.+)$/u.exec(message)
       const state = named?.[2]?.trim() ?? message
       const moving =
@@ -2890,7 +3395,10 @@ export function execute(
         )
       if (named && name && named[1] !== name && (moving || error || uploadComplete.test(state)))
         conflict = true
-      if (moving) busy = 'transfer_active'
+      if (moving && !processingComplete.test(state)) {
+        busy = 'transfer_active'
+        if (check) check.activity ??= named ? 'file' : notice ? 'notice' : label ? 'label' : 'text'
+      }
       if (notice && !named) failed ||= error
       else conflict ||= error
     }
@@ -2910,9 +3418,9 @@ export function execute(
       )
         continue
       examine(text.trim(), false)
-      if (label) examine(label.trim(), false)
+      if (label) examine(label.trim(), false, true)
     }
-    return { busy, failed, conflict }
+    return { busy, failed, conflict, independent }
   }
 
   function paintsImage(layer: HTMLElement, img: HTMLImageElement, style: string) {
@@ -2954,13 +3462,30 @@ export function execute(
     /(?:\b(?:preview|attachment|uploaded (?:image|photo|file)|(?:image|photo) uploaded|media preview)\b|预览|預覽|附件|(?:上传|上傳)的(?:图|圖|文件|檔案))/iu
 
   function secondaryMedia(el: HTMLElement) {
-    if (
-      closest(
-        el,
-        '[aria-hidden="true"],[role="presentation"],[class~="avatar"],[class~="logo"],[data-thumbnail="true"]',
-      )
-    )
+    if (closest(el, '[aria-hidden="true"],[class~="avatar"],[class~="logo"],[data-thumbnail="true"]'))
       return true
+    // A named preview can own one rendered image whose child semantics
+    // were moved to the accessible button. Keep hidden/thumbnail nodes
+    // excluded. Detection supplies a candidate only, never a pixel match.
+    const presentation = closest(el, '[role="presentation"]')
+    if (presentation) {
+      const frame =
+        el.parentElement &&
+        closest(
+          el.parentElement,
+          'button[aria-label],[role="button"][aria-label],[role="img"][aria-label]',
+        )
+      if (
+        !(frame instanceof HTMLElement) ||
+        !inside(frame, presentation) ||
+        !shown(frame) ||
+        !shown(el) ||
+        !previewName.test(controlLabel(frame)) ||
+        !sameEditor(el, contextOf(frame)) ||
+        !(el instanceof HTMLImageElement || getComputedStyle(el).backgroundImage.includes('url('))
+      )
+        return true
+    }
     // Only ignore an actual numbered layer control, never another full
     // preview with the same pixels, filename or accessible description.
     const control = closest(el, 'button,[role="button"],[role="option"]')
@@ -3035,6 +3560,17 @@ export function execute(
         img.currentSrc || img.src,
       )
     return match?.[4]?.startsWith(match.slice(1, 4).join('')) ? match[4] : undefined
+  }
+
+  function singleImagePicker(picker: HTMLInputElement) {
+    return (
+      !picker.multiple &&
+      picker.accept
+        .split(',')
+        .every((type) =>
+          /^(?:image\/\*|(?:image\/|\.)(?:jpe?g|png|webp|gif|avif|heic))$/i.test(type.trim()),
+        )
+    )
   }
 
   // An image picker, alt text or an "Uploaded image" button alone is not
@@ -3271,14 +3807,7 @@ export function execute(
           (img instanceof HTMLImageElement && (!img.complete || (!img.currentSrc && !img.src)))),
       settling:
         asset.status === 'unknown' && !ambiguous && !decodedImage(img) && (saved || !!pair.length),
-      singleImage:
-        picker instanceof HTMLInputElement &&
-        !picker.multiple &&
-        picker.accept
-          .split(',')
-          .every((type) =>
-            /^(?:image\/\*|(?:image\/|\.)(?:jpe?g|png|webp|gif|avif|heic))$/i.test(type.trim()),
-          ),
+      singleImage: picker instanceof HTMLInputElement && singleImagePicker(picker),
       images: count,
       completed,
       occupied: !!(count || failed || completed || busy || mounting || ambiguous),
@@ -3563,23 +4092,106 @@ export function execute(
         actions.length ||
         controls.some(({ label }) => previewLabel(label))
       ),
+      namedControls: name
+        ? controls.filter(
+            ({ label }) =>
+              label.endsWith(name) &&
+              (matches(label, edit) || matches(label, remove) || previewLabel(label)),
+          ).length
+        : 0,
+      named:
+        unique &&
+        !!name &&
+        actions.every(({ label }) => label.endsWith(name)) &&
+        [img, layer?.frame, img?.parentElement].some((node) =>
+          [node?.getAttribute('alt'), node?.getAttribute('aria-label')].some(
+            (label) => !!label && label.includes(name) && previewLabel(label),
+          ),
+        ),
       photo:
         unique && img && (decodedImage(img) || layer) ? { node: img, layer, group: owner } : undefined,
     }
   }
 
-  // A design overlay is sometimes a non-modal dialog. When editors
-  // compete, only a focused, hit-tested dialog can own an observation.
-  function attachmentRoot() {
+  // A non-modal dialog can lose focus when it consumes its picker.
+  // The original selection is stronger than an unrelated background
+  // composer, but never overrides a different visible editing dialog.
+  function selectedDialog(el: HTMLElement, proof?: UploadProof) {
+    if (
+      !proof ||
+      !proof.file ||
+      proof.rejected ||
+      proof.before.pickers !== 1 ||
+      proof.dialog !== el ||
+      proof.href !== location.href ||
+      !el.isConnected ||
+      !shown(el) ||
+      proof.before.account === null ||
+      proof.before.account !== activeOwner() ||
+      (proof.scope && proof.scope !== publicationScope()) ||
+      !selectedFiles(proof) ||
+      (proof.picker.isConnected && !sameEditor(proof.picker, proof)) ||
+      (proof.form && !proof.form.isConnected) ||
+      (proof.draft &&
+        (!proof.draft.isConnected || proof.draftId !== proof.draft.getAttribute('data-draft-id')))
+    )
+      return false
+    const bounds = box(el)
+    return !!bounds && editableHit(el, bounds)
+  }
+  // A modal can be a structural wrapper around the actual dialog. Only
+  // narrow it along the original, empty chain. Sibling editors, text,
+  // progress or receipts must never be hidden by that choice.
+  function wrapsDialog(modal: HTMLElement, dialog: HTMLElement) {
+    for (let node = dialog; node !== modal;) {
+      const parent = node.parentElement
+      if (
+        !parent ||
+        parent.shadowRoot ||
+        parent.matches(
+          mediaMeters + ',' + notices + ',' + fileRow + ',[data-draft-id],form,[role="form"]',
+        ) ||
+        [...parent.childNodes].some(
+          (child) =>
+            child !== node &&
+            (child.nodeType === Node.ELEMENT_NODE ||
+              (child.nodeType === Node.TEXT_NODE && child.textContent?.trim())),
+        )
+      )
+        return false
+      node = parent
+    }
+    return true
+  }
+
+  function attachmentRoot(check?: AttachmentCheck) {
+    const proof = isolated.__tabnipUpload
     const modal = activeModal(document)
-    if (modal) return modal
+    if (proof?.shell) {
+      const selected = proof.dialog
+      if (
+        modal !== proof.shell ||
+        !(selected instanceof HTMLElement) ||
+        !wrapsDialog(modal, selected) ||
+        !selectedDialog(selected, proof)
+      )
+        return
+      if (check) check.scope = 'selection'
+      return selected
+    }
+    if (modal) {
+      if (check) check.scope = 'dialog'
+      return modal
+    }
     const dialogs = findControls(document.body, dialogSelector).filter(
       (el) =>
         shown(el) &&
-        (findControls(el, 'input[type="file"]').length ||
+        (el === proof?.dialog ||
+          findControls(el, 'input[type="file"]').length ||
           previewFrames((selector) => findControls(el, selector)).length),
     )
     if (!dialogs.length) return document.body
+    if (check) check.scope = 'dialog'
     let focus = document.activeElement
     while (focus?.shadowRoot?.activeElement) focus = focus.shadowRoot.activeElement
     const focused = focus && closest(focus, dialogSelector)
@@ -3597,21 +4209,32 @@ export function execute(
         (el.matches('input[type=file]') || shown(el)),
     )
     if (!outside) return only
+    if (selectedDialog(only, proof)) {
+      if (check) check.scope = 'selection'
+      return only
+    }
     return
   }
 
   // Inspect rendered attachment surfaces without following a URL or looking
   // behind the active dialog. This path cannot release an operation reservation.
-  function attachmentSurface(): {
+  function attachmentSurface(check?: AttachmentCheck): {
     receipt: AttachmentReceipt
     busy?: Blocker
     node?: HTMLImageElement | HTMLCanvasElement
     layer?: PreviewLayer
   } {
-    const root = attachmentRoot()
-    const ambiguous = { receipt: { status: 'ambiguous' } } as const
-    if (!root) return ambiguous
+    const root = attachmentRoot(check)
+    const ambiguous = (reason: AttachmentCheck['conflict']) => {
+      if (check) {
+        check.scope = 'ambiguous'
+        check.conflict = reason
+      }
+      return { receipt: { status: 'ambiguous' } } as const
+    }
+    if (!root) return ambiguous('dialog')
     const relevant = (node: HTMLElement) =>
+      !separateDraftPanel(node, root) &&
       !closest(
         node,
         'header,aside,nav,article,footer,a[href],[role="navigation"],[role="listbox"],[role="menu"],[role="option"],.xterm,' +
@@ -3632,8 +4255,26 @@ export function execute(
     )
     const editors = regions.filter((el) => !regions.some((other) => other !== el && inside(el, other)))
     const area = editors[0] ?? root
-    if (editors.length > 1 || pickers.length > 1 || (pickers.length === 1 && !inside(area, pickers[0]!)))
-      return ambiguous
+    const proof = isolated.__tabnipUpload
+    if (check) {
+      check.pickers = pickers.length
+      check.editors = editors.length
+      if (proof && !proof.picker.isConnected && pickers.length) check.selection = 'replaced'
+      if (proof) {
+        const draft = draftOf(area)?.getAttribute('data-draft-id') ?? null
+        check.draft =
+          proof.draftId === draft
+            ? draft
+              ? 'same'
+              : 'anonymous'
+            : !proof.draftId && draft && proof.priorDrafts && !proof.priorDrafts.has(draft)
+              ? 'new'
+              : 'changed'
+      }
+    }
+    if (editors.length > 1) return ambiguous('editor')
+    if (pickers.length > 1 || (pickers.length === 1 && !inside(area, pickers[0]!)))
+      return ambiguous('picker')
     const owner = pickers[0] && contextOf(pickers[0])
     const allowed = (el: HTMLElement) => relevant(el) && (!owner || sameEditor(el, owner))
     const query: EditorQuery = (selector) => findControls(area, selector).filter(allowed)
@@ -3648,12 +4289,51 @@ export function execute(
         !secondaryMedia(el),
     )
     const layers = backgroundLayers(frames, candidates, allowed)
-    if (candidates.length + layers.length > 1) return ambiguous
+    if (check) {
+      check.previews = candidates.length + layers.length
+      // An editor can expose controls before a decodable image. This is
+      // diagnostic only, and cannot make up for a missing preview.
+      if (
+        proof?.imageName &&
+        !check.previews &&
+        !proof.before.picture?.existing &&
+        check.owner !== 'changed' &&
+        check.draft !== 'changed' &&
+        check.selection !== 'changed' &&
+        (area === proof.dialog || area === proof.form || area === proof.draft || area === proof.composer)
+      ) {
+        const named = imageSignals(query, false, proof.imageName, []).namedControls
+        if (named) check.namedControls = named
+      }
+    }
+    if (candidates.length + layers.length > 1) return ambiguous('preview')
     const media = candidates[0]
+    const messages = query(notices).filter(shown).map(noticeText)
+    if (check) check.receipts = messages.filter((s) => uploadComplete.test(s)).length
     const busy = closest(area, '[aria-busy="true"]')
       ? 'editor_busy'
-      : transferState(query, query(notices).filter(shown).map(noticeText)).busy
-    if (busy) return { receipt: { status: 'busy' }, busy }
+      : transferState(query, messages, proof?.file?.name, proof, undefined, check).busy
+    if (busy) {
+      // A separate transfer indicator may remain visible while a preview is
+      // already decodable. Compare that preview without treating it as idle.
+      // Never sample through a busy container, or as part of a Pin check.
+      const layer = layers[0]
+      const node = layer?.node ?? media
+      if (
+        input.sample &&
+        node &&
+        (busy === 'transfer_active' || busy === 'progress_unbound') &&
+        !closest(node, '[aria-busy="true"]') &&
+        (layer || decodedImage(node))
+      ) {
+        return {
+          receipt: { status: 'busy', kind: layer ? 'background' : 'image' },
+          busy,
+          ...(layer ? { layer } : decodedImage(node) ? { node } : {}),
+        }
+      }
+      return { receipt: { status: 'busy' }, busy }
+    }
     if (layers.length)
       return { receipt: { status: 'unavailable', kind: 'background' }, layer: layers[0] }
     if (media instanceof HTMLImageElement)
@@ -3696,7 +4376,7 @@ export function execute(
       }
     }
     const outer = frames.filter((el) => !frames.some((other) => other !== el && inside(other, el)))
-    if (outer.length > 1) return ambiguous
+    if (outer.length > 1) return ambiguous('preview')
     if (outer.length) return { receipt: { status: 'unavailable', kind: 'control' } }
     if (pickers.some((el) => el instanceof HTMLInputElement && el.files?.length))
       return { receipt: { status: 'unavailable', kind: 'file' } }
@@ -3747,6 +4427,23 @@ export function execute(
     return a?.node === b?.node && a?.frame === b?.frame && a?.decoder === b?.decoder
   }
 
+  const objectKeys = '[data-asset-id],[data-file-id]'
+  function uniqueObject(key: Element) {
+    const value = key.getAttribute('data-asset-id') ?? key.getAttribute('data-file-id')
+    return (
+      !!value &&
+      validItem(value) &&
+      !(key.hasAttribute('data-asset-id') && key.hasAttribute('data-file-id')) &&
+      !(key.parentElement && closest(key.parentElement, objectKeys)) &&
+      !findControls(document.body, objectKeys).some(
+        (other) =>
+          other !== key &&
+          (other.getAttribute('data-asset-id') === value ||
+            other.getAttribute('data-file-id') === value),
+      )
+    )
+  }
+
   // A rendered derivative may no longer share the original pixels. Bind
   // only an explicit object in a uniquely identified draft and account.
   // Never use the image URL, filename or a page-provided "match" flag.
@@ -3763,28 +4460,12 @@ export function execute(
       ).length !== 1
     )
       return
-    const key = closest(node, '[data-asset-id],[data-file-id]')
+    const key = closest(node, objectKeys)
     let asset: string | undefined
     if (key) {
-      if (
-        key === draft ||
-        !inside(draft, key) ||
-        !key.parentElement ||
-        closest(key.parentElement, '[data-asset-id],[data-file-id]') ||
-        (key.hasAttribute('data-asset-id') && key.hasAttribute('data-file-id'))
-      )
-        return
+      if (key === draft || !inside(draft, key) || !uniqueObject(key)) return
       const type = key.hasAttribute('data-asset-id') ? 'data-asset-id' : 'data-file-id'
-      const value = key.getAttribute(type)
-      if (
-        !value ||
-        !/^[\w-]{1,128}$/u.test(value) ||
-        findControls(draft, '[' + type + ']').some(
-          (other) => other !== key && other.getAttribute(type) === value,
-        )
-      )
-        return
-      asset = type + '=' + value
+      asset = type + '=' + key.getAttribute(type)
     } else if (pinterest && decodedImage(node)) {
       // Reuse the existing canonical object parser, never infer IDs by
       // comparing arbitrary URL basenames across sites.
@@ -3795,10 +4476,56 @@ export function execute(
   }
 
   async function readAttachment(expected?: PreviewLayer): Promise<PageOutput> {
-    const surface = attachmentSurface()
+    const check: AttachmentCheck = { scope: 'document' }
+    const proof = isolated.__tabnipUpload
+    if (proof && !expected) {
+      const live = selectedFiles(proof)
+      const owner = activeOwner()
+      check.selection = !live
+        ? 'changed'
+        : !proof.picker.isConnected
+          ? 'removed'
+          : live.length
+            ? 'retained'
+            : 'cleared'
+      check.owner =
+        owner === null || proof.before.account !== owner ? 'changed' : owner ? 'same' : 'unavailable'
+      if (proof.videoName) {
+        const clip = mediaSignals(proof, proof.videoName, false)
+        check.video = !clip
+          ? 'unconfirmed'
+          : clip.mismatch || clip.files > 1
+            ? 'conflict'
+            : clip.failed
+              ? 'failed'
+              : clip.processing
+                ? 'processing'
+                : clip.ready === 1 && clip.files === 1
+                  ? 'ready'
+                  : 'unconfirmed'
+      }
+      if (proof.photoDraft?.conflict) check.resource = 'conflict'
+      else if (proof.identifiedImage || proof.photoDraft?.stable) check.resource = 'matched'
+      else if (proof.photoDraft?.resource || proof.mediaNode) check.resource = 'observed'
+    }
+    const result = await observeAttachment(check, expected)
+    if (
+      !expected &&
+      result.ok &&
+      (proof || result.attachment?.status === 'busy' || result.attachment?.status === 'ambiguous')
+    )
+      result.attachmentCheck = check
+    return result
+  }
+
+  async function observeAttachment(
+    check: AttachmentCheck,
+    expected?: PreviewLayer,
+  ): Promise<PageOutput> {
+    const surface = attachmentSurface(check)
     const { receipt, layer } = surface
     if (expected && !sameLayer(expected, layer)) return { ok: false, code: 'pin_changed' }
-    if (receipt.status === 'busy')
+    if (receipt.status === 'busy' && !surface.node && !layer)
       return {
         ok: true,
         attachment: receipt,
@@ -3836,16 +4563,20 @@ export function execute(
       (input.sample && scope !== assetScope(node, account)) ||
       !samePhoto({ node, group: attachmentGroup(node), layer: after.layer }, binding) ||
       after.node !== surface.node ||
+      after.busy !== surface.busy ||
       (input.deadline !== undefined && Date.now() > input.deadline)
     )
       return stale
     const attachment: AttachmentReceipt =
-      layer && sample
-        ? { status: 'preview', kind: 'background', width: sample.w, height: sample.h }
-        : receipt
+      surface.busy && sample
+        ? { ...receipt, width: sample.w, height: sample.h }
+        : layer && sample
+          ? { status: 'preview', kind: 'background', width: sample.w, height: sample.h }
+          : receipt
     return {
       ok: true,
       attachment,
+      ...(surface.busy ? { issues: busyIssues(surface.busy) } : {}),
       ...(input.sample ? { sample } : {}),
       ...(key
         ? { assetKey: Array.from(new Uint8Array(key), (n) => n.toString(16).padStart(2, '0')).join('') }
@@ -3865,19 +4596,43 @@ export function execute(
       checked = 0
     let mismatch = false,
       processing = false,
+      namedProcessing = false,
       failed = false
+    let fileLabel: HTMLElement | undefined
+    const composed = new Set<HTMLElement>()
+    const mediaLine = /^(.+\.(?:mp4|mov|webm|m4v|avi|mkv|mpe?g|mp3|m4a|wav|ogg))\s*[:：]\s*(.+)$/iu
     const labels = findControls(
       root,
-      'span,div,p,output,yt-formatted-string,ytcp-video-upload-progress,[role="status"],[role="alert"],[aria-live]',
+      'span,div,p,li,small,output,yt-formatted-string,ytcp-video-upload-progress,[role="status"],[role="alert"],[aria-live],[aria-label]',
     )
     for (const el of labels) {
       // A progress line may contain a nested percentage or a Done button.
       // Inspect its own text without joining unrelated status fields.
-      const line = el.childElementCount
+      if (composed.has(el)) continue
+      let line = el.childElementCount
         ? Array.from(el.childNodes, (n) => (n.nodeType === Node.TEXT_NODE ? n.nodeValue : ''))
             .join(' ')
             .trim()
         : el.textContent.trim()
+      // A single status can split the name and the terminal state across
+      // inline elements. Never join separate rows or editable content.
+      let combined = false
+      if (el.matches(notices + ',span,p,li,small,[role="progressbar"]')) {
+        if (!el.childElementCount && !line) line = el.getAttribute('aria-label')?.trim() ?? ''
+        if (
+          el.childElementCount &&
+          !el.querySelector(
+            'a,button,input,textarea,select,div,p,li,figure,[role="button"],' + notices + ',' + editor,
+          )
+        ) {
+          const text = noticeText(el)
+          if (mediaLine.test(text)) {
+            line = text
+            combined = true
+            for (const child of find(el, '*')) composed.add(child)
+          }
+        }
+      }
       if (
         !line ||
         !sameEditor(el, proof) ||
@@ -3885,39 +4640,52 @@ export function execute(
         closest(el, 'button,[role="button"],a,article,[role="textbox"],' + omitEvidence)
       )
         continue
-      const named = /^(.+\.(?:mp4|mov|webm|m4v|avi|mkv|mpe?g|mp3|m4a|wav|ogg))\s*[:：]\s*(.+)$/iu.exec(
-        line,
-      )
+      const named = mediaLine.exec(line)
       const state = named?.[2]?.trim() ?? line
       if (named && named[1] !== name) mismatch = true
-      if (line === name || named?.[1] === name) files++
-      else if (/\.(?:mp4|mov|webm|m4v|avi|mkv|mpe?g|mp3|m4a|wav|ogg)$/iu.test(line)) mismatch = true
+      if (line === name || named?.[1] === name) {
+        files++
+        fileLabel = el
+      } else if (/\.(?:mp4|mov|webm|m4v|avi|mkv|mpe?g|mp3|m4a|wav|ogg)$/iu.test(line)) mismatch = true
       if (
+        !processingComplete.test(state) &&
         /^(?:(?:正在)?(?:检查|檢查|处理|處理|上传|上傳)中|正在(?:检查|檢查|处理|處理|上传|上傳)|(?:uploading|processing|checking)\b)/iu.test(
           state,
         )
-      )
+      ) {
         processing = true
+        if (named?.[1] === name) namedProcessing = true
+      }
       if (
         /^(?:(?:视频|影片)?(?:上传|上傳|处理|處理|检查|檢查)(?:失败|失敗|出错|出錯)|(?:video )?(?:upload|processing|checks?) failed)/iu.test(
           state,
         )
       )
         failed = true
-      if (el.childElementCount) continue
+      if (el.childElementCount && !combined) continue
       if (!studio && named && /^(?:ready|已备妥|已備妥|已就绪|已就緒)[.!。！]?$/iu.test(state)) ready++
       if (studio && !named) {
         if (/^(?:已保存为私享视频|已儲存為私人影片|saved as private(?: video)?)[.!。！]?$/iu.test(line))
           privateSave++
         if (
-          /^(?:检查完毕[。！,，]\s*未发现任何问题|檢查完畢[。！,，]\s*未發現任何問題|checks complete[.,]\s*no issues found)[.!。！]?$/iu.test(
+          /^(?:(?:初步)?检查完毕[。！,，]?\s*未发现(?:任何)?问题|(?:初步)?檢查完畢[。！,，]?\s*未發現(?:任何)?問題|checks complete[.,]\s*no issues found)[.!。！]?$/iu.test(
             line,
           )
         )
           checked++
       }
     }
-    return { files, ready, privateSave, checked, mismatch, processing, failed }
+    return {
+      files,
+      fileLabel,
+      ready,
+      privateSave,
+      checked,
+      mismatch,
+      processing,
+      namedProcessing,
+      failed,
+    }
   }
 
   // A detached picker may be replaced by a structured file row. Retain the
@@ -3932,6 +4700,7 @@ export function execute(
     )
     const row = rows[0]
     if (before || rows.length !== 1 || !row) return { count: rows.length }
+    if (row.hasAttribute('data-asset-id') && row.hasAttribute('data-file-id')) return { count: 1 }
     const object = row.getAttribute('data-asset-id') ?? row.getAttribute('data-file-id')
     const messages = scoped(notices)
       .filter((el) => inside(row, el) && shown(el) && !closest(el, 'article,' + omitEvidence))
@@ -3939,6 +4708,7 @@ export function execute(
     return {
       count: 1,
       object,
+      element: row,
       name: row.getAttribute('data-file-name'),
       size: row.getAttribute('data-file-size'),
       confirmed: messages.length === 1 && uploadComplete.test(messages[0]!),
@@ -3954,13 +4724,7 @@ export function execute(
     imageName?: string,
     videoName?: string,
   ) {
-    const pane = proof.composer ?? proof.draft ?? proof.dialog
-    const root = pane instanceof HTMLElement ? pane : document.body
-    const scoped: EditorQuery = (selector) => {
-      const found = findControls(root, selector)
-      if (root.matches(selector)) found.unshift(root)
-      return found.filter((el) => sameEditor(el, proof))
-    }
+    const scoped = uploadQuery(proof)
     const visibleHere = (el: HTMLElement) => shown(el) && !closest(el, '[aria-busy="true"]')
     const studio = input.origin === 'https://studio.youtube.com'
     const clip = videoName ? mediaSignals(proof, videoName, studio) : undefined
@@ -3976,7 +4740,26 @@ export function execute(
       (el) => visibleHere(el) && !closest(el, 'article,' + omitEvidence),
     )
     const messages = alerts.map(noticeText)
-    const activity = transferState(scoped, messages, imageName ?? videoName)
+    const meters = before ? new WeakSet(scoped(mediaMeters)) : undefined
+    const targets = before
+      ? new WeakMap<HTMLElement, NonNullable<ReturnType<typeof meterTarget>>>()
+      : undefined
+    const quotas = before ? new WeakMap<HTMLElement, Quota>() : undefined
+    if (quotas) {
+      for (const meter of scoped(mediaMeters).filter(transferMeter)) {
+        const relation = meterTarget(meter)
+        if (relation?.kind === 'text') targets?.set(meter, relation)
+        const quota = textQuota(meter, scoped)
+        if (quota) quotas.set(meter, quota)
+      }
+    }
+    const activity = transferState(
+      scoped,
+      messages,
+      imageName ?? videoName,
+      before ? undefined : isolated.__tabnipUpload,
+      quotas,
+    )
     const links = new Set<string>()
     if (studio) {
       // An existing recommendation moved into the dialog is still old.
@@ -4000,6 +4783,17 @@ export function execute(
       }
     }
     const ids = new Set([...links].map((link) => link.slice(-11)))
+    if (studio && videoName) {
+      // A previously listed object cannot be a fresh upload. In the active
+      // editor, a declared ID can veto a link but cannot stand in for one.
+      const keys = '[video-id],[data-video-id]'
+      const markers = before ? findControls(document.body, keys) : scoped(keys).filter(shown)
+      for (const marker of markers)
+        for (const id of studioIds(marker)) {
+          if (before) ids.add(id)
+          else if (!ids.has(id)) activity.conflict = true
+        }
+    }
     const videos =
       videoName || x || imageName
         ? scoped('video,audio').filter(
@@ -4013,7 +4807,7 @@ export function execute(
           )
         : []
     const video = videos[0]
-    const remove =
+    const removals =
       videoName || x
         ? scoped('button,[role="button"]').filter(
             (el) =>
@@ -4025,10 +4819,31 @@ export function execute(
                   mediaBox(el) &&
                   !disabledSwitch(el) &&
                   !closest(el, 'article,' + omitEvidence))),
-          ).length
-        : 0
-    return {
+          )
+        : []
+    if (video && clip) {
+      for (const node of [
+        clip.fileLabel,
+        ...removals,
+        ...alerts.filter((el) => uploadComplete.test(noticeText(el))),
+      ]) {
+        const owner = node && attachmentGroup(node)
+        if (owner && !inside(owner, video)) clip.mismatch = true
+      }
+      const object = closest(video, objectKeys)
+      if (object && !uniqueObject(object)) clip.mismatch = true
+      const named = closest(video, '[data-file-name]')
+      if (named && named.getAttribute('data-file-name') !== videoName) clip.mismatch = true
+      const size = closest(video, '[data-file-size]')?.getAttribute('data-file-size')
+      if (!before && size != null && String(isolated.__tabnipUpload?.file?.size) !== size)
+        clip.mismatch = true
+    }
+    const result = {
       clip,
+      meters,
+      targets,
+      independent: activity.independent,
+      quotas,
       row: fileRows(scoped, before),
       pickers: scoped('input[type="file"]').length,
       pin: draftAsset(),
@@ -4043,7 +4858,7 @@ export function execute(
       failed: activity.failed,
       complete: messages.filter((s) => uploadComplete.test(s)).length,
       ids,
-      remove,
+      remove: removals.length,
       videos: videos.length,
       preview:
         video instanceof HTMLMediaElement &&
@@ -4056,6 +4871,8 @@ export function execute(
           ? video
           : undefined,
     }
+    if (!before && input.observeUpload) observation = { context: proof, signals: result }
+    return result
   }
 
   // The same binding protects a local comparison and an in-flight upload.
@@ -4091,6 +4908,673 @@ export function execute(
     )
   }
 
+  // Only a single chain of visible editor wrappers can transfer an upload.
+  // Keep the pre-selection identity in this isolated document. An editor, a
+  // local filename or a new URL on its own never identifies a server object.
+  function uploadEditor() {
+    const dialogs = findControls(document.body, dialogSelector).filter(shown)
+    const editors = dialogs.length
+      ? dialogs
+      : findControls(document.body, 'form,[role="form"],[data-draft-id]').filter(
+          (el) => shown(el) && !separateDraftPanel(el, document.body),
+        )
+    const leaves = editors.filter(
+      (node) => !editors.some((other) => node !== other && inside(node, other)),
+    )
+    return leaves.length > 1 ? null : leaves[0]
+  }
+
+  function checkedMedia(
+    before: ReturnType<typeof uploadSignals>,
+    now: ReturnType<typeof uploadSignals>,
+  ) {
+    const { clip } = now
+    return !!(
+      clip &&
+      before.clip &&
+      !before.clip.privateSave &&
+      !before.clip.checked &&
+      !before.clip.failed &&
+      !before.clip.processing &&
+      !before.failed &&
+      !before.busy &&
+      clip.files === 1 &&
+      clip.privateSave === 1 &&
+      clip.checked === 1 &&
+      !clip.failed
+    )
+  }
+
+  function sameFileRow(proof: UploadProof, row: ReturnType<typeof fileRows>) {
+    return (
+      !proof.before.row.count &&
+      !!row.object &&
+      validItem(row.object) &&
+      !proof.priorObjects?.has(row.object) &&
+      row.name === proof.file?.name &&
+      row.size === String(proof.file?.size) &&
+      (!proof.fileObject || proof.fileObject === row.object)
+    )
+  }
+
+  function replacementReceipt(proof: UploadProof, root?: HTMLElement | null): PageOutput {
+    const changed: PageOutput = { ok: true, issues: ['upload_context_changed'] }
+    const mismatch: PageOutput = { ok: true, issues: ['attachment_mismatch'] }
+    const pending: PageOutput = { ok: true, issues: ['upload_unconfirmed'] }
+    const before = proof.before
+    if (
+      !input.resumeUpload ||
+      !root ||
+      !proof.file ||
+      proof.imageName ||
+      proof.rejected ||
+      !proof.scope ||
+      proof.scope !== publicationScope() ||
+      before.account !== activeOwner() ||
+      before.pickers !== 1 ||
+      before.complete ||
+      before.failed ||
+      before.notice ||
+      before.clip?.files ||
+      before.clip?.mismatch ||
+      before.videos ||
+      closest(root, '[aria-busy="true"],article,aside,nav') ||
+      proof.picker.matches('[aria-invalid="true"]')
+    )
+      return changed
+    // Nested forms are common in modal upload flows. Only follow one
+    // unambiguous line of editor boundaries with consistent draft IDs.
+    const regions = findControls(root, 'form,[role="form"],[data-draft-id]').filter(shown)
+    const leaf = regions.find((el) => regions.every((other) => inside(other, el)))
+    if (regions.length && !leaf) return changed
+    const context = contextOf(leaf ?? root)
+    const drafts = new Set(
+      [root, ...regions].flatMap((node) =>
+        node.hasAttribute('data-draft-id') ? [node.getAttribute('data-draft-id')] : [],
+      ),
+    )
+    if (drafts.size > 1) return changed
+    if (
+      proof.draftId
+        ? context.draftId !== proof.draftId
+        : root !== proof.opened?.deref() && root !== proof.dialog && root !== proof.form
+    )
+      return changed
+    const pickers = findControls(root, 'input[type="file"]')
+    if (
+      pickers.length > 1 ||
+      pickers.some(
+        (el) =>
+          el !== proof.picker &&
+          (!(el instanceof HTMLInputElement) || el.files?.length || el.matches('[aria-invalid="true"]')),
+      )
+    )
+      return changed
+    const now = uploadSignals(context, proof.notice, false, undefined, proof.videoName)
+    if (
+      now.pickers !== pickers.length ||
+      now.account !== before.account ||
+      now.conflict ||
+      now.failed ||
+      now.clip?.mismatch ||
+      now.clip?.failed ||
+      now.videos > 1 ||
+      now.remove > 1 ||
+      now.ids.size > 1 ||
+      now.row.count > 1 ||
+      now.complete > 1
+    )
+      return mismatch
+    // Require one typed, previously absent resource. Pin its identifier even
+    // during processing, so a later completion cannot migrate to another file.
+    let object: string
+    let complete = false
+    if (now.ids.size === 1 && proof.video) {
+      const id = now.ids.values().next().value!
+      if (
+        before.ids.has(id) ||
+        now.row.count ||
+        now.clip?.files !== 1 ||
+        (proof.studioObject && proof.studioObject !== id)
+      )
+        return mismatch
+      proof.studioObject ??= id
+      object = 'video:' + id
+      complete = checkedMedia(before, now) || (now.complete === 1 && (!proof.notice || now.notice === 1))
+    } else if (now.row.count === 1 && !now.ids.size) {
+      const row = now.row
+      if (!sameFileRow(proof, row) || !row.object) return mismatch
+      proof.fileObject ??= row.object
+      object = 'file:' + row.object
+      complete = !!row.confirmed && now.complete === 1 && (!proof.notice || now.notice === 1)
+    } else return pending
+    const key = JSON.stringify([object, location.href, context.draftId])
+    if (proof.replacement && proof.replacement.key !== key) return mismatch
+    proof.replacement ??= { key, context }
+    if (now.clip?.processing) return { ok: true, issues: ['video_processing'] }
+    if (now.busy) return { ok: true, issues: busyIssues(now.busy) }
+    return complete ? { ok: true, verified: 'uploaded', rebound: true } : pending
+  }
+
+  // Record the first draft created by the selection, not a draft already
+  // in the gallery. A replacement root must have opened synchronously with
+  // the selection. Later ID assignment requires the same live editor.
+  function trackPhotoDraft(proof: UploadProof) {
+    if (
+      proof.photoDraft ||
+      !proof.imageName ||
+      !proof.priorDrafts ||
+      proof.draftId ||
+      !proof.initialRoot ||
+      !proof.scope ||
+      !proof.before.account ||
+      !proof.originalImage
+    )
+      return
+    const holder = proof.initialRoot.isConnected ? proof.initialRoot : proof.opened?.deref()
+    if (!holder?.isConnected) return
+    const roots = [holder, ...findControls(holder, '[data-draft-id]')].filter(
+      (node) =>
+        node.hasAttribute('data-draft-id') &&
+        shown(node) &&
+        !separateDraftPanel(node, document.body) &&
+        !closest(node, 'article,' + omitEvidence),
+    )
+    const root = roots[0]
+    const id = root?.getAttribute('data-draft-id')
+    if (!root || roots.length !== 1 || !id || !validItem(id) || proof.priorDrafts.has(id)) return
+    proof.photoDraft = { root, id, href: location.href }
+  }
+
+  // An editor that acquires a draft ID may consume its file input. Keep
+  // selection, preview identity and server completion separate. This path
+  // never follows a navigation to another document or chooses a new file.
+  async function photoDraftReceipt(
+    proof: UploadProof,
+    draft: NonNullable<UploadProof['photoDraft']>,
+  ): Promise<PageOutput> {
+    const { root, id, href } = draft
+    const { before, picker, imageName } = proof
+    const unresolved = (...issues: PageIssue[]): PageOutput => ({ ok: true, issues })
+    const changed = unresolved('upload_context_changed')
+    const pending = unresolved('upload_unconfirmed')
+    const mismatch = () => {
+      draft.conflict = true
+      return unresolved('attachment_mismatch')
+    }
+    const account = before.account
+    if (
+      !input.resumeUpload ||
+      !imageName ||
+      !proof.file ||
+      !proof.originalImage ||
+      !proof.scope ||
+      !account ||
+      proof.rejected ||
+      proof.wasInvalid ||
+      before.pickers !== 1 ||
+      before.videos ||
+      before.failed ||
+      before.notice ||
+      before.complete ||
+      before.busy ||
+      before.conflict ||
+      before.picture?.existing ||
+      (before.pin &&
+        ((!before.pin.singleImage && !proof.mixedPicker) ||
+          before.pin.occupied ||
+          before.pin.picker !== picker))
+    )
+      return changed
+    if (draft.conflict) return mismatch()
+    function current() {
+      if (
+        isolated.__tabnipUpload !== proof ||
+        !root.isConnected ||
+        !shown(root) ||
+        href !== location.href ||
+        proof.scope !== publicationScope() ||
+        !before.account ||
+        before.account !== activeOwner() ||
+        root.getAttribute('data-draft-id') !== id ||
+        !selectedFiles(proof) ||
+        picker.matches('[aria-invalid="true"]') ||
+        findControls(document.body, '[data-draft-id]').filter(
+          (el) => el.getAttribute('data-draft-id') === id,
+        ).length !== 1 ||
+        closest(root, '[aria-busy="true"],article,' + omitEvidence)
+      )
+        return
+      const surface = attachmentRoot()
+      if (!surface || (surface !== document.body && !inside(surface, root))) return
+      const forms = findControls(root, 'form,[role="form"]').filter(
+        (el) => shown(el) && !separateDraftPanel(el, root) && !closest(el, omitEvidence),
+      )
+      if (forms.length > 1) return
+      const context = contextOf(forms[0] ?? root)
+      if (
+        context.draft !== root ||
+        context.dialog !== dialogOf(root) ||
+        (picker.isConnected && !sameEditor(picker, context))
+      )
+        return
+      const now = uploadSignals(context, proof.notice, false, imageName)
+      const photo = now.pin?.photo ?? now.picture?.photo
+      if (
+        now.pickers !== Number(picker.isConnected) ||
+        now.account !== before.account ||
+        (photo && !sameEditor(photo.node, context))
+      )
+        return
+      return { now, photo, context }
+    }
+    const first = current()
+    if (!first) return changed
+    const { now, photo } = first
+    if (
+      now.failed ||
+      now.conflict ||
+      now.videos ||
+      now.row.count > 1 ||
+      now.complete > 1 ||
+      now.pin?.asset.status === 'failed' ||
+      (now.pin?.images && now.pin.images > 1)
+    )
+      return mismatch()
+    if (now.busy) return unresolved(...busyIssues(now.busy))
+    if (!photo) return pending
+    const { node, layer } = photo
+    const resource = assetScope(node, account)
+    const key = closest(node, objectKeys)
+    const object = key?.getAttribute('data-file-id') ?? key?.getAttribute('data-asset-id')
+    if (
+      (key && (!resource || !object || proof.priorObjects?.has(object))) ||
+      (draft.resource && draft.resource !== resource) ||
+      ((proof.initialRoot !== root || proof.mixedPicker) && !resource) ||
+      (now.row.name != null && now.row.name !== imageName) ||
+      (now.row.size != null && now.row.size !== String(proof.file.size))
+    )
+      return mismatch()
+    draft.resource ??= resource
+    const binding = imageBinding(photo)
+    if (!binding.src) return pending
+    const original = await proof.originalImage
+    const picture = layer
+      ? await paintedRaster(layer, binding.src)
+      : decodedImage(node)
+        ? node
+        : undefined
+    const preview = picture && (await imageIdentity(picture))
+    if (
+      (recheckOwnership && (await checkAccess()) !== true) ||
+      (input.deadline !== undefined && Date.now() > input.deadline)
+    )
+      return pending
+    components.clear()
+    const next = current()
+    if (
+      !next?.photo ||
+      !samePhoto(next.photo, binding) ||
+      resource !== assetScope(node, account) ||
+      next.now.complete !== now.complete ||
+      next.now.notice !== now.notice ||
+      next.now.busy ||
+      next.now.failed ||
+      next.now.conflict ||
+      next.now.videos ||
+      next.now.row.count !== now.row.count
+    )
+      return changed
+    if (!original || !preview) return pending
+    const exact =
+      original.w === preview.w && original.h === preview.h && original.digest === preview.digest
+    if (exact) {
+      if (resource && draft.exact && samePhoto(photo, draft.exact)) draft.stable = true
+      draft.exact = binding
+    } else if (!resource || !draft.stable) return mismatch()
+    if (observation) observation.compared = exact ? 'exact_pixels' : 'derived'
+    // A derivative needs two earlier exact observations plus the same
+    // independent object ID. A generic saved-draft message never qualifies.
+    if (!now.complete || (proof.notice && now.notice !== 1)) return pending
+    const receipts = uploadQuery(next.context)(notices).filter(
+      (el) =>
+        shown(el) &&
+        !closest(el, '[aria-busy="true"],article,' + omitEvidence) &&
+        uploadComplete.test(noticeText(el)),
+    )
+    if (
+      receipts.length !== 1 ||
+      !ownsCompletion(node, receipts) ||
+      ((!exact || proof.mixedPicker) && (!key || !inside(key, receipts[0]!)))
+    )
+      return pending
+    if (proof.identifiedImage && !samePhoto(photo, proof.identifiedImage)) return mismatch()
+    proof.identifiedImage ??= binding
+    return { ok: true, verified: 'uploaded', rebound: true }
+  }
+
+  // An identity is a typed object inside this account/workspace and, when
+  // present, a particular draft. Never treat URLs, names or row order as IDs.
+  function resourceFor(node: HTMLElement, scope: string): Resource | undefined {
+    const keys = ['data-asset-id', 'data-file-id', 'data-video-id', 'video-id']
+    const declared = keys.filter((key) => node.hasAttribute(key))
+    if (declared.length !== 1) return
+    const key = declared[0]!
+    const id = node.getAttribute(key)!
+    const draft = draftOf(node)?.getAttribute('data-draft-id')
+    if (!validItem(id) || (draft != null && !validItem(draft))) return
+    return {
+      id,
+      scope,
+      kind: key.replace(/^data-/, '').replace(/-id$/, ''),
+      ...(draft ? { draft } : {}),
+    }
+  }
+  const resourceSelector = objectKeys + ',[data-video-id],[video-id]'
+  const resourceNotices = notices + ',[data-field="processing"],[data-field="status"]'
+  const resourceRecord = 'tr,[role="row"],li,[role="listitem"],article,figure'
+  const processingFailed =
+    /^(?:(?:processing|upload) failed|(?:处理|處理|上传|上傳)(?:失败|失敗))[.!。！]?$/iu
+  const processingPending = /^(?:processing|uploading|处理中|處理中|上传中|上傳中)(?:\s.*|[.…。]*)$/iu
+  // The text is meaningful only in a uniquely identified, visible record.
+  // A success toast, enabled button, draft save or filename is not a record.
+  function processingState(root: HTMLElement, proof?: UploadProof): ResourceRow['state'] {
+    if (
+      closest(root, '[aria-busy="true"]') ||
+      findControls(root, mediaMeters).some((m) => shown(m) && !linkedIndicator(m, proof))
+    )
+      return 'pending'
+    const statuses = findControls(root, resourceNotices).filter(
+      (el) => shown(el) && !closest(el, omitEvidence + ',button,[role="button"],a[href]'),
+    )
+    if (statuses.length > 1) return 'conflict'
+    const status = statuses[0]
+    if (!status) return 'unknown'
+    // A list item can contain a different record, form or draft even when
+    // that child has no usable ID. Its status cannot belong to this item.
+    if (
+      closest(status, resourceRecord) !== closest(root, resourceRecord) ||
+      formOf(status) !== formOf(root) ||
+      draftOf(status) !== draftOf(root) ||
+      dialogOf(status) !== dialogOf(root) ||
+      status.matches('[for],[form],[aria-owns],[aria-controls],[aria-labelledby]') ||
+      findControls(
+        status,
+        resourceRecord + ',form,[role="form"],[data-draft-id],button,[role="button"]',
+      ).some(shown)
+    )
+      return 'conflict'
+    const value = noticeText(status)
+    const label = status.getAttribute('aria-label')?.trim()
+    if (label && label !== value && !(processingComplete.test(value) && processingComplete.test(label)))
+      return 'conflict'
+    if (status.matches('[role="alert"]') || processingFailed.test(value)) return 'rejected'
+    if (!processingComplete.test(value)) return processingPending.test(value) ? 'pending' : 'unknown'
+    // Only structured statuses grant success. Other visible status text
+    // can veto it, including a later failure outside the live region.
+    const siblings = [root, ...findControls(root, 'p,span,small,div,td,[aria-label],[data-error]')]
+    for (const el of siblings) {
+      if (inside(status, el) || !shown(el) || closest(el, omitEvidence)) continue
+      const own = Array.from(el.childNodes, (node) =>
+        node.nodeType === Node.TEXT_NODE ? node.nodeValue : '',
+      )
+        .join(' ')
+        .trim()
+      const signals = [own, el.getAttribute('aria-label')?.trim() ?? '']
+      if (!inside(el, status) && el.childElementCount) signals.push(noticeText(el))
+      if (el.hasAttribute('data-error')) return 'conflict'
+      for (const text of signals) {
+        const state = text.replace(/^.+\.[^\s:：]+\s*[:：]\s*/u, '')
+        if (processingFailed.test(state)) return 'conflict'
+        if (!processingComplete.test(state) && processingPending.test(state)) return 'pending'
+      }
+    }
+    return 'confirmed'
+  }
+  function readResourceRows(): PageOutput {
+    const scope = publicationScope()
+    if (!scope || activeModal(document)) return { ok: true, resourceRows: [] }
+    const rows: ResourceRow[] = []
+    for (const el of findControls(document.body, resourceSelector)) {
+      if (input.deadline !== undefined && Date.now() >= input.deadline)
+        return { ok: false, code: 'stale' }
+      if (
+        !shown(el) ||
+        closest(el, omitEvidence + ',form,[role="form"],' + dialogSelector + ',' + notices)
+      )
+        continue
+      const item = resourceFor(el, scope)
+      const container = closest(el, resourceRecord)
+      // A duplicate or an ambiguous declaration may negate an otherwise
+      // positive row. Do not filter these out as if they were absent.
+      if (!item) return { ok: true, resourceRows: [] }
+      const unique =
+        container instanceof HTMLElement &&
+        !closest(container, '[aria-busy="true"]') &&
+        !findControls(container, 'input,select,textarea,' + editor + ',[role="textbox"]').some(shown) &&
+        findControls(container, resourceSelector).filter(shown).length === Number(container !== el) &&
+        !(container !== el && container.matches(resourceSelector)) &&
+        draftOf(el) === draftOf(container)
+      const state = unique ? processingState(container) : 'conflict'
+      rows.push({ ...item, state })
+    }
+    if (input.deadline !== undefined && Date.now() >= input.deadline) return { ok: false, code: 'stale' }
+    return { ok: true, resourceRows: rows, resultScope: scope }
+  }
+
+  // One pass over the actual observation used by inspectUpload. The caller
+  // cannot nominate a different editor, identity or notice to clear a lock.
+  function observeSelection(proof: UploadProof, result: PageOutput): UploadFacts {
+    const active = activeOwner()
+    const sameSelection =
+      proof.view === input.view &&
+      proof.files.length === input.uploadCount &&
+      proof.picker.ownerDocument === document &&
+      !!selectedFiles(proof)
+    const ownerChanged =
+      active === null ||
+      proof.before.account !== active ||
+      (!!proof.scope && publicationScope() !== proof.scope)
+    const now = observation?.signals
+    const clip = now?.clip
+    const accepted = result.verified === 'uploaded' || result.verified === 'attached'
+    const changed =
+      !sameSelection ||
+      ownerChanged ||
+      proof.resourceConflict ||
+      proof.photoDraft?.conflict ||
+      now?.conflict ||
+      clip?.mismatch ||
+      (clip && clip.files > 1)
+    const namedReady = clip && clip.files === 1 && clip.ready === 1
+    const processed = clip && now && checkedMedia(proof.before, now)
+    const current = now?.picture?.photo ?? now?.pin?.photo
+    const exact = current && observation?.compared === 'exact_pixels'
+    const derived = current && observation?.compared === 'derived'
+    const facts: UploadFacts = {
+      localSource: sameSelection ? 'confirmed' : 'conflict',
+      owner: ownerChanged ? 'changed' : active ? 'same' : proof.scope ? 'workspace' : 'anonymous',
+      attachment: changed ? 'conflict' : accepted ? 'confirmed' : 'unknown',
+      representation: derived
+        ? 'derived'
+        : exact
+          ? 'exact_pixels'
+          : observation?.compared === 'different' || result.issues?.includes('pin_pixels_differ')
+            ? 'different'
+            : now?.preview || now?.picture?.existing || now?.pin?.photo
+              ? 'candidate'
+              : 'unknown',
+      reportedReady:
+        clip?.failed || now?.failed || proof.rejected
+          ? namedReady || now?.complete
+            ? 'conflict'
+            : 'rejected'
+          : clip?.processing
+            ? 'pending'
+            : namedReady || processed
+              ? 'confirmed'
+              : 'unknown',
+      progress:
+        clip?.processing || now?.busy === 'transfer_active'
+          ? 'active'
+          : now?.busy
+            ? 'unbound'
+            : now?.independent
+              ? 'independent'
+              : now
+                ? 'clear'
+                : 'unknown',
+    }
+    if (
+      !sameSelection ||
+      ownerChanged ||
+      changed ||
+      !proof.scope ||
+      !proof.file ||
+      !now ||
+      !observation ||
+      proof.before.pickers !== 1 ||
+      proof.before.failed ||
+      proof.before.conflict ||
+      proof.before.complete ||
+      proof.before.notice ||
+      proof.before.videos ||
+      proof.before.clip?.files ||
+      proof.before.row.count ||
+      proof.wasInvalid ||
+      proof.rejected ||
+      proof.picker.matches('[aria-invalid="true"]') ||
+      now.row.count > 1 ||
+      now.pickers > 1 ||
+      now.complete > 1 ||
+      now.ids.size > 1 ||
+      result.issues?.some(
+        (issue) =>
+          ![
+            'upload_unconfirmed',
+            'upload_busy',
+            'progress_unbound',
+            'attachment_busy',
+            'transfer_active',
+            'video_processing',
+          ].includes(issue),
+      )
+    )
+      return facts
+    const { context } = observation
+    let resource: Resource | undefined
+    const el = now.row.element
+    if (el && uniqueObject(el) && !closest(el, '[aria-busy="true"]')) {
+      const item = resourceFor(el, proof.scope)
+      const ownedPhoto =
+        current &&
+        inside(el, current.node) &&
+        (exact || derived) &&
+        ((proof.identifiedImage && samePhoto(current, proof.identifiedImage)) ||
+          proof.photoDraft?.stable)
+      const namedMedia =
+        namedReady &&
+        now.preview &&
+        inside(el, now.preview) &&
+        now.videos === 1 &&
+        clip.fileLabel &&
+        inside(el, clip.fileLabel) &&
+        !clip.failed &&
+        !clip.processing &&
+        accepted
+      const assigned =
+        proof.assigned &&
+        item &&
+        sameItem(proof.assigned, item) &&
+        proof.assigned.draft === item.draft &&
+        sameFileRow(proof, now.row)
+      const binary = !proof.video && !proof.audio && !proof.imageName && !now.videos
+      if (
+        item &&
+        !proof.priorObjects?.has(item.id) &&
+        (ownedPhoto || (assigned && (binary || namedMedia))) &&
+        (!now.row.name || now.row.name === proof.file.name) &&
+        (now.row.size == null || now.row.size === String(proof.file.size))
+      ) {
+        resource = item
+        facts.binding = ownedPhoto
+          ? derived
+            ? 'derived'
+            : 'exact_pixels'
+          : namedMedia
+            ? 'named_media'
+            : 'assigned'
+        const stage = processingState(el, proof)
+        if (stage !== 'unknown') {
+          if (
+            stage === 'confirmed' &&
+            (facts.reportedReady === 'rejected' ||
+              facts.reportedReady === 'conflict' ||
+              facts.reportedReady === 'pending')
+          )
+            facts.reportedReady = 'conflict'
+          else if (facts.reportedReady !== 'conflict' && facts.reportedReady !== 'rejected')
+            facts.reportedReady = stage
+        }
+        if (stage === 'confirmed' && binary) facts.attachment = 'confirmed'
+        if (
+          stage === 'confirmed' &&
+          proof.notice &&
+          now.notice === 1 &&
+          findControls(el, notices).filter((n) => shown(n) && noticeText(n) === proof.notice).length ===
+            1
+        )
+          facts.requestedReceipt = true
+      }
+    } else if (
+      proof.studioObject &&
+      now.ids.size === 1 &&
+      now.ids.has(proof.studioObject) &&
+      !proof.before.ids.has(proof.studioObject) &&
+      clip?.files === 1 &&
+      processed &&
+      accepted
+    ) {
+      resource = { kind: 'video', scope: proof.scope, id: proof.studioObject }
+      facts.binding = 'editor_video'
+    }
+    if (!resource) return facts
+    if (
+      proof.resource &&
+      (!sameItem(proof.resource, resource) || proof.resource.draft !== resource.draft)
+    ) {
+      proof.resourceConflict = true
+      facts.attachment = 'conflict'
+      return facts
+    }
+    proof.resource ??= resource
+    facts.resource = resource
+    if (resource.draft && !proof.draftId && proof.photoDraft?.id === resource.draft)
+      facts.persisted = true
+    const actions = uploadQuery(context)(
+      'button[type="submit"],input[type="submit"],[data-action="publish"],[data-action="post"]',
+    ).filter(
+      (node) => shown(node) && !disabledSwitch(node) && !closest(node, '[aria-busy="true"],[inert]'),
+    )
+    if (
+      actions.length === 1 &&
+      !uploadQuery(context)('[aria-invalid="true"],input:invalid,textarea:invalid,select:invalid').some(
+        shown,
+      ) &&
+      !actions[0]?.matches(':disabled,[aria-disabled="true"]')
+    )
+      facts.submitEnabled = true
+    return facts
+  }
+
+  let observation:
+    | {
+        context: Proof
+        signals: ReturnType<typeof uploadSignals>
+        compared?: 'exact_pixels' | 'derived' | 'different'
+      }
+    | undefined
+
   function inspectUpload(matched?: ImageBinding): PageOutput | Promise<PageOutput> {
     const proof = isolated.__tabnipUpload
     const unresolved = (...issues: PageIssue[]): PageOutput => ({ ok: true, issues })
@@ -4101,41 +5585,76 @@ export function execute(
     if (
       proof.view !== (input.pinView ?? input.view) ||
       proof.files.length !== input.uploadCount ||
-      proof.href !== location.href ||
       proof.picker.ownerDocument !== document ||
-      proof.picker.type !== 'file' ||
-      (proof.draft && proof.draft.getAttribute('data-draft-id') !== proof.draftId)
+      proof.picker.type !== 'file'
     )
       return unresolved('upload_context_changed')
     const { picker, before } = proof
+    const live = selectedFiles(proof)
+    if (!live) return unresolved('upload_file_changed')
+    trackPhotoDraft(proof)
+    if (proof.photoDraft) return photoDraftReceipt(proof, proof.photoDraft)
+    if (proof.draft && proof.draft.getAttribute('data-draft-id') !== proof.draftId)
+      return unresolved('upload_context_changed')
+    const parent = proof.dialog ?? proof.form ?? proof.draft ?? proof.composer
+    const root = proof.file && !proof.imageName ? uploadEditor() : undefined
+    if (
+      proof.replacement ||
+      proof.href !== location.href ||
+      (parent && !parent.isConnected) ||
+      (picker.isConnected && !sameEditor(picker, proof)) ||
+      (root && root.matches(dialogSelector) && root !== proof.dialog)
+    )
+      return replacementReceipt(proof, root)
+    if (proof.videoName && root === null && proof.dialog) return unresolved('upload_context_changed')
     if (proof.imageName) {
       const root = attachmentRoot()
       if (!root || (root !== document.body && root !== proof.dialog))
         return unresolved('upload_context_changed')
     }
-    // An image composer may consume the picker entirely. A replacement picker
-    // cannot inherit this selection, even in a draft with the same name.
+    // A consumed input isn't a receipt. A new, empty picker can coexist with
+    // the original proof only inside the continuously selected dialog.
     const consumed = !picker.isConnected
     const pinImage = proof.imageName && pinterest && creating
     if (
       consumed
         ? !input.resumeUpload ||
           !proof.file ||
-          (pinImage && (!proof.draftId || proof.draft !== before.pin?.root))
+          (pinImage &&
+            (proof.draftId
+              ? proof.draft !== before.pin?.root
+              : !proof.scope ||
+                !proof.initialRoot?.isConnected ||
+                proof.initialRoot !== before.pin?.root))
         : !sameEditor(picker, proof)
     )
       return unresolved('upload_context_changed')
-    const live = selectedFiles(proof)
-    if (!live) return unresolved('upload_file_changed')
     const invalid =
       !consumed &&
       (picker.matches('[aria-invalid="true"]') || (live.length && picker.matches(':invalid')))
     const now = uploadSignals(proof, proof.notice, false, proof.imageName, proof.videoName)
+    if (now.pickers !== (consumed ? 0 : 1)) {
+      const fresh = proof.renewed?.deref()
+      if (
+        !consumed ||
+        !fresh ||
+        !fresh.isConnected ||
+        !sameEditor(fresh, proof) ||
+        now.pickers !== 1 ||
+        fresh.type !== 'file' ||
+        fresh.files?.length ||
+        fresh.matches('[aria-invalid="true"]') ||
+        !now.picture?.named ||
+        !(proof.dialog instanceof HTMLElement) ||
+        !selectedDialog(proof.dialog, proof)
+      )
+        return replacementReceipt(proof, root)
+    }
     if (
-      now.pickers !== (consumed ? 0 : 1) ||
       before.pickers !== 1 ||
       now.account === null ||
       now.account !== before.account ||
+      (proof.scope && proof.scope !== publicationScope()) ||
       (invalid && proof.wasInvalid) ||
       closest(picker, '[aria-busy="true"]')
     )
@@ -4146,6 +5665,8 @@ export function execute(
     if ((!live.length || consumed) && !scoped) return pending
     const identified = matched ?? proof.identifiedImage
     const currentPhoto = pinImage ? pin?.photo : now.picture?.photo
+    const object = currentPhoto && closest(currentPhoto.node, objectKeys)
+    if (object && !uniqueObject(object)) return unresolved('attachment_mismatch')
     if (identified && (!currentPhoto || !samePhoto(currentPhoto, identified)))
       return now.busy ? unresolved(...busyIssues(now.busy)) : unresolved('attachment_mismatch')
     if (now.conflict || (now.picture?.existing && (now.failed || invalid)))
@@ -4165,6 +5686,22 @@ export function execute(
         return unresolved('video_mismatch')
       if (currentId && !before.ids.has(currentId)) proof.studioObject ??= currentId
       if (clip.files) proof.sawVideoName = true
+      // A visible player may be recycled for another file while processing.
+      // Bind metadata as soon as it is readable, not just on the final frame.
+      const media = now.preview
+      if (!studio && media && !before.videos && now.videos === 1) {
+        const key = JSON.stringify([
+          media.currentSrc || media.src,
+          media.duration,
+          media instanceof HTMLVideoElement && [media.videoWidth, media.videoHeight],
+          mediaIdentity(media),
+        ])
+        if (proof.mediaNode && (proof.mediaNode.deref() !== media || proof.mediaKey !== key))
+          return unresolved('video_mismatch')
+        proof.mediaNode ??= new WeakRef(media)
+        proof.mediaKey ??= key
+        followMeter(proof, now)
+      }
       if (clip.processing) return unresolved('video_processing')
       if (proof.sawVideoName && !clip.files) return unresolved('video_mismatch')
       if (clip.failed && (!now.failed || clip.ready || clip.privateSave || clip.checked))
@@ -4200,6 +5737,8 @@ export function execute(
           original.h !== preview.h ||
           original.digest !== preview.digest
         ) {
+          if (observation && original && picture && (!sameSize || preview))
+            observation.compared = 'different'
           if (now.complete) proof.mismatchedCompletion = true
           if (!pinPhoto) return pending
           return unresolved(
@@ -4220,6 +5759,7 @@ export function execute(
       )
         return false
       proof.identifiedImage ??= matched
+      if (observation) observation.compared = 'exact_pixels'
       return true
     }
     // A live attachment and a completed transfer are distinct outcomes.
@@ -4321,17 +5861,8 @@ export function execute(
           now.videos === 1 &&
           media &&
           proof.video === media instanceof HTMLVideoElement &&
-          (named || (x && proof.video))
+          (named || (x && proof.video && live.length && !consumed))
         ) {
-          const key = JSON.stringify([
-            media.currentSrc || media.src,
-            media.duration,
-            media instanceof HTMLVideoElement && [media.videoWidth, media.videoHeight],
-          ])
-          if (proof.mediaNode && (proof.mediaNode.deref() !== media || proof.mediaKey !== key))
-            return unresolved('video_mismatch')
-          proof.mediaNode ??= new WeakRef(media)
-          proof.mediaKey ??= key
           if (
             named &&
             !before.complete &&
@@ -4353,21 +5884,7 @@ export function execute(
         // A transient upload toast may already be gone. Accept the final
         // private-save and checks result only twice in the same live editor,
         // with the original filename and a unique, newly observed video.
-        if (
-          !now.complete &&
-          clip &&
-          before.clip &&
-          !before.clip.privateSave &&
-          !before.clip.checked &&
-          !before.clip.failed &&
-          !before.clip.processing &&
-          !before.failed &&
-          !before.busy &&
-          clip.files === 1 &&
-          clip.privateSave === 1 &&
-          clip.checked === 1 &&
-          !clip.failed
-        ) {
+        if (!now.complete && checkedMedia(before, now)) {
           proof.studioConfirmed = currentId
           if (previousStudio === currentId) return { ok: true, verified: 'uploaded' }
         }
@@ -4385,15 +5902,7 @@ export function execute(
       now.row.count
     ) {
       const row = now.row
-      if (
-        before.row.count ||
-        !row.object ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(row.object) ||
-        row.name !== proof.file.name ||
-        row.size !== String(proof.file.size) ||
-        (proof.fileObject && proof.fileObject !== row.object)
-      )
-        return unresolved('attachment_mismatch')
+      if (!row.object || !sameFileRow(proof, row)) return unresolved('attachment_mismatch')
       proof.fileObject ??= row.object
       if (
         row.confirmed &&
@@ -4474,18 +5983,36 @@ export function execute(
 
   // A date in the post-publish dialog can explain a stale or inert list.
   // It is never a visibility receipt and no dialog button is activated.
-  const studioDialogs =
-    dialogSelector + ',ytcp-video-share-dialog,ytcp-video-published-dialog,tp-yt-paper-dialog'
+  const confirmationDialogs =
+    dialogSelector +
+    (input.origin === 'https://studio.youtube.com'
+      ? ',ytcp-video-share-dialog,ytcp-video-published-dialog,tp-yt-paper-dialog'
+      : '')
   type StudioState = 'draft' | 'covered' | 'unknown' | 'public' | 'failed'
   const publishFailure = /^(?:publish failed|publishing failed|发布失败|發布失敗|發佈失敗)$/iu
   const publishNotice =
     /^(?:(?:已)?(?:发布于|發佈於|發布於)\s*\d{4}年\s*\d{1,2}月\s*\d{1,2}日|published (?:on )?[a-z]+ \d{1,2}, \d{4}|video published|视频已发布|影片已發佈|影片已發布)$/iu
-  function studioListRefresh(state: StudioState | undefined, modal: ReturnType<typeof studioModal>) {
+  function conflictsWith(
+    modal: NonNullable<ReturnType<typeof publicationOverlay>>,
+    kind: string,
+    id: string,
+  ) {
+    return (
+      modal.blocked ||
+      (modal.declared.size > 0 && (modal.declared.size !== 1 || !modal.declared.has(kind + ':' + id))) ||
+      (modal.ids.size > 0 && (kind !== 'video' || modal.ids.size !== 1 || !modal.ids.has(id)))
+    )
+  }
+  function studioListRefresh(
+    state: StudioState | undefined,
+    modal: ReturnType<typeof publicationOverlay>,
+  ) {
     const proof = isolated.__tabnipStudio
     if (
       !proof ||
       proof.view !== input.view ||
       proof.href !== location.href ||
+      proof.scope !== publicationScope() ||
       (state && state !== 'draft' && state !== 'covered') ||
       location.origin !== 'https://studio.youtube.com' ||
       !/^\/channel\/[\w-]+\/videos(?:\/(?:upload|shorts?|live))?\/?$/.test(location.pathname) ||
@@ -4493,14 +6020,7 @@ export function execute(
       [...new URLSearchParams(location.search).keys()].some((key) => key !== 'filter' && key !== 'sort')
     )
       return
-    if (
-      modal &&
-      (!modal.published ||
-        modal.failed ||
-        modal.blocked ||
-        (modal.ids.size && (modal.ids.size !== 1 || !modal.ids.has(proof.id))))
-    )
-      return
+    if (modal && (!modal.published || modal.failed || conflictsWith(modal, 'video', proof.id))) return
     if (state !== 'draft' && !(modal && (state === 'covered' || modal.ids.has(proof.id)))) return
     const editors = findControls(
       document.body,
@@ -4525,14 +6045,17 @@ export function execute(
     return proof.id
   }
 
-  function studioModal() {
-    // Ignore a wrapper around the actual modal, but never skip a second one.
-    const dialogs = findControls(document.body, studioDialogs).filter(shown)
-    const modal = dialogs.filter((el) => !findControls(el, studioDialogs).some(shown))
-    const dialog = modal[0]
+  // A confirmation may split its stable ID, heading and share control
+  // between nested wrappers. Inspect the entire chain, never sibling dialogs.
+  function publicationOverlay() {
+    const dialogs = findControls(document.body, confirmationDialogs).filter(shown)
+    const dialog = dialogs.find((el) => !dialogs.some((other) => other !== el && inside(other, el)))
     if (!dialog) return
-    const ids = studioIds(dialog)
-    let blocked = modal.length > 1 || !!closest(dialog, 'form,[role="form"],[aria-busy="true"]')
+    const ids = new Set<string>()
+    const declared = new Map<string, string>()
+    let blocked =
+      dialogs.filter((el) => !dialogs.some((other) => other !== el && inside(el, other))).length !== 1 ||
+      !!closest(dialog, 'form,[role="form"],[aria-busy="true"]')
     let published = false
     let failed = false
     const inspectLink = (raw: string) => {
@@ -4549,21 +6072,37 @@ export function execute(
     const items = findControls(dialog, '*')
     for (const el of [dialog, ...items]) {
       if (input.deadline !== undefined && Date.now() > input.deadline)
-        return { ids, published, failed, blocked: true }
-      if (!shown(el) || closest(el, 'aside,nav,article,' + editor)) continue
+        return { dialog, declared, ids, published, failed, blocked: true }
+      if (!shown(el) || closest(el, 'aside,nav,article,[role="menu"],[role="listbox"]')) continue
+      if (
+        el.matches(
+          mediaMeters +
+            ',input:not([readonly]):not([type="hidden"]),textarea:not([readonly]),select,[role="textbox"]:not([aria-readonly="true"]),' +
+            editor,
+        )
+      )
+        blocked = true
+      if (closest(el, editor)) continue
+      itemIds(el, declared)
       for (const id of studioIds(el)) ids.add(id)
       if (el instanceof HTMLAnchorElement) {
         inspectLink(el.href)
         const id = el.origin === input.origin && studioEditId(el.pathname)
         if (id) ids.add(id)
       }
-      if (el instanceof HTMLInputElement && el.readOnly) inspectLink(el.value)
+      if ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.readOnly)
+        inspectLink(el.value.trim())
+      else if (
+        !el.childElementCount &&
+        el.matches('[role="link"],[role="textbox"][aria-readonly="true"],output,#video-url,#share-url')
+      )
+        inspectLink(el.textContent.trim())
       if (
         el.matches('button,[role="button"],[role="alert"]') &&
         /^(?:publish|save|submit|discard|发布|發布|發佈|保存|提交|放弃|放棄)$/iu.test(controlLabel(el))
       )
         blocked = true
-      if (closest(el, 'button,a,input,[role="button"],#video-title')) continue
+      if (closest(el, 'button,a,input,textarea,[role="button"],#video-title')) continue
       // The date can be a direct text node next to Close or a share link.
       const text = [...el.childNodes]
         .filter((n) => n.nodeType === Node.TEXT_NODE)
@@ -4571,11 +6110,20 @@ export function execute(
         .join('')
         .trim()
         .replace(/\s+/gu, ' ')
-      if (publishFailure.test(text)) failed = true
-      if (publishNotice.test(text) || (el.children.length && publishNotice.test(noticeText(el))))
-        published = true
+      const combined =
+        el.children.length && el.matches('h1,h2,h3,h4,span,p,[role="heading"],' + notices)
+          ? noticeText(el)
+          : ''
+      if (
+        rejectedPost.test(text) ||
+        publishFailure.test(text) ||
+        rejectedPost.test(combined) ||
+        publishFailure.test(combined)
+      )
+        failed = true
+      if (publishNotice.test(text) || publishNotice.test(combined)) published = true
     }
-    return { ids, published, failed, blocked }
+    return { dialog, declared, ids, published, failed, blocked }
   }
 
   // Only the persisted visibility column in the content list is evidence.
@@ -4670,7 +6218,7 @@ export function execute(
     }
     if (input.deadline !== undefined && Date.now() > input.deadline) return { ok: false, code: 'stale' }
     if (active) return { ok: true, studioVideoId: active }
-    const modal = studioModal()
+    const modal = publicationOverlay()
     // A conflicting post-publish message must not authorize either a new
     // publish attempt or a close, even when its underlying list is visible.
     if (modal) {
@@ -4678,9 +6226,7 @@ export function execute(
         if (
           (state === 'public' && modal.failed) ||
           (state === 'failed' && modal.published) ||
-          (proof?.id === id &&
-            (modal.published || modal.failed) &&
-            (modal.blocked || modal.ids.size > 1 || (modal.ids.size && !modal.ids.has(id))))
+          (proof?.id === id && conflictsWith(modal, 'video', id))
         )
           states.set(id, 'unknown')
       }
@@ -4698,27 +6244,10 @@ export function execute(
     return {
       ok: true,
       studioPublic,
+      ...(input.publication === 'bound' ? { rowScope: publicationScope() } : {}),
       ...(studioFailed.length ? { studioFailed } : {}),
       ...(studioRefresh ? { studioRefresh } : {}),
     }
-  }
-
-  if (input.mode === 'refreshStudio') {
-    if (
-      !recheckOwnership ||
-      !input.refreshId ||
-      !input.studioVideoId ||
-      studioStatus().studioRefresh !== input.studioVideoId ||
-      input.deadline === undefined ||
-      Date.now() >= input.deadline
-    )
-      return { ok: false, code: 'stale' }
-    // Request the same, allowlisted list with GET. reload() could replay a
-    // POST. A click, a form submission or a destination from the site is unsafe.
-    delete isolated.__tabnipStudio
-    delete isolated.__tabnipView
-    location.replace(location.href)
-    return { ok: true }
   }
 
   // One marker may carry several declarations while the page is being
@@ -4836,7 +6365,36 @@ export function execute(
     /^(?:(?:article |post |video |item )?published(?: successfully)?|发布成功|已发布|發佈成功|發布成功|已發佈|已發布)[.!。！]?$/iu
   const rejectedPost =
     /^(?:publish(?:ing)? failed|submission failed|failed to (?:publish|submit)|发布失败|提交失败|發布失敗|發佈失敗|提交失敗)[.!。！]?$/iu
-  function listingEvidence(): PublicationItem[] {
+  // Support the standard headers / aria-labelledby relationship in a
+  // result table or grid, without guessing a column from its index.
+  function visibilityFields(row: HTMLElement, here: (el: HTMLElement) => boolean) {
+    const marker =
+      visibilityCell + ',[data-visibility],[data-publication-status],[data-field="visibility"]'
+    const gridSelector = 'table,[role="table"],[role="grid"],[role="treegrid"]'
+    const grid = closest(row, gridSelector)
+    return findControls(
+      row,
+      marker + ',td[headers],[role="cell"][aria-labelledby],[role="gridcell"][aria-labelledby]',
+    ).filter((cell) => {
+      if (!here(cell)) return false
+      if (cell.matches(marker)) return true
+      if (!grid) return false
+      const id = cell.getAttribute('headers') ?? cell.getAttribute('aria-labelledby')
+      if (!id || /\s/u.test(id)) return false
+      const tree = cell.getRootNode() as Document | ShadowRoot
+      const header = tree.getElementById(id)
+      return (
+        header instanceof HTMLElement &&
+        header.matches('th,[role="columnheader"]') &&
+        shown(header) &&
+        closest(header, gridSelector) === grid &&
+        !inside(row, header) &&
+        Array.from(tree.querySelectorAll('[id]')).filter((node) => node.id === id).length === 1 &&
+        /^(?:visibility|audience|可见性|可見性|公开范围|公開範圍)$/iu.test(noticeText(header))
+      )
+    })
+  }
+  function listingEvidence(observations?: ResourceRow[]): PublicationItem[] {
     if (activeModal(document)) return []
     const scope = publicationScope()
     if (!scope) return []
@@ -4855,31 +6413,60 @@ export function execute(
           if (match) ids.set(match[1] + ':' + match[2], match[2]!)
         }
       }
-      const cells = findControls(
-        row,
-        visibilityCell + ',[data-visibility],[data-publication-status],[data-field="visibility"]',
-      ).filter(here)
-      const confirmed =
-        ids.size === 1 &&
-        cells.length > 0 &&
-        !closest(row, '[aria-busy="true"]') &&
-        !findControls(
-          row,
-          '[aria-busy="true"],[role="alert"],[data-publish-error],progress,[role="progressbar"]',
-        ).some(here) &&
-        cells.every(
-          (el) =>
-            !closest(el, omitEvidence + ',' + notices + ',button,[role="button"]') &&
-            !findControls(el, 'input,select,[role="option"],[role="menuitem"]').some(shown) &&
-            /^(?:public|公开|公開)$/iu.test(noticeText(el)),
+      if (!ids.size) continue
+      const cells = visibilityFields(row, here)
+      const moving = !!closest(row, '[aria-busy="true"]') || findControls(row, mediaMeters).some(here)
+      const denied = findControls(row, '[role="alert"],[data-publish-error]').some(here)
+      const values = cells.map((el) => {
+        if (
+          closest(el, omitEvidence + ',' + notices + ',button,[role="button"]') ||
+          findControls(el, 'input,select,[role="option"],[role="menuitem"],[role="radio"]').some(shown)
         )
-      for (const [key, id] of ids)
-        states.set(
-          key,
-          confirmed && !states.has(key) && validItem(id)
-            ? { id, kind: key.split(':')[0]!, scope }
-            : null,
+          return ''
+        const value = noticeText(el)
+        const label = el.getAttribute('aria-label')?.trim()
+        // A chooser or contradictory accessible value is not the actual
+        // saved audience. Do not use the text of a menu as a result cell.
+        if (
+          findControls(el, 'button,[role="button"]').some(
+            (btn) => shown(btn) && (btn.textContent.trim() || btn.querySelector('input,select')),
+          )
         )
+          return ''
+        const publicValue = /^(?:public|公开|公開)$/iu
+        const declarations = [
+          el.getAttribute('data-visibility'),
+          el.getAttribute('data-publication-status'),
+        ]
+        if (declarations.some((state) => state?.trim() && !publicValue.test(state.trim()))) return ''
+        if (
+          value &&
+          label &&
+          !publicValue.test(label) &&
+          !/^(?:visibility|audience|可见性|可見性|公开范围|公開範圍)$/iu.test(label)
+        )
+          return ''
+        return value || label || ''
+      })
+      const positive =
+        values.length > 0 && values.every((value) => /^(?:public|公开|公開)$/iu.test(value))
+      const state: ResourceRow['state'] =
+        ids.size !== 1
+          ? 'conflict'
+          : denied
+            ? 'rejected'
+            : moving
+              ? 'pending'
+              : positive
+                ? 'confirmed'
+                : cells.length
+                  ? 'conflict'
+                  : 'unknown'
+      for (const [key, id] of ids) {
+        const item = { id, kind: key.split(':')[0]!, scope }
+        if (validItem(id)) observations?.push({ ...item, state })
+        states.set(key, state === 'confirmed' && !states.has(key) && validItem(id) ? item : null)
+      }
     }
     return [...states.values()].filter((v): v is PublicationItem => v !== null)
   }
@@ -4893,15 +6480,8 @@ export function execute(
       return false
     const hints = (text: string) =>
       notice ? text === notice : posted.test(text) || publishNotice.test(text)
-    const modal = studioModal()
-    if (
-      modal &&
-      (modal.failed ||
-        modal.blocked ||
-        modal.ids.size > 1 ||
-        (modal.ids.size && !modal.ids.has(item.id)))
-    )
-      return false
+    const modal = publicationOverlay()
+    if (modal && (modal.failed || conflictsWith(modal, item.kind, item.id))) return false
     if (
       !notice &&
       item.kind === 'video' &&
@@ -4914,6 +6494,11 @@ export function execute(
     if (matching.length !== 1) return false
     const target = matching[0]!
     const ids = new Map<string, string>()
+    if (modal) {
+      if (!inside(modal.dialog, target)) return false
+      for (const wrapper of [modal.dialog, ...findControls(modal.dialog, confirmationDialogs)])
+        if (inside(wrapper, target)) itemIds(wrapper, ids)
+    }
     itemIds(target, ids)
     for (const child of findControls(target, identifying).filter(shown)) itemIds(child, ids)
     return ids.size === 1 && ids.has(item.kind + ':' + item.id)
@@ -5375,12 +6960,35 @@ export function execute(
     return pending
   }
 
+  if (input.mode === 'refreshStudio') {
+    if (
+      !recheckOwnership ||
+      !input.refreshId ||
+      !input.studioVideoId ||
+      studioStatus().studioRefresh !== input.studioVideoId ||
+      input.deadline === undefined ||
+      Date.now() >= input.deadline
+    )
+      return { ok: false, code: 'stale' }
+    // Request the same, allowlisted list with GET. reload() could replay a
+    // POST. A click, a form submission or a destination from the site is unsafe.
+    delete isolated.__tabnipStudio
+    delete isolated.__tabnipView
+    location.replace(location.href)
+    return { ok: true }
+  }
+
   if (input.mode === 'check' && input.checkEffect) {
     const effect = observedEffect(input.checkEffect)
     return effect ? { ok: true, effect } : { ok: true }
   }
-  if (input.mode === 'check' && input.publication === 'rows')
-    return { ok: true, publicRows: listingEvidence() }
+  if (input.mode === 'check' && input.resourceRows) return readResourceRows()
+  if (input.mode === 'check' && input.publication === 'rows') {
+    const publicationRows: ResourceRow[] = []
+    const publicRows = listingEvidence(publicationRows)
+    if (input.deadline !== undefined && Date.now() >= input.deadline) return { ok: false, code: 'stale' }
+    return { ok: true, publicRows, publicationRows, resultScope: publicationScope() }
+  }
   if (input.mode === 'check' && input.submission && !input.inspect) {
     const acknowledgement = publicationProof()
     if (input.publication === 'receipt') return { ok: true, acknowledgement }
@@ -5388,6 +6996,16 @@ export function execute(
       const publicRows = listingEvidence()
       if (publicRows.some((item) => sameItem(acknowledgement, item)))
         return { ok: true, acknowledgement, publicRows }
+      // A confirmation without a public row stays pending. Preserve the
+      // guarded list refresh for an eligible stale list in this same tab.
+      if (input.publication === 'bound') {
+        if (studioSubmission) {
+          const status = studioStatus()
+          if (status.studioRefresh) return { ...status, issues: ['public_row_missing'] }
+          if (!status.ok || status.studioPublic?.includes(acknowledgement.id)) return status
+        }
+        return { ok: true, acknowledgement, publicRows: [] }
+      }
     }
   }
   if (input.mode === 'read' || input.mode === 'check') {
@@ -5397,6 +7015,7 @@ export function execute(
       const proof = isolated.__tabnipUpload
       const finish = (result: PageOutput) => {
         if (proof && isolated.__tabnipUpload === proof) {
+          if (input.observeUpload) result.uploadFacts = observeSelection(proof, result)
           if (result.code === 'upload_failed') proof.rejected = true
           else if (result.verified) proof.recovered = true
         }
@@ -5960,6 +7579,47 @@ export function execute(
           const audio = files.length === 1 && files[0]!.type.startsWith('audio/') && files[0]!.size > 0
           const videoName = video || audio ? files[0]!.name : undefined
           const before = uploadSignals(context, notice, true, imageName, videoName)
+          const scope = files.length === 1 && files[0]!.size > 0 ? publicationScope() : undefined
+          const startRoot = scope && !context.draftId ? uploadEditor() : undefined
+          const holder =
+            context.draft ?? context.form ?? context.dialog ?? context.composer ?? before.pin?.root
+          const initialRoot =
+            imageName && !node.files?.length && holder instanceof HTMLElement && holder !== document.body
+              ? holder
+              : undefined
+          const priorDrafts =
+            scope && imageName && !context.draftId
+              ? new Set(
+                  findControls(document.body, '[data-draft-id]').map((el) =>
+                    el.getAttribute('data-draft-id')!,
+                  ),
+                )
+              : undefined
+          const priorObjects = scope
+            ? new Set(
+                findControls(document.body, resourceSelector).flatMap((el) =>
+                  [
+                    el.getAttribute('data-file-id'),
+                    el.getAttribute('data-asset-id'),
+                    el.getAttribute('data-video-id'),
+                    el.getAttribute('video-id'),
+                  ].filter((id): id is string => !!id),
+                ),
+              )
+            : undefined
+          if (
+            prior?.recovered &&
+            prior.scope === scope &&
+            !prior.rejected &&
+            ((prior.replacement &&
+              prior.replacement.context.draftId === context.draftId &&
+              prior.replacement.context.href === context.href) ||
+              (prior.photoDraft &&
+                prior.photoDraft.id === context.draftId &&
+                prior.photoDraft.href === context.href)) &&
+            [...keys].some((key) => prior.keys.has(key))
+          )
+            return 'duplicate'
           if (before.pin?.singleImage && before.pin.occupied && before.pin.asset.status === 'unknown')
             return
           // Clearing files asynchronously does not undo the selection.
@@ -6004,8 +7664,40 @@ export function execute(
             before.pin.picker === node &&
             !before.pin.occupied &&
             !node.files?.length
+          // A single-slot mixed picker can prove an actual image selection
+          // only in this document, on a newly assigned draft and with a
+          // dedicated asset receipt. Never mint a reload key for it.
+          const mixedPicker =
+            initialRoot &&
+            priorDrafts &&
+            !node.multiple &&
+            !singleImagePicker(node) &&
+            node.accept
+              .toLowerCase()
+              .split(',')
+              .some((type) => {
+                const accept = type.trim()
+                return (
+                  accept === 'image/*' ||
+                  accept === files[0]!.type ||
+                  (accept.startsWith('.') && files[0]!.name.toLowerCase().endsWith(accept))
+                )
+              })
+          const modal = entry.scope?.modal
           const proof: UploadProof = {
             ...context,
+            shell:
+              modal &&
+              context.dialog instanceof HTMLElement &&
+              context.dialog !== modal &&
+              wrapsDialog(modal, context.dialog)
+                ? modal
+                : undefined,
+            scope,
+            priorObjects,
+            mixedPicker: mixedPicker ? true : undefined,
+            initialRoot,
+            priorDrafts,
             picker: node,
             files: files.map((file) => new WeakRef(file)),
             keys,
@@ -6022,17 +7714,57 @@ export function execute(
             before,
           }
           return () => {
+            prior?.events?.abort()
             isolated.__tabnipUpload = proof
-            if (before.picture || comparePin) proof.originalImage = imageIdentity(files[0]!)
+            if (scope && !context.draftId) {
+              const opened = uploadEditor()
+              if (opened && opened !== startRoot) proof.opened = new WeakRef(opened)
+            }
+            // Record a typed, scoped object created during the selection events,
+            // before the page or a later poll can introduce a different asset.
+            if (
+              scope &&
+              proof.file &&
+              !before.row.count &&
+              !before.busy &&
+              !before.failed &&
+              !before.conflict
+            ) {
+              const row = fileRows(uploadQuery(proof), false)
+              if (row.element && sameFileRow(proof, row))
+                proof.assigned = resourceFor(row.element, scope)
+            }
+            if (before.picture || comparePin || mixedPicker)
+              proof.originalImage = imageIdentity(files[0]!)
+            trackPhotoDraft(proof)
+            if (imageName && !node.isConnected && context.dialog instanceof HTMLElement) {
+              const inputs = findControls(context.dialog, 'input[type="file"]')
+              const fresh = inputs[0]
+              if (
+                inputs.length === 1 &&
+                fresh instanceof HTMLInputElement &&
+                !fresh.files?.length &&
+                fresh.accept === node.accept &&
+                fresh.multiple === node.multiple &&
+                sameEditor(fresh, context)
+              )
+                proof.renewed = new WeakRef(fresh)
+            }
             // A later choice (including a manual one during a handoff)
             // invalidates the association even if the site clears it again.
-            const invalidate = () => {
-              node.removeEventListener('input', invalidate)
-              node.removeEventListener('change', invalidate)
+            const events = (proof.events = new AbortController())
+            const invalidate = (event: Event) => {
+              const input = event.composedPath()[0]
+              if (input !== node && (!(input instanceof HTMLInputElement) || input.type !== 'file'))
+                return
+              events.abort()
               if (isolated.__tabnipUpload === proof) delete isolated.__tabnipUpload
             }
-            node.addEventListener('input', invalidate)
-            node.addEventListener('change', invalidate)
+            for (const type of ['input', 'change']) {
+              node.addEventListener(type, invalidate, { signal: events.signal })
+              if (scope || imageName)
+                document.addEventListener(type, invalidate, { capture: true, signal: events.signal })
+            }
             return () => {
               if (proof.wasInvalid) return false
               proof.rejected = true
@@ -6538,7 +8270,12 @@ export function execute(
           }
         }
         if (studioSubmission && input.studioVideoId)
-          isolated.__tabnipStudio = { view: input.view, href: location.href, id: input.studioVideoId }
+          isolated.__tabnipStudio = {
+            view: input.view,
+            href: location.href,
+            id: input.studioVideoId,
+            scope: publicationScope(),
+          }
         const effectWatch = watchControl(el)
         const localIdentity =
           typeof input.expected === 'object' &&

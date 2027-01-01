@@ -41,12 +41,14 @@ export class ObservationWindow {
   }
 }
 
-// Only a known, completed selection followed by a consumed file control
-// may initiate automatic receipt observation. Never infer dispatch from
-// transport loss, a navigation, a replaced file, or a generic "unknown".
-export function consumedPicker(issues?: readonly PageIssue[]) {
+// Only explicit observations made after the selection events can start a
+// read-only check. A replacement editor must still prove resource ownership.
+// No observation follows transport loss, file substitution or bare "unknown".
+export function changedPicker(issues?: readonly PageIssue[]) {
   return (
     issues?.length === 1 &&
-    (issues[0] === 'upload_picker_cleared' || issues[0] === 'upload_picker_removed')
+    (issues[0] === 'upload_picker_cleared' ||
+      issues[0] === 'upload_picker_removed' ||
+      issues[0] === 'upload_context_changed')
   )
 }

@@ -143,7 +143,16 @@ JSON
 
 `status TASK` 可查看原操作。`expect TASK --resume [SECONDS]` 只复核待确认的结果，不重复写入或执行剩余批次。超时和 `unknown` 都不能证明原操作失败。请勿重新选文件或重复提交。
 
-可选参数 `--from READ_TASK` 允许使用同一配置下另一个已授权、同源、运行中的只读任务，核对原任务已绑定的公开记录。两个任务都须保有原来的控制权。
+返回 `publication_receipt_missing` 时，原页还没有与本次操作匹配的提交回执。`public_row_missing` 表示已有回执，尚未核实公开状态。日期或分享链接本身不能证明已公开。
+
+`expect TASK --resume --from READ_TASK [SECONDS]` 从另一个已授权的只读任务核对结果。两个任务须在同一浏览器配置中运行，使用相同的协议、主机和有效端口，并保有原来的控制权。核对期间保留原编辑页和结果列表。
+
+- 核对单个附件时，原页须能把那次选择与一个新增素材明确关联。只读列表须在相同账号或工作区、相同草稿下显示该素材处理完成。指定了 `--expect` 时仍需满足原条件。启用这项核对后，缺少列表回执时不能改用原页提示结束核验。
+- 核对提交时，原页须有匹配回执，列表须显示同一条目公开。公开记录只说明列表中的可见性，无法证明匿名访客可以访问。
+
+两边的结果须连续一致。列表页换了文档、被接管或失去授权时，本次核对终止。原操作仍待确认时，可在核实页面后重新发起只读核对。
+
+部分操作返回 `evidence`，分别说明已观察到的事实。`reportedReady` 是编辑器的提示，`processed` 表示已从独立来源核实处理结果，`readyToSubmit` 还要求有可用的提交控件。它不会自动提交。`acknowledgement` 和 `publicRecord` 分别表示提交回执和公开记录。各阶段用 `confirmed`、`pending`、`unknown`、`conflict`、`rejected` 区分已确认、进行中、缺少证据、证据冲突和明确拒绝。本版本不监听网络请求，`transport` 保持 `unknown`。
 
 ## 逐条操作
 
@@ -204,7 +213,9 @@ tabnip field TASK NEW_REF
 | `pin TASK [--timing]` | 当前 Pin 的可见字段、素材信息和可选的耗时。`empty` 表示确认空值，`unavailable` 表示字段不可读。 |
 | `attachments TASK [--match IMAGE]` | 当前编辑器的附件预览。可选的本机图片仅供像素比对，不会传给网页。 |
 
-附件预览、文件身份和上传完成是独立的结果。只有 `pixels: "match"` 表示像素一致。
+只有 `pixels: "match"` 表示预览与原图像素一致。即使像素相同，`status: "busy"` 仍表示传输或处理尚未核实。此时命令返回失败，保留原任务的上传状态。
+
+有选文件记录、进度未结束或无法确定唯一预览时，`attachments` 还会返回 `attachmentCheck`。其中 `scope` 和 `selection` 说明当前编辑区域和文件框变化，`conflict` 标出冲突位置。`meter` 和 `otherMeters` 合计最多列出八条有阻塞的进度信息，`blocked` 包含所有阻塞项，`activity` 说明活动提示的来源。只有文件名匹配的按钮而没有可读图片时，`namedControls` 和 `previews` 会分开计数。`playback` 和 `quotas` 分别统计能确认归属的播放进度和文字计数。`unbound` 表示仍无法确定归属。诊断只描述这次读取，不会解除上传保护。
 
 ## 读取结果
 
@@ -234,12 +245,17 @@ tabnip field TASK NEW_REF
 | `upload_picker_cleared`、`upload_picker_removed` | 网站在收到选择事件后清空或移除了文件框。上传可能已经开始，不能据此判定成功或失败。 |
 | `upload_record_missing`、`upload_context_changed`、`upload_file_changed` | 原选择记录缺失、编辑环境变化或文件对象被替换。 |
 | `upload_busy`、`video_processing` | 编辑器仍忙，或上传、处理、检查尚在进行。 |
+| `progress_unbound` | 无法判断进度条属于哪个操作，暂不确认结果。 |
+| `resource_missing`、`resource_row_missing` | 缺少能绑定到本次选择的素材编号，或独立列表中尚未找到对应记录。 |
+| `resource_pending`、`resource_rejected` | 尚未连续核实处理完成，或独立记录明确显示失败。 |
+| `resource_conflict`、`source_changed` | 身份或结果冲突，或核对期间页面发生变化。请保留原任务核实。 |
 | `attachment_mismatch` | 附件身份发生变化，或原选择与当前回执相互冲突。 |
 | `video_mismatch` | 视频文件名、编号或数量无法与原选择对应。 |
 | `pin_media_ambiguous`、`pin_preview_missing`、`pin_preview_unreadable` | 素材有歧义、未找到预览或只有控件而没有可解码的图片。 |
 | `pin_pixels_differ`、`pin_pixels_unavailable` | 原图和预览不同，或浏览器无法读取完整像素。 |
 | `pin_pixels_match`、`upload_unconfirmed` | 像素比对通过仍需独立的上传完成证据。`upload_unconfirmed` 也可能单独出现，表示证据不足。 |
 
+文件框消失后，`expect TASK --resume` 可在原页面复核这次选择。弹窗只使用自己的附件和回执。空白编辑器生成草稿时，Tabnip 核对原账号、草稿、文件身份和上传完成提示。转码后的预览必须能通过同一个素材编号追溯到此前两次像素一致的原图。仅有「已保存」、文件名、尺寸或 100% 进度时，上传仍待确认。
 
 ## 滚动结果
 

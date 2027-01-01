@@ -1,5 +1,17 @@
 # 操作结果与稳定性回归
 
+## 分阶段核对
+
+同一个操作分别记录本机选择、编辑器中的附件、素材身份、处理提示、独立记录和提交结果。每次只合并同一任务、控制轮次、文档、编辑区域和素材的观察。图像像素相同、已有编号指向同一对象、可追溯的派生图和来源不明的不同图片分开处理。文件名、尺寸、保存提示或请求结束都不能单独确认处理完成。
+
+独立核对使用原任务和另一个同源只读任务。两次观察之间如有缺失或冲突，从头计数。释放保护前再次核对页面是否变化。每次选文件和提交都只发送一次，复核只读。两个网页不能原子读取，核对之后发生的撤销、下架或访问策略变化需要重新确认。
+
+| 场景 | 检查 |
+| --- | --- |
+| 未知进度、弹窗和背景编辑器并存、图片缩放、同编号公开记录 | [分阶段回放](../tests/evidence.test.mjs) |
+| 原编辑器与只读页面之间切换账号、换稿、替换素材或断线 | [任务驱动](../tests/stability.test.mjs) |
+| 本地模拟分片、独立处理失败、同尺寸错图、公开和非公开状态 | [隔离浏览器](../tests/evidence-browser.mjs) |
+
 ## 审计结论
 
 从命令行、原生通信、扩展任务和页面脚本四层追踪同一个操作。以下问题均用隔离页面或模拟通信复现。
@@ -43,10 +55,10 @@
 | 原生、受控输入、富文本、开放式 Shadow DOM、弹窗、重复控件、标签、失焦回滚 | [页面](../tests/page.test.mjs)、[稳定性用例](../tests/stability.test.mjs) |
 | 图标按钮、悬停展开菜单、树项点击、自动切换和单次指定 CDP、每步断开调试连接 | [鼠标操作](../tests/pointer.mjs)、[完整 Chrome 流程](../tests/chrome.e2e.mjs) |
 | 文件选择、分块传输、拒绝、回执超时及恢复 | [文件框](../tests/upload.test.mjs)、[上传桥接](../tests/upload.integration.mjs)、[任务](../tests/tasks.test.mjs) |
-| 同一编辑器的普通图片和背景图、草稿重开、图层与重复主图、字数统计和真实上传、迟到与冲突回执、换图换号时保留保护 | [附件样例](../tests/media-surfaces.mjs)、[身份和回执](../tests/stability.test.mjs) |
+| 原图和背景图、字数统计和文件进度、弹窗与后台表单、首次分配草稿编号、迟到回执和转码后的图片 | [隔离浏览器](../tests/media-surfaces.mjs)、[进度与归属](../tests/stability.test.mjs)、[草稿与冲突](../tests/pin-draft.test.mjs) |
 | X 主页链接等待 10 秒超时后读取、同源导航和关闭，空编辑器，确认发布，提交超时后禁止重发和关闭 | [稳定性用例](../tests/stability.test.mjs)、[隔离 Chrome](../tests/stability.mjs) |
 | 原编辑器的 Studio 私享保存和检查结果、X 文件名与就绪状态、Pinterest 无编号预览的逐像素比对。冲突、处理中和仅保存草稿时保留待核验状态 | [三站隔离页面](../tests/drafts.mjs)、[视频回执](../tests/stability.test.mjs)、[单图回执](../tests/pin-draft.test.mjs) |
-| Studio 迟到的上传完成提示和唯一新链接，明确失败，重连后 X 新增移除按钮和有效视频预览、单图控件和原文件像素比对，另一张同尺寸图片，旧链接、换文件、换文档、换草稿和多个候选继续保护 | [稳定性用例](../tests/stability.test.mjs)、[隔离 Chrome](../tests/stability.mjs) |
+| Studio 迟到的上传完成提示和唯一新链接，明确失败，保留文件对象，或在文件框清空后核对原文件名和就绪状态，同时检查移除按钮和有效视频预览。单图核对控件和原文件像素，另一张同尺寸图片，旧链接、换文件、换文档、换草稿和多个候选继续保护 | [稳定性用例](../tests/stability.test.mjs)、[隔离 Chrome](../tests/stability.mjs) |
 | 单页应用切换、账号列表误判、旧提示、其他表单的回执、晚到的回执与重复提交 | [批次](../tests/batch.test.mjs)、[任务驱动](../tests/driver.test.mjs)、[隔离页面](../tests/stability.mjs) |
 | 原生进程断线、取消、重新连接、凭据回收、旧版回执不完整 | [本机集成](../tests/native.integration.mjs)、[任务恢复](../tests/tasks.test.mjs) |
 | 首次导航没有响应、同源跳转、越界暂停、接管、关闭竞态、邻居标签和控制权 | [浏览器绑定](../tests/browser.test.mjs)、[完整 Chrome 流程](../tests/chrome.e2e.mjs) |

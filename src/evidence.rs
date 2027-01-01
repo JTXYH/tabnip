@@ -19,7 +19,12 @@ fn valid_attachment(value: &Value, compare: bool, ok: bool) -> bool {
     let kind = value["kind"].as_str();
     let preview = value["status"] == "preview";
     let picture = matches!(kind, Some("image" | "canvas" | "background"));
-    let dimensions = preview && (picture || kind == Some("video"));
+    let busy_sample = compare
+        && !ok
+        && value["status"] == "busy"
+        && matches!(kind, Some("image" | "background"))
+        && matches!(value["pixels"].as_str(), Some("match" | "different"));
+    let dimensions = busy_sample || (preview && (picture || kind == Some("video")));
     let timed = preview && matches!(kind, Some("audio" | "video"));
     if obj.contains_key("asset")
         && !(compare
@@ -35,7 +40,9 @@ fn valid_attachment(value: &Value, compare: bool, ok: bool) -> bool {
         || (!compare && obj.contains_key("pixels"))
         || (compare
             && !ok
-            && !matches!(value["pixels"].as_str(), Some("unavailable" | "different")))
+            && !busy_sample
+            && value["pixels"] != "unavailable"
+            && !(preview && picture && value["pixels"] == "different"))
     {
         return false;
     }
@@ -70,6 +77,174 @@ fn valid_attachment(value: &Value, compare: bool, ok: bool) -> bool {
         } else {
             !obj.contains_key("duration")
         }
+}
+
+fn valid_meter(v: &Value) -> bool {
+    v.as_object().is_some_and(|m| m.len() == 5)
+        && matches!(
+            v["type"].as_str(),
+            Some("busy" | "native" | "value" | "spinner")
+        )
+        && matches!(
+            v["location"].as_str(),
+            Some("attachment" | "toolbar" | "editor")
+        )
+        && matches!(v["history"].as_str(), Some("prior" | "new" | "untracked"))
+        && matches!(v["label"].as_str(), Some("transfer" | "other" | "none"))
+        && matches!(
+            v["value"].as_str(),
+            Some("complete" | "incomplete" | "unspecified")
+        )
+}
+
+// The page supplies only counts and fixed observation states. These fields
+// describe a read, never a new source of attachment or upload authority.
+fn valid_attachment_check(value: &Value) -> bool {
+    let Some(fields) = value.as_object() else {
+        return false;
+    };
+    matches!(
+        value["scope"].as_str(),
+        Some("document" | "dialog" | "selection" | "ambiguous")
+    ) && fields.iter().all(|(key, v)| match key.as_str() {
+        "scope" => true,
+        "editors" | "pickers" | "previews" | "meters" | "quotas" | "terminal" | "blocked"
+        | "independent" | "related" | "playback" | "unbound" | "receipts" | "namedControls" => {
+            v.as_u64().is_some_and(|n| n <= u32::MAX as u64)
+        }
+        "conflict" => matches!(v.as_str(), Some("dialog" | "editor" | "picker" | "preview")),
+        "selection" => matches!(
+            v.as_str(),
+            Some("retained" | "cleared" | "removed" | "replaced" | "changed")
+        ),
+        "owner" => matches!(v.as_str(), Some("same" | "changed" | "unavailable")),
+        "draft" => matches!(v.as_str(), Some("same" | "new" | "changed" | "anonymous")),
+        "resource" => matches!(
+            v.as_str(),
+            Some("observed" | "matched" | "different" | "same_id" | "conflict")
+        ),
+        "video" => matches!(
+            v.as_str(),
+            Some("processing" | "ready" | "failed" | "conflict" | "unconfirmed")
+        ),
+        "activity" => matches!(v.as_str(), Some("file" | "notice" | "label" | "text")),
+        "meter" => valid_meter(v),
+        "otherMeters" => {
+            fields.contains_key("meter")
+                && v.as_array().is_some_and(|more| {
+                    !more.is_empty() && more.len() <= 7 && more.iter().all(valid_meter)
+                })
+        }
+        _ => false,
+    })
+}
+
+// Closed, structural reports only. They can never substitute for the
+// command-specific receipt or relax the protocol for an older client.
+fn valid_report(op: &str, args: &Value, reply: &Value, value: &Value) -> bool {
+    let Some(fields) = value.as_object() else {
+        return false;
+    };
+    let truth = |key: &str| {
+        matches!(
+            value[key].as_str(),
+            Some("confirmed" | "pending" | "unknown" | "rejected" | "conflict")
+        )
+    };
+    let independent = value["independent"] == "confirmed";
+    let separate = op == "expect" && args["resume"] == true && args["from"].is_string();
+    match value["operation"].as_str() {
+        Some("upload") => {
+            let success = reply["ok"] == true && reply["outcome"] == "uploaded";
+            let stages = [
+                "localSource",
+                "attachment",
+                "object",
+                "reportedReady",
+                "processed",
+                "draft",
+                "independent",
+                "readyToSubmit",
+            ];
+            (matches!(op, "upload" | "expect")
+                || (op == "receipt"
+                    && args["detail"] == "attachments"
+                    && reply.get("attachment").is_some()))
+                && fields.len() == stages.len() + 5
+                && stages.into_iter().all(truth)
+                && matches!(
+                    value["owner"].as_str(),
+                    Some("same" | "workspace" | "anonymous" | "changed")
+                )
+                && matches!(
+                    value["progress"].as_str(),
+                    Some("clear" | "unbound" | "independent" | "active" | "unknown")
+                )
+                && matches!(
+                    value["representation"].as_str(),
+                    Some(
+                        "unknown"
+                            | "candidate"
+                            | "exact_pixels"
+                            | "different"
+                            | "same_object"
+                            | "derived"
+                    )
+                )
+                && value["transport"] == "unknown"
+                && (value["readyToSubmit"] != "confirmed" || value["processed"] == "confirmed")
+                && (value["draft"] != "confirmed" || value["processed"] == "confirmed")
+                && (value["processed"] != "confirmed" || (independent && success))
+                && (!independent
+                    || (separate
+                        && success
+                        && reply["selected"] == 1
+                        && !matches!(
+                            value["representation"].as_str(),
+                            Some("different" | "same_object")
+                        )
+                        && !matches!(
+                            value["draft"].as_str(),
+                            Some("rejected" | "conflict" | "pending")
+                        )
+                        && !matches!(
+                            value["readyToSubmit"].as_str(),
+                            Some("rejected" | "conflict" | "pending")
+                        )
+                        && matches!(value["owner"].as_str(), Some("same" | "workspace"))
+                        && matches!(value["progress"].as_str(), Some("clear" | "independent"))
+                        && [
+                            "localSource",
+                            "attachment",
+                            "object",
+                            "reportedReady",
+                            "processed",
+                        ]
+                        .into_iter()
+                        .all(|s| value[s] == "confirmed")))
+        }
+        Some("submission") => {
+            let stages = [
+                "attempted",
+                "object",
+                "acknowledgement",
+                "publicRecord",
+                "independent",
+            ];
+            matches!(op, "expect" | "click" | "batch")
+                && fields.len() == stages.len() + 1
+                && stages.into_iter().all(truth)
+                && (value["publicRecord"] != "confirmed"
+                    || (reply["ok"] == true
+                        && reply["outcome"] == "submitted"
+                        && confirmed_post(reply)))
+                && (!independent
+                    || (separate
+                        && reply["publicRow"] == true
+                        && stages.into_iter().all(|s| value[s] == "confirmed")))
+        }
+        _ => false,
+    }
 }
 
 fn valid_field(field: &Value) -> bool {
@@ -232,6 +407,7 @@ fn uncertain_write(reply: &mut Value) {
             "alreadyFinished",
             "publicRow",
             "unresolved",
+            "evidence",
             "effect",
         ] {
             obj.remove(key);
@@ -489,9 +665,37 @@ pub fn check(
     if let Some(o) = reply.as_object_mut() {
         o.remove("terminalFrame");
         o.remove("sample");
+        o.remove("publicationRows");
+        for field in [
+            "uploadFacts",
+            "resourceRows",
+            "resultScope",
+            "binding",
+            "acknowledgement",
+            "publicRows",
+            "assetKey",
+        ] {
+            o.remove(field);
+        }
         if !allow_text {
             o.remove("terminal");
         }
+    }
+    if reply
+        .get("evidence")
+        .is_some_and(|value| !valid_report(op, args, reply, value))
+    {
+        *reply = json!({"ok":false,"code":"unknown","outcome":"unknown"});
+        return Ok(());
+    }
+    if reply.get("attachmentCheck").is_some_and(|diagnostics| {
+        op != "receipt"
+            || args["detail"] != "attachments"
+            || reply.get("attachment").is_none()
+            || !valid_attachment_check(diagnostics)
+    }) {
+        *reply = json!({"ok":false,"code":"unknown","outcome":"unknown"});
+        return Ok(());
     }
     if op == "receipt" {
         match args["detail"].as_str() {
@@ -502,6 +706,19 @@ pub fn check(
                     reply["ok"] == true,
                 ) || reply.get("selected").is_some()
                     || reply.get("urls").is_some()
+                    || reply.get("upload").is_some_and(|s| s != "unknown")
+                    || (reply["attachment"]["status"] == "busy"
+                        && reply["attachment"].get("width").is_some()
+                        && (reply["code"] != "media_unavailable"
+                            || reply["outcome"] == "ready"
+                            || reply["issues"].as_array().is_none_or(|issues| {
+                                !issues.iter().any(|i| {
+                                    matches!(
+                                        i.as_str(),
+                                        Some("progress_unbound" | "transfer_active")
+                                    )
+                                })
+                            })))
                     || reply
                         .get("outcome")
                         .is_some_and(|s| s != "ready" && s != "unknown" && s != "failed")
@@ -677,7 +894,12 @@ pub fn check(
         "expect" => {
             reply["code"] == "ready"
                 && (args.get("from").is_none()
-                    || (reply["publicRow"] == true && phase == Some("submitted")))
+                    || (reply["publicRow"] == true && phase == Some("submitted"))
+                    || (phase == Some("uploaded")
+                        && reply["evidence"]["operation"] == "upload"
+                        && reply["evidence"]["independent"] == "confirmed"
+                        && reply["evidence"]["processed"] == "confirmed"
+                        && reply.get("issues").is_none()))
                 && match phase {
                     Some("ready") => true,
                     None => args["resume"] != true,
@@ -726,6 +948,49 @@ pub fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separate_asset_confirmation_needs_a_consistent_receipt_and_all_bound_stages() {
+        let args = json!({"resume":true,"from":"read"});
+        let receipt = json!({"ok":true,"code":"ready","outcome":"uploaded","selected":1,
+            "evidence":{"operation":"upload","localSource":"confirmed","attachment":"confirmed",
+            "owner":"same","progress":"independent","representation":"exact_pixels","transport":"unknown",
+            "object":"confirmed","reportedReady":"confirmed","processed":"confirmed","draft":"unknown",
+            "independent":"confirmed","readyToSubmit":"unknown"}});
+        let mut valid = receipt.clone();
+        check("expect", "t", &args, &mut valid, 0).unwrap();
+        assert_eq!(valid["ok"], true);
+        for key in receipt["evidence"].as_object().unwrap().keys() {
+            let mut broken = receipt.clone();
+            broken["evidence"].as_object_mut().unwrap().remove(key);
+            check("expect", "t", &args, &mut broken, 0).unwrap();
+            assert_eq!(broken["ok"], false, "{key}");
+        }
+        for (key, value) in [
+            ("transport", "confirmed"),
+            ("object", "unknown"),
+            ("progress", "active"),
+            ("progress", "unbound"),
+            ("reportedReady", "pending"),
+            ("representation", "different"),
+            ("representation", "same_object"),
+            ("independent", "conflict"),
+            ("draft", "conflict"),
+            ("readyToSubmit", "rejected"),
+            ("extra", "anything"),
+            ("owner", "anonymous"),
+        ] {
+            let mut broken = receipt.clone();
+            broken["evidence"][key] = json!(value);
+            check("expect", "t", &args, &mut broken, 0).unwrap();
+            assert_eq!(broken["ok"], false, "{key}");
+        }
+        for other in [json!({"resume":true}), json!({"from":"read"})] {
+            let mut broken = receipt.clone();
+            check("expect", "t", &other, &mut broken, 0).unwrap();
+            assert_eq!(broken["ok"], false);
+        }
+    }
 
     #[test]
     fn same_draft_and_public_link_are_distinct_receipts() {
@@ -876,6 +1141,40 @@ mod tests {
         check("receipt", "t", &args, &mut valid, 0).unwrap();
         assert_eq!(valid["ok"], true);
         assert_eq!(valid["upload"], "unknown");
+    }
+
+    #[test]
+    fn a_busy_preview_can_report_pixels_but_never_an_upload_or_a_success() {
+        let args = json!({"detail":"attachments","compare":true});
+        let sample = json!({"ok":false,"code":"media_unavailable","outcome":"failed","upload":"unknown",
+            "issues":["upload_busy","progress_unbound"], "attachmentCheck":{"scope":"selection","meters":1,"blocked":1,
+              "meter":{"type":"value","location":"toolbar","history":"prior","label":"none","value":"incomplete"}},
+            "attachment":{"status":"busy","kind":"image","width":8,"height":6,"pixels":"match"}});
+        for pixels in ["different", "match"] {
+            let mut valid = sample.clone();
+            valid["attachment"]["pixels"] = json!(pixels);
+            check("receipt", "t", &args, &mut valid, 0).unwrap();
+            assert_eq!(valid["upload"], "unknown");
+            assert_eq!(valid["attachment"]["pixels"], pixels);
+        }
+        for (key, value) in [
+            ("ok", json!(true)),
+            ("outcome", json!("ready")),
+            ("upload", json!("uploaded")),
+            ("issues", json!([])),
+            ("attachmentCheck", json!({"scope":"selection","raw":"text"})),
+            ("attachmentCheck", json!({"scope":"selection","blocked":-1})),
+            ("attachmentCheck", json!({"scope":"unknown"})),
+        ] {
+            let mut bad = sample.clone();
+            bad[key] = value;
+            check("receipt", "t", &args, &mut bad, 0).unwrap();
+            assert_eq!(
+                bad,
+                json!({"ok":false,"code":"unknown","outcome":"unknown"}),
+                "{key}"
+            );
+        }
     }
 
     #[test]
