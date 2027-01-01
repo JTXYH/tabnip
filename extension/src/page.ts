@@ -559,6 +559,53 @@ export function execute(
     // at least one point must reach the frame through the embedding page.
     return !bounds || editableHit(frame, bounds)
   }
+  // Some portal libraries implement an actual modal with role=dialog and
+  // a named focused panel, but omit aria-modal. Only *narrow* the action
+  // scope when layout and the background's isolation independently agree.
+  // A focused floating inspector or ordinary non-modal dialog is not enough.
+  function implicitPortalModal(el: HTMLElement, focus: Element | null) {
+    if (
+      el.ownerDocument !== document ||
+      el.getAttribute('aria-modal') !== null ||
+      !focus ||
+      !inside(el, focus) ||
+      !(el.getAttribute('aria-label')?.trim() || el.getAttribute('aria-labelledby')?.trim())
+    )
+      return false
+    // The portal may use display:contents and pointer-events:none wrappers;
+    // neither makes a hit-tested, visible descendant itself hidden.
+    let layer: HTMLElement | undefined
+    for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (getComputedStyle(node).position !== 'fixed' || !visible(node, hidden)) continue
+      const r = node.getBoundingClientRect()
+      if (r.left <= 1 && r.top <= 1 && r.right >= width - 1 && r.bottom >= height - 1) {
+        layer = node
+        break
+      }
+    }
+    if (!layer) return false
+    // A real backdrop catches a point outside the panel, or a rendered
+    // sibling application is explicitly inaccessible. Do not read hidden
+    // content or relax any visibility or hit-test checks for controls.
+    const backdrop = overlayBackdrop(el)
+    if (backdrop && !backdrop.closest(actionTarget) && !backdrop.querySelector(actionTarget)) return true
+    for (let node: HTMLElement | null = layer; node?.parentElement; node = node.parentElement) {
+      for (const sibling of node.parentElement.children) {
+        if (
+          sibling !== node &&
+          isNode(sibling, HTMLElement) &&
+          sibling.matches('[inert],' + hiddenAria) &&
+          visible(sibling, omit.replace(hiddenAria, ':not(*)').replace('[inert]', ':not(*)')) &&
+          sibling.querySelector(actionTarget)
+        ) {
+          const r = sibling.getBoundingClientRect()
+          if (r.width >= width * 0.5 && r.height >= height * 0.5) return true
+        }
+      }
+      if (node.parentElement === document.body) break
+    }
+    return false
+  }
   // A role alone is not modal. Ignore hidden templates, covered dialogs
   // and empty overlay divs. The browser's top layer wins over stale focus.
   function activeModal(doc: Document): HTMLElement | null {
@@ -574,15 +621,14 @@ export function execute(
     for (const el of candidates) {
       if (!visible(el)) continue
       const native = el.localName === 'dialog' && el.matches(':modal')
-      if (
-        !native &&
-        (el.getAttribute('aria-modal') !== 'true' ||
-          (!el.textContent.trim() && !el.querySelector(actionTarget + ',iframe')))
-      )
-        continue
+      const declared = el.getAttribute('aria-modal') === 'true'
+      if (!native && !el.textContent.trim() && !el.querySelector(actionTarget + ',iframe')) continue
       const bounds = box(el)
       if (!bounds || !editableHit(el, bounds)) continue
-      const score = (native ? 2 : 0) + (focus && inside(el, focus) ? 1 : 0)
+      const implicit = !native && !declared && implicitPortalModal(el, focus)
+      if (!native && !declared && !implicit) continue
+      // Native and explicit modals take priority over an inferred portal.
+      const score = (native ? 4 : declared ? 2 : 0) + (focus && inside(el, focus) ? 1 : 0)
       if (score < priority) continue
       priority = score
       active = el

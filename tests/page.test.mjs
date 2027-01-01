@@ -94,6 +94,121 @@ test('only the foreground modal owns refs, including when it opens or closes wit
   assert.equal(d.querySelector('textarea').value, '')
 })
 
+test('named focused portal dialogs isolate real modal controls without aria-modal', (t) => {
+  const { run, d, w } = fixture(
+    t,
+    '<main id="app"><button id="outside">Background</button><input aria-label="Other editor"></main>' +
+      '<div id="shade" style="position:fixed" hidden></div>' +
+      '<div id="portal" role="presentation" style="position:fixed;pointer-events:none" hidden>' +
+      '<div style="display:contents;pointer-events:none"><div style="display:contents">' +
+      '<div id="dialog" role="dialog" aria-labelledby="title" tabindex="-1" style="pointer-events:auto">' +
+      '<h2 id="title">Drafts</h2><button id="back" aria-label="Back">Back</button>' +
+      '<a role="tab" href="/items">Unsent posts</a><p>Hold that thought</p></div></div></div></div>',
+  )
+  // The DOM simulator must reflect browser layout: display:contents and
+  // pointer-events:none on ancestors do not hide hit-tested descendants.
+  w.HTMLElement.prototype.checkVisibility = function () {
+    return !this.closest('[style*="display:none"],[style*="visibility:hidden"]')
+  }
+  const app = d.querySelector('#app'),
+    portal = d.querySelector('#portal')
+  const shade = d.querySelector('#shade'),
+    dialog = d.querySelector('#dialog')
+  const back = d.querySelector('#back'),
+    outside = d.querySelector('#outside')
+  const full = () => ({
+    left: 0,
+    top: 0,
+    right: w.innerWidth,
+    bottom: w.innerHeight,
+    width: w.innerWidth,
+    height: w.innerHeight,
+  })
+  app.getBoundingClientRect = portal.getBoundingClientRect = shade.getBoundingClientRect = full
+  const bounds = () => ({ left: 200, top: 100, right: 600, bottom: 500, width: 400, height: 400 })
+  dialog.getBoundingClientRect = back.getBoundingClientRect = bounds
+  let block = false,
+    hit = back,
+    count = 0
+  d.elementFromPoint = (x) => (x < 100 ? (block ? shade : outside) : hit)
+  back.onclick = () => count++
+  const page = () => run('read', { refs: true }).page
+  const labels = () => Array.from(page().controls, (c) => c.label)
+  const before = page().controls.find((c) => c.label === 'Background').ref
+  portal.hidden = false
+  // Portal and name/focus alone are ordinary non-modal UI.
+  dialog.focus()
+  assert.ok(labels().includes('Background'))
+  // Variant 1: a true backdrop stops background interaction.
+  shade.hidden = false
+  block = true
+  assert.equal(run('click', { ref: before }).code, 'stale')
+  let modal = page()
+  assert.deepEqual(
+    Array.from(modal.controls, (c) => c.label),
+    ['Back', 'Unsent posts'],
+  )
+  assert.ok(modal.controls.every((c) => c.inDialog))
+  assert.match(modal.text, /Hold that thought/)
+  assert.doesNotMatch(modal.text, /Background/)
+  assert.equal(run('click', { ref: modal.controls[0].ref }).ok, true)
+  assert.equal(count, 1)
+  // Variant 2: an aria-hidden/inert background application next to a portal.
+  shade.hidden = true
+  block = false
+  app.setAttribute('aria-hidden', 'true')
+  dialog.focus()
+  modal = page()
+  assert.deepEqual(
+    Array.from(modal.controls, (c) => c.label),
+    ['Back', 'Unsent posts'],
+  )
+  assert.ok(modal.controls.every((c) => c.inDialog))
+  const prior = modal.controls[0].ref
+  // A removed modal or a different panel must invalidate the old reference.
+  dialog.replaceWith(dialog.cloneNode(true))
+  assert.equal(run('click', { ref: prior }).code, 'stale')
+  assert.equal(count, 1)
+})
+
+test('implicit modal inference rejects explicit non-modal, non-blocking or hidden portals', (t) => {
+  const { run, d, w } = fixture(
+    t,
+    '<main><button>Background</button></main><div id="shade" style="position:fixed"></div>' +
+      '<div id="portal" style="position:fixed"><div id="panel" tabindex="-1" role="dialog" aria-label="Inspector"><button>Inside</button></div></div>',
+  )
+  const panel = d.querySelector('#panel'),
+    shade = d.querySelector('#shade')
+  const portal = d.querySelector('#portal'),
+    inside = panel.querySelector('button')
+  const full = () => ({
+    left: 0,
+    top: 0,
+    right: w.innerWidth,
+    bottom: w.innerHeight,
+    width: w.innerWidth,
+    height: w.innerHeight,
+  })
+  shade.getBoundingClientRect = portal.getBoundingClientRect = full
+  portal.getBoundingClientRect = () => ({ ...full(), right: 100 })
+  d.elementFromPoint = (x) => (x === w.innerWidth * 0.05 ? shade : inside)
+  panel.focus()
+  const labels = () => Array.from(run('read', { refs: true }).page.controls, (c) => c.label)
+  assert.ok(labels().includes('Background'))
+  portal.getBoundingClientRect = full
+  panel.setAttribute('aria-modal', 'false')
+  assert.ok(labels().includes('Background'))
+  panel.removeAttribute('aria-modal')
+  panel.removeAttribute('aria-label')
+  assert.ok(labels().includes('Background'))
+  panel.setAttribute('aria-label', 'Inspector')
+  panel.hidden = true
+  assert.ok(labels().includes('Background'))
+  panel.hidden = false
+  d.querySelector('main button').focus()
+  assert.ok(labels().includes('Background'))
+})
+
 test('a picker and unnamed button cannot mask an inaccessible or loading editor', (t) => {
   const { run, d, point } = fixture(
     t,
