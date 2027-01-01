@@ -288,9 +288,25 @@ fn message(code: &str, locale: &str) -> &'static str {
             "No single readable image to compare. Check the editor, image format or preview. No file was selected.",
             "没有可唯一比对的图像，请检查编辑器、文件格式和预览。没有选择或上传文件。",
         ),
-        "comparison_busy" => (
-            "The editor was still processing the attachment. Check again on the original task without selecting the file again.",
-            "编辑器仍在处理附件。请在原任务继续核验，勿重新选择文件。",
+        "comparison_busy" | "attachment_busy" => (
+            "The attachment area still shows processing. Check again on the original task without selecting the file again.",
+            "附件区域仍显示处理中。请在原任务继续核验，勿重新选择文件。",
+        ),
+        "editor_busy" => (
+            "The editor is busy. Upload progress is unclear. Check the original task again without selecting a file.",
+            "整个编辑器仍在忙，无法判断上传进度。请在原任务继续核验，勿重新选择文件。",
+        ),
+        "progress_unbound" => (
+            "A progress indicator could not be linked to a specific control. Check the original task again without selecting a file.",
+            "页面有进度指示，但无法确定它属于哪个控件。请在原任务继续核验，勿重新选择文件。",
+        ),
+        "transfer_active" => (
+            "The editor reports an upload or processing in progress. Wait and check the original task without repeating the upload.",
+            "编辑器报告正在上传或处理文件。请稍后核验原任务，勿重复上传。",
+        ),
+        "preview_loading" => (
+            "The media preview is still loading. Check again without selecting a file.",
+            "媒体预览仍在加载。请稍后再读，勿重新选择文件。",
         ),
         "comparison_ambiguous" => (
             "The editor or attachment could not be identified uniquely. Check which draft is open. No file was selected.",
@@ -301,8 +317,28 @@ fn message(code: &str, locale: &str) -> &'static str {
             "检测到背景图预览，无法读取原始像素。本次没有下载或选择图片。",
         ),
         "pixels_different" => (
-            "The preview differs from the local image. It may have been resized or converted. No upload was attempted.",
-            "预览和原图像素不同，可能经过缩放或转码。没有上传文件。",
+            "The pixels differ. Dimensions and filenames cannot establish image identity. No upload was attempted.",
+            "预览和原图像素不同，尺寸和文件名无法证明图片一致。没有上传文件。",
+        ),
+        "same_asset_id" => (
+            "The asset ID matches an earlier exact comparison in this draft, but the pixels differ. Upload completion still needs a separate receipt.",
+            "素材编号与本任务先前核对过的原图一致，预览像素不同。上传完成仍需独立回执。",
+        ),
+        "identity_loading" => (
+            "The active account did not settle. Check the original task again without repeating the switch.",
+            "当前账号尚未稳定，请在原任务继续核验，不要重复切换。",
+        ),
+        "identity_mismatch" => (
+            "The active account differs from the requested account. Verify the current sign-in before editing.",
+            "当前账号和目标账号不同。操作前请核对当前登录账号。",
+        ),
+        "identity_conflict" => (
+            "The active account could not be identified uniquely. Check the sign-in before editing.",
+            "页面的账号信息有冲突。操作前请确认当前登录账号。",
+        ),
+        "identity_scope_changed" => (
+            "The original editor changed. Verify the account in the intended draft before editing.",
+            "原编辑器已变更。操作前请在目标草稿中核对账号。",
         ),
         "unconfirmed" => (
             "Could not verify the edit, switch or tags. Check the form before publishing or retrying.",
@@ -1375,6 +1411,20 @@ pub fn run(args: &[String]) -> ExitCode {
             .and_then(Value::as_str);
         let hint_code = match (code, command[0]) {
             ("busy", _) if issue == Some("shared_session") => "shared_session",
+            ("media_unavailable", "attachments") | ("timeout", "pin" | "expect" | "batch")
+                if matches!(
+                    issue,
+                    Some(
+                        "editor_busy"
+                            | "attachment_busy"
+                            | "transfer_active"
+                            | "progress_unbound"
+                            | "preview_loading"
+                    )
+                ) =>
+            {
+                issue.unwrap()
+            }
             ("media_unavailable", "attachments") => match reply["attachment"]["status"].as_str() {
                 Some("busy") => "comparison_busy",
                 Some("ambiguous") => "comparison_ambiguous",
@@ -1383,7 +1433,23 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
                 _ => "comparison_unavailable",
             },
+            ("unconfirmed", "attachments") if reply["attachment"]["asset"] == "same_id" => {
+                "same_asset_id"
+            }
             ("unconfirmed", "attachments") => "pixels_different",
+            ("timeout", "expect" | "batch")
+                if matches!(
+                    issue,
+                    Some(
+                        "identity_loading"
+                            | "identity_mismatch"
+                            | "identity_conflict"
+                            | "identity_scope_changed"
+                    )
+                ) =>
+            {
+                issue.unwrap()
+            }
             ("unconfirmed", _) if issue == Some("value_unstable") => "value_unstable",
             ("blocked", _) if matches!(issue, Some("target_busy" | "target_moving")) => {
                 issue.unwrap()

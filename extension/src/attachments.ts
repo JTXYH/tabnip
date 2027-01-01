@@ -2,6 +2,30 @@ import { protocolLimits } from './limits.js'
 import { execute, type ImageSample } from './page.js'
 import { isUploadChunk } from './upload.js'
 
+export function sameSample(a: ImageSample, b: ImageSample) {
+  return a.w === b.w && a.h === b.h && a.digest === b.digest
+}
+
+// One reference per live task. Learn it only from two exact observations
+// of the original, never from a name, dimensions or a requested asset ID.
+// A later rendition can share that reference without being pixel-identical.
+export class AssetReference {
+  private matched?: { key: string; original: ImageSample }
+  clear() {
+    this.matched = undefined
+  }
+  compare(key: string | undefined, original: ImageSample, preview: ImageSample) {
+    if (!key || this.matched?.key !== key || !sameSample(original, this.matched.original)) this.clear()
+    if (sameSample(original, preview)) {
+      if (key) this.matched = { key, original }
+      return { pixels: 'match' } as const
+    }
+    return this.matched
+      ? ({ pixels: 'different', asset: 'same_id' } as const)
+      : ({ pixels: 'different' } as const)
+  }
+}
+
 // The native stream ends here, in the worker. Never put a path, a file,
 // the local sample, or a selected reference in an injected PageInput.
 // One comparison per task and only consecutive chunks of one raster file.

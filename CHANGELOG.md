@@ -2,6 +2,9 @@
 
 ## 0.0.1 · Unreleased developer preview
 
+- Resume recognized account switches across same-origin navigation and require two matching readings on the final document. Report conflicting account markers and changes of editor.
+- Keep asset ID continuity separate from exact pixels and upload completion. Check whether search and selection indicators belong to the attachment before treating them as upload progress.
+
 - Compare locally readable CSS backgrounds and ordinary draft images using the same attachment checks. Distinguish text counters from transfers and reject conflicting evidence across attachment groups, accounts or drafts.
 - Recover a missing standby page on demand after an update. Leave the old window and unrelated tabs untouched.
 - Wait for controls to become usable, check edited values after rendering and verify bound navigation and control state changes. Check delayed upload and publication receipts without replaying a write.

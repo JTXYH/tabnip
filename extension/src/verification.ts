@@ -67,7 +67,15 @@ export class Verification {
   private previous?: {
     documentId: string
     kind:
-      'public' | 'refresh' | 'sameDraft' | 'rejected' | 'attached' | 'uploaded' | 'permalink' | 'saved'
+      | 'public'
+      | 'refresh'
+      | 'sameDraft'
+      | 'rejected'
+      | 'attached'
+      | 'uploaded'
+      | 'permalink'
+      | 'saved'
+      | 'account'
     identity?: string
   }
   private readonly upload: Task['pendingUpload']
@@ -317,6 +325,11 @@ export class Verification {
       return
     // Seeing a heading, button or account can never prove publication.
     if (submission) return { kind: 'failed', code: 'unknown' }
+    if (evidence(expected) && 'account' in expected) {
+      // A switch can replace the document after a transient optimistic
+      // update. Both observations must come from the same final document.
+      if (result.issues?.length || !consecutive('account', expected.account)) return
+    }
     if (evidence(expected) && 'saved' in expected) {
       if (this.requireStable && !consecutive('saved')) return
       return { kind: 'saved' }

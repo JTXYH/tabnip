@@ -5,6 +5,7 @@ import type { PageIssue } from './protocol.js'
 // deliberately has no action callback: it can never retry a dispatched write.
 export class ObservationWindow {
   private interval: number = protocolLimits.readRetryMs
+  private diagnostic?: { epoch: number; issues: PageIssue[] }
   constructor(
     readonly end: number,
     private wait: (ms: number, epoch: number) => void | Promise<void>,
@@ -17,6 +18,16 @@ export class ObservationWindow {
 
   progress() {
     this.interval = protocolLimits.readRetryMs
+  }
+
+  // A timed-out injection supplies no observation. Keep the last blocker
+  // for this load only. Never keep a page, a match or a success receipt.
+  recordIssues(epoch: number, issues?: PageIssue[]) {
+    this.diagnostic = issues?.length ? { epoch, issues } : undefined
+  }
+
+  issuesAt(epoch: number) {
+    return this.diagnostic?.epoch === epoch ? this.diagnostic.issues : undefined
   }
 
   async next(epoch: number, maximum = Infinity) {

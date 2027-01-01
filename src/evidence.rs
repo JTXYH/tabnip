@@ -11,7 +11,7 @@ fn valid_attachment(value: &Value, compare: bool, ok: bool) -> bool {
     if obj.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "kind" | "status" | "width" | "height" | "duration" | "pixels"
+            "kind" | "status" | "width" | "height" | "duration" | "pixels" | "asset"
         )
     }) {
         return false;
@@ -21,6 +21,16 @@ fn valid_attachment(value: &Value, compare: bool, ok: bool) -> bool {
     let picture = matches!(kind, Some("image" | "canvas" | "background"));
     let dimensions = preview && (picture || kind == Some("video"));
     let timed = preview && matches!(kind, Some("audio" | "video"));
+    if obj.contains_key("asset")
+        && !(compare
+            && !ok
+            && preview
+            && picture
+            && value["pixels"] == "different"
+            && value["asset"] == "same_id")
+    {
+        return false;
+    }
     if (compare && ok && !(preview && picture && value["pixels"] == "match"))
         || (!compare && obj.contains_key("pixels"))
         || (compare
@@ -837,6 +847,15 @@ mod tests {
             json!({"status":"preview","kind":"image","width":1000,"height":1500,"pixels":"match"});
         assert!(valid_attachment(&preview, true, true));
         assert!(!valid_attachment(&preview, false, true));
+        let mut rendered = preview.clone();
+        rendered["asset"] = json!("same_id");
+        assert!(!valid_attachment(&rendered, true, true));
+        rendered["pixels"] = json!("different");
+        assert!(valid_attachment(&rendered, true, false));
+        assert!(!valid_attachment(&rendered, true, true));
+        assert!(!valid_attachment(&rendered, false, false));
+        rendered["asset"] = json!("uploaded");
+        assert!(!valid_attachment(&rendered, true, false));
         let args = json!({"detail":"attachments","compare":true});
         for (key, value) in [
             ("width", json!(0)),

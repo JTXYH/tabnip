@@ -78,6 +78,7 @@ export interface PageOutput extends TagReceipt, MouseInput {
   attachment?: AttachmentReceipt
   // For local comparison only. Never forwarded to a CLI or page.
   sample?: ImageSample
+  assetKey?: string
   ok: boolean
   effectWatch?: EffectWatch
   pointer?: true
@@ -118,6 +119,7 @@ export interface PageOutput extends TagReceipt, MouseInput {
   field?: FieldReceipt
   terminalFrame?: TerminalFrame
   verified?: 'account' | 'submitted' | 'saved' | 'uploaded' | 'attached'
+  localIdentity?: true
   currentUrl?: string
   pin?: PinReceipt
   // Internal, bound to a single selection. Never forwarded to the CLI.
@@ -1163,6 +1165,37 @@ export function execute(
     if (el.closest('form,a[href],:disabled,[aria-busy="true"]')) return false
     return xHandle(el) || false
   }
+  // The complete, case-sensitive name is required. Only the visible handle
+  // may add a single presentation prefix to a bare identifier.
+  function sameAccountLabel(declared: string, label: string) {
+    return declared === label || (/^[\p{L}\p{N}._-]+$/u.test(declared) && label === '@' + declared)
+  }
+  // Only consume the identity of an existing, explicitly marked menu
+  // action. A mention, logout link or form button never gains a new ref.
+  function accountChoice(el: HTMLElement) {
+    const row = x ? xChoice(el) : undefined
+    if (row !== undefined) return row
+    if (
+      !el.matches(
+        'button[data-account],[role="menuitem"][data-account],[role="button"][data-account]',
+      ) ||
+      !closest(el, '[role="menu"],[role="listbox"]') ||
+      closest(el, 'a[href],form,[role="form"],[data-draft-id],[aria-busy="true"],[data-action]') ||
+      (el instanceof HTMLButtonElement && el.form) ||
+      el.querySelector('button,[role="button"],a[href],[data-account]')
+    )
+      return
+    const account = el.getAttribute('data-account')?.trim()
+    const label = controlLabel(el)
+    if (
+      account &&
+      /^[\p{L}\p{N}@._+-]{1,96}$/u.test(label) &&
+      sameAccountLabel(account, label) &&
+      label === lineText(el.textContent)
+    )
+      return label
+    return
+  }
   // These editors keep the actual document in a model. A tiny, often
   // transparent textarea only routes keyboard input to that model.
   function codeEditor(root: HTMLElement) {
@@ -1779,7 +1812,7 @@ export function execute(
     const terminal = el.matches('.xterm') ? terminalFor(el) : undefined
     if (!terminal && el.closest('.xterm,.xterm-helper-textarea')) return
     const file = isNode(el, HTMLInputElement) && el.type === 'file'
-    const account = x ? xChoice(el) : undefined
+    const account = accountChoice(el)
     if (account === false) return
     // A styled label can itself advertise a button role. Only the actual
     // disclosure control may issue a ref, even when its label has tabindex.
@@ -2576,7 +2609,11 @@ export function execute(
       ...(currentUrl ? { currentUrl } : {}),
       pin,
       ...(media?.pinObject ? { pinObject: media.pinObject } : {}),
-      ...(input.timing && media?.issue ? { issues: [media.issue] } : {}),
+      ...(input.timing && media?.issue
+        ? {
+            issues: media.issue === 'upload_busy' && media.busy ? busyIssues(media.busy) : [media.issue],
+          }
+        : {}),
       ...(expanded ? { expanded } : {}),
       ...(media?.loading ? { assetLoading: true } : {}),
       ...(media?.settling ? { assetSettling: true } : {}),
@@ -2710,6 +2747,72 @@ export function execute(
     })
   }
   const mediaMeters = 'progress,[role="progressbar"],[aria-busy="true"]'
+  const transferWords = /upload|process|transfer|上传|上傳|处理|處理/iu
+  // A search or a selector can update independently of a file in the
+  // same editor. Only discard its own meter when the control, its linked
+  // results and any reverse references are all disjoint from media.
+  function independentMeter(el: HTMLElement) {
+    const widget = closest(el, 'search,[role="search"],[role="combobox"]')
+    if (!(widget instanceof HTMLElement) || el.matches('progress') || closest(el, attachmentGroups))
+      return false
+    const tree = widget.getRootNode() as Document | ShadowRoot
+    const hasMedia =
+      'input[type="file"],img,canvas,video,audio,[role="img"],[data-file-id],' + attachmentGroups
+    const separate = (node: HTMLElement) =>
+      !closest(node, hasMedia) &&
+      !node.querySelector(hasMedia) &&
+      !transferWords.test(
+        [controlLabel(node), node.textContent, node.getAttribute('aria-valuetext'), node.title].join(
+          ' ',
+        ),
+      )
+    if (!separate(widget) || !separate(el)) return false
+    const regions = [widget]
+    if (widget.matches('[role="combobox"]')) {
+      const id = widget.getAttribute('aria-controls')
+      const list = id && tree.getElementById(id)
+      if (
+        !(list instanceof HTMLElement) ||
+        !list.matches('[role="listbox"]') ||
+        !separate(list) ||
+        list.getRootNode() !== tree ||
+        widget.hasAttribute('aria-owns') ||
+        !sameEditor(list, contextOf(widget))
+      )
+        return false
+      regions.push(list)
+    } else if (
+      !widget.querySelector('input[type="search"],[role="searchbox"]') ||
+      widget.matches('[aria-controls],[aria-owns]')
+    )
+      return false
+    // A child input or the controlled list can be the actual link to the
+    // upload. Ambiguous IDs and references crossing either way veto the
+    // exemption, even when the meter itself has no accessibility attributes.
+    const belongs = (node: Element) => regions.some((root) => inside(root, node))
+    const targets = new Set<string>()
+    for (const region of regions) {
+      if (region.id) targets.add(region.id)
+      for (const node of region.querySelectorAll('[id]')) if (node.id) targets.add(node.id)
+    }
+    if (targets.size) {
+      const unique = new Set<string>()
+      for (const node of tree.querySelectorAll('[id]')) {
+        if (!targets.has(node.id)) continue
+        if (unique.has(node.id)) return false
+        unique.add(node.id)
+      }
+    }
+    const relations = ['aria-controls', 'aria-owns', 'aria-describedby', 'aria-details']
+    for (const owner of tree.querySelectorAll(relations.map((attr) => '[' + attr + ']').join(','))) {
+      const local = belongs(owner)
+      for (const attr of relations) {
+        const ids = owner.getAttribute(attr)?.trim()
+        if (ids && ids.split(/\s+/).some((id) => targets.has(id) !== local)) return false
+      }
+    }
+    return true
+  }
   const textMeter =
     /^(?:(?:character|word)s? (?:count|remaining|limit)|remaining (?:characters|words)|(?:剩余|剩餘)?(?:字符|字元|字|单词|單詞)(?:数|數|上限))$/iu
   // A named text quota outside the attachment is not a transfer. Never
@@ -2717,18 +2820,7 @@ export function execute(
   // a control explicitly bound to something else in the editor.
   function transferMeter(el: HTMLElement) {
     if (!shown(el) || closest(el, 'article,' + omitEvidence)) return false
-    const search = closest(el, '[role="search"],search')
-    if (
-      search === el &&
-      search.querySelector('input[type="search"],[role="searchbox"]') &&
-      !search.querySelector(
-        'input[type="file"],img,canvas,video,audio,[role="img"],' + attachmentGroups,
-      ) &&
-      !closest(el, attachmentGroups) &&
-      !el.matches('progress,[role="progressbar"],[aria-controls],[aria-owns]') &&
-      !/upload|process|transfer|上传|上傳|处理|處理/iu.test(controlLabel(el))
-    )
-      return false
+    if (independentMeter(el)) return false
     if (
       el.matches('progress,[aria-busy="true"],[aria-controls],[aria-owns]') ||
       closest(el, attachmentGroups)
@@ -2737,7 +2829,7 @@ export function execute(
     const group = closest(el, '[role="group"]')
     if (
       group?.querySelector('img,video,audio,canvas,[role="img"],[data-asset-id]') ||
-      /upload|process|transfer|上传|上傳|处理|處理/iu.test(
+      transferWords.test(
         [el.textContent, el.getAttribute('aria-valuetext'), el.getAttribute('title')].join(' '),
       )
     )
@@ -2772,9 +2864,18 @@ export function execute(
 
   // A status line can outlive its progress bar. Unrelated names and
   // contradictory signals cannot be positive evidence for this selection.
+  type Blocker = 'attachment_busy' | 'editor_busy' | 'transfer_active' | 'progress_unbound'
+  const busyIssues = (reason: Blocker): PageIssue[] => ['upload_busy', reason]
   function transferState(scoped: EditorQuery, messages: string[], name?: string) {
-    let busy = scoped(mediaMeters).some(transferMeter),
-      failed = false,
+    // Keep the reason separate from the veto. An unidentified progress bar
+    // blocks completion but cannot establish that the file is transferring.
+    const meter = scoped(mediaMeters).find(transferMeter)
+    let busy: Blocker | undefined = meter
+      ? closest(meter, attachmentGroups)
+        ? 'attachment_busy'
+        : 'progress_unbound'
+      : undefined
+    let failed = false,
       conflict = false
     const examine = (message: string, notice: boolean) => {
       const named = /^(.+\.[^\s:：]+)\s*[:：]\s*(.+)$/u.exec(message)
@@ -2789,7 +2890,7 @@ export function execute(
         )
       if (named && name && named[1] !== name && (moving || error || uploadComplete.test(state)))
         conflict = true
-      busy ||= moving
+      if (moving) busy = 'transfer_active'
       if (notice && !named) failed ||= error
       else conflict ||= error
     }
@@ -2951,6 +3052,7 @@ export function execute(
     photo?: Photo
     layer?: PreviewLayer
     issue?: PageIssue
+    busy?: Blocker
     loading: boolean
     settling: boolean
     singleImage: boolean
@@ -3082,11 +3184,11 @@ export function execute(
     )
     const layers = backgroundLayers(frames, visible, localMedia)
     const count = images.length + layers.length
-    const busy =
-      closest(root, '[aria-busy="true"]') ||
-      (img && closest(img, '[aria-busy="true"]')) ||
-      (picker && closest(picker, '[aria-busy="true"]')) ||
-      transferState(here, messages).busy
+    const busy = closest(root, '[aria-busy="true"]')
+      ? 'editor_busy'
+      : (img && closest(img, '[aria-busy="true"]')) || (picker && closest(picker, '[aria-busy="true"]'))
+        ? 'attachment_busy'
+        : transferState(here, messages).busy
     const mixedForms =
       new Set([...pickers, ...visible, ...layers.map((layer) => layer.node), ...alerts].map(formOf))
         .size > 1
@@ -3148,6 +3250,7 @@ export function execute(
       failedId: failed && decodedImage(img) ? pinImageId(img) : undefined,
       layer,
       photo: !design && unique && node ? { node, layer, group: root } : undefined,
+      busy,
       issue:
         asset.status !== 'unknown'
           ? undefined
@@ -3501,6 +3604,7 @@ export function execute(
   // behind the active dialog. This path cannot release an operation reservation.
   function attachmentSurface(): {
     receipt: AttachmentReceipt
+    busy?: Blocker
     node?: HTMLImageElement | HTMLCanvasElement
     layer?: PreviewLayer
   } {
@@ -3546,11 +3650,10 @@ export function execute(
     const layers = backgroundLayers(frames, candidates, allowed)
     if (candidates.length + layers.length > 1) return ambiguous
     const media = candidates[0]
-    if (
-      closest(area, '[aria-busy="true"]') ||
-      transferState(query, query(notices).filter(shown).map(noticeText)).busy
-    )
-      return { receipt: { status: 'busy' } }
+    const busy = closest(area, '[aria-busy="true"]')
+      ? 'editor_busy'
+      : transferState(query, query(notices).filter(shown).map(noticeText)).busy
+    if (busy) return { receipt: { status: 'busy' }, busy }
     if (layers.length)
       return { receipt: { status: 'unavailable', kind: 'background' }, layer: layers[0] }
     if (media instanceof HTMLImageElement)
@@ -3644,10 +3747,63 @@ export function execute(
     return a?.node === b?.node && a?.frame === b?.frame && a?.decoder === b?.decoder
   }
 
+  // A rendered derivative may no longer share the original pixels. Bind
+  // only an explicit object in a uniquely identified draft and account.
+  // Never use the image URL, filename or a page-provided "match" flag.
+  function assetScope(node: HTMLElement, account?: string) {
+    const draft = draftOf(node)
+    const id = draft?.getAttribute('data-draft-id')
+    if (
+      !account?.trim() ||
+      !(draft instanceof HTMLElement) ||
+      !id ||
+      !/^[\w-]{1,128}$/u.test(id) ||
+      findControls(document.body, '[data-draft-id]').filter(
+        (el) => el.getAttribute('data-draft-id') === id && shown(el),
+      ).length !== 1
+    )
+      return
+    const key = closest(node, '[data-asset-id],[data-file-id]')
+    let asset: string | undefined
+    if (key) {
+      if (
+        key === draft ||
+        !inside(draft, key) ||
+        !key.parentElement ||
+        closest(key.parentElement, '[data-asset-id],[data-file-id]') ||
+        (key.hasAttribute('data-asset-id') && key.hasAttribute('data-file-id'))
+      )
+        return
+      const type = key.hasAttribute('data-asset-id') ? 'data-asset-id' : 'data-file-id'
+      const value = key.getAttribute(type)
+      if (
+        !value ||
+        !/^[\w-]{1,128}$/u.test(value) ||
+        findControls(draft, '[' + type + ']').some(
+          (other) => other !== key && other.getAttribute(type) === value,
+        )
+      )
+        return
+      asset = type + '=' + value
+    } else if (pinterest && decodedImage(node)) {
+      // Reuse the existing canonical object parser, never infer IDs by
+      // comparing arbitrary URL basenames across sites.
+      asset = pinImageId(node)
+    }
+    if (asset) return JSON.stringify([location.href, account, id, asset])
+    return
+  }
+
   async function readAttachment(expected?: PreviewLayer): Promise<PageOutput> {
     const surface = attachmentSurface()
     const { receipt, layer } = surface
     if (expected && !sameLayer(expected, layer)) return { ok: false, code: 'pin_changed' }
+    if (receipt.status === 'busy')
+      return {
+        ok: true,
+        attachment: receipt,
+        issues: surface.busy ? busyIssues(surface.busy) : ['preview_loading'],
+      }
     const node = surface.node ?? layer?.node
     if (!node || (!input.sample && !layer)) return { ok: true, attachment: receipt }
     const photo = { node, group: attachmentGroup(node), layer }
@@ -3664,7 +3820,12 @@ export function execute(
       return stale
     isolated.__tabnipAttachment = { ...binding, view: input.view, href, account }
     const picture = layer ? await paintedRaster(layer, binding.src) : surface.node
+    const scope = input.sample && assetScope(node, account)
     const sample = picture && (await imageIdentity(picture))
+    const key =
+      scope && sample && crypto.subtle
+        ? await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scope))
+        : undefined
     if (recheckOwnership && (await checkAccess()) !== true) return { ok: false, code: 'scope' }
     components.clear()
     const after = attachmentSurface()
@@ -3672,6 +3833,7 @@ export function execute(
       !node.isConnected ||
       activeOwner() !== account ||
       href !== location.href ||
+      (input.sample && scope !== assetScope(node, account)) ||
       !samePhoto({ node, group: attachmentGroup(node), layer: after.layer }, binding) ||
       after.node !== surface.node ||
       (input.deadline !== undefined && Date.now() > input.deadline)
@@ -3681,7 +3843,14 @@ export function execute(
       layer && sample
         ? { status: 'preview', kind: 'background', width: sample.w, height: sample.h }
         : receipt
-    return { ok: true, attachment, ...(input.sample ? { sample } : {}) }
+    return {
+      ok: true,
+      attachment,
+      ...(input.sample ? { sample } : {}),
+      ...(key
+        ? { assetKey: Array.from(new Uint8Array(key), (n) => n.toString(16).padStart(2, '0')).join('') }
+        : {}),
+    }
   }
 
   // Inspect only the selected upload editor. Ignore captions and editable
@@ -3978,7 +4147,7 @@ export function execute(
     const identified = matched ?? proof.identifiedImage
     const currentPhoto = pinImage ? pin?.photo : now.picture?.photo
     if (identified && (!currentPhoto || !samePhoto(currentPhoto, identified)))
-      return unresolved(now.busy ? 'upload_busy' : 'attachment_mismatch')
+      return now.busy ? unresolved(...busyIssues(now.busy)) : unresolved('attachment_mismatch')
     if (now.conflict || (now.picture?.existing && (now.failed || invalid)))
       return unresolved('attachment_mismatch')
     if (invalid && !pinImage) return { ok: false, code: 'upload_failed' }
@@ -4001,7 +4170,7 @@ export function execute(
       if (clip.failed && (!now.failed || clip.ready || clip.privateSave || clip.checked))
         return unresolved('upload_unconfirmed')
     }
-    if (now.busy) return unresolved('upload_busy')
+    if (now.busy) return unresolved(...busyIssues(now.busy))
     if (now.failed && (now.complete || now.notice)) return pending
     // A second sample has to describe the same editor, group, image and
     // resource as the first, even if a replacement has identical pixels.
@@ -4552,6 +4721,18 @@ export function execute(
     return { ok: true }
   }
 
+  // One marker may carry several declarations while the page is being
+  // updated. A contradiction must not depend on attribute order.
+  function declaredAccount(el: HTMLElement) {
+    const declared = new Set<string>()
+    for (const field of ['data-current-account', 'data-active-account', 'data-account']) {
+      if (field === 'data-account' && el.getAttribute('aria-current') !== 'true') continue
+      const value = el.getAttribute(field)?.trim()
+      if (value) declared.add(value)
+    }
+    return declared.size > 1 ? null : declared.values().next().value
+  }
+
   // Treat a switch of account just like a switch of draft. Keep handles in
   // the isolated document, never in the task or a verification reply.
   function activeOwner() {
@@ -4562,13 +4743,13 @@ export function execute(
     if (!accounts.length) return
     if (accounts.length !== 1) return null
     const el = accounts[0]!
-    return (
-      (x
-        ? xHandle(el)
-        : el.getAttribute('data-active-account') ||
-          el.getAttribute('data-current-account') ||
-          el.textContent.trim()) || null
-    )
+    const declared = declaredAccount(el)
+    if (declared === null) return null
+    const label = x ? xHandle(el) : el.textContent.trim()
+    if (x && !label) return null
+    if (declared && label && /^@[\p{L}\p{N}._-]+$/u.test(label) && !sameAccountLabel(declared, label))
+      return null
+    return (x ? label : declared || label) || null
   }
 
   // Another tab can change the active account without changing this
@@ -5102,8 +5283,8 @@ export function execute(
     if (before) {
       if (matches.length) return { ok: false, code: 'stale' }
       if (!target) return
-      if (active && x) {
-        const choice = xChoice(target)
+      if (active) {
+        const choice = accountChoice(target)
         if (choice && choice !== needle) return { ok: false, code: 'stale' }
       }
       // Capture only the identity of the editing context, after focus and
@@ -5136,9 +5317,29 @@ export function execute(
           return pending
       }
     }
+    if (active) {
+      if (
+        proof?.view === input.view &&
+        ((proof.form && !proof.form.isConnected) ||
+          (proof.draft &&
+            (!proof.draft.isConnected || proof.draft.getAttribute('data-draft-id') !== proof.draftId)))
+      )
+        return { ok: true, issues: ['identity_scope_changed'] }
+      if (markers.length > 1) return { ok: true, issues: ['identity_conflict'] }
+      const marker = markers[0]
+      if (!marker || closest(marker, '[aria-busy="true"]') || !lineText(marker.textContent))
+        return { ok: true, issues: ['identity_loading'] }
+      const declared = declaredAccount(marker)
+      if (
+        declared === null ||
+        (declared && sameAccountLabel(declared, needle) !== (matches.length === 1))
+      )
+        return { ok: true, issues: ['identity_conflict'] }
+      if (matches.length !== 1) return { ok: true, issues: ['identity_mismatch'] }
+      return { ok: true, verified: 'account' }
+    }
     const only = matches[0]
-    if (!only || matches.length !== 1 || (active && markers.length !== 1)) return pending
-    if (active) return { ok: true, verified: 'account' }
+    if (!only || matches.length !== 1) return pending
     if (!proof) return pending
     if (
       ('saved' in condition || 'uploaded' in condition) &&
@@ -6260,6 +6461,12 @@ export function execute(
         (el.type === 'submit' || el.type === 'image')
       )
     if (input.forcePointer && !ordinary) return { ok: false, code: 'blocked' }
+    if (
+      input.forcePointer &&
+      current.accountSwitch &&
+      (!found.account || found.account === current.label || formOf(el) || draftOf(el))
+    )
+      return { ok: false, code: 'stale' }
     // A sidebar label wrapped in a span next to an icon is still one
     // control. Keep pointer input for submenus and delegated child actions.
     const menuRow = el.matches('[role="menuitem"]') && el.childElementCount > 0
@@ -6333,8 +6540,18 @@ export function execute(
         if (studioSubmission && input.studioVideoId)
           isolated.__tabnipStudio = { view: input.view, href: location.href, id: input.studioVideoId }
         const effectWatch = watchControl(el)
+        const localIdentity =
+          typeof input.expected === 'object' &&
+          'account' in input.expected &&
+          !!(formOf(el) || draftOf(el))
         el.click()
-        return { ok: true, target, inputMode: 'dom', ...(effectWatch ? { effectWatch } : {}) }
+        return {
+          ok: true,
+          target,
+          inputMode: 'dom',
+          ...(effectWatch ? { effectWatch } : {}),
+          ...(localIdentity ? { localIdentity: true as const } : {}),
+        }
       }
       // Once focus can have run page code, do not second-guess its decision.
       if (embedded || !ordinary || startedFocus || problem !== 'blocked')

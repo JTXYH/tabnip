@@ -161,6 +161,98 @@ export async function mediaSurfaces({ ctx, local, start, dir }) {
     'CSS blob, labelled layers, duplicate rejection and a same-editor decoder passed without new network requests',
   )
 
+  for (const kind of ['image', 'background']) {
+    const address = origin + '/renditions/' + kind
+    const original = 'data:image/png;base64,' + png
+    const element =
+      kind === 'image'
+        ? '<img alt="Image preview" src="' + original + '">'
+        : '<span role="img" aria-label="Uploaded image" style="display:block;width:120px;height:180px;background-image:url(' +
+          original +
+          ')"></span>'
+    const other =
+      kind === 'image'
+        ? '<section role="search"><input type="search"><div role="progressbar" aria-label="Suggestions"></div></section>'
+        : '<button role="combobox" aria-controls="choices" aria-busy="true">Category</button><ul id="choices" role="listbox"></ul>'
+    await local(
+      address,
+      '<main data-draft-id="draft-one" data-current-account="writer"><input type="file" hidden><textarea></textarea><figure data-asset-id="original-object" data-file-name="' +
+        name +
+        '">' +
+        element +
+        '</figure>' +
+        other +
+        '<output>Changes saved</output></main><script>window.writes=0;for(const type of ["input","change","click"])document.addEventListener(type,()=>writes++)</script>',
+    )
+    const task = await start(address)
+    const compare = () => task.cli('attachments', '--match', path)
+    const change = async (page) => {
+      await page.evaluate(async () => {
+        const node = document.querySelector('figure').firstElementChild
+        const canvas = document.createElement('canvas')
+        canvas.width = 1000
+        canvas.height = 1500
+        const g = canvas.getContext('2d')
+        g.fillStyle = '#2359ac'
+        g.fillRect(0, 0, 1000, 1500)
+        const url = canvas.toDataURL()
+        if (node.tagName === 'IMG') {
+          node.src = url
+          await node.decode()
+        } else node.style.backgroundImage = 'url("' + url + '")'
+      })
+    }
+    const conflict = (r, known) => {
+      assert.equal(r.ok, false, JSON.stringify(r))
+      assert.equal(r.code, 'unconfirmed')
+      assert.equal(r.attachment.pixels, 'different')
+      assert.equal(r.attachment.asset, known ? 'same_id' : undefined)
+      assert.equal(r.attachment.width, 1000)
+      assert.equal(r.attachment.height, 1500)
+      assert.equal(r.upload, undefined)
+      assert.doesNotMatch(JSON.stringify(r), /original-object|draft-one|assetKey|base64/)
+      if (known) assert.match(r.message, /asset ID|素材编号/)
+    }
+    await change(task.page)
+    conflict(await compare(), false)
+    await task.page.reload()
+    const exact = await compare()
+    assert.equal(exact.attachment?.pixels, 'match', JSON.stringify(exact))
+    await task.page.reload()
+    await change(task.page)
+    conflict(await compare(), true)
+    await task.page.locator('main').evaluate((el) => (el.dataset.activeAccount = 'conflicting'))
+    const ambiguousOwner = await compare()
+    assert.equal(ambiguousOwner.code, 'stale', JSON.stringify(ambiguousOwner))
+    assert.equal(ambiguousOwner.attachment, undefined)
+    await task.page.locator('main').evaluate((el) => el.removeAttribute('data-active-account'))
+    await task.page.evaluate((kind) => {
+      if (kind === 'image') document.querySelector('main').dataset.currentAccount = 'another'
+      else document.querySelector('figure').dataset.assetId = 'other-object'
+    }, kind)
+    conflict(await compare(), false)
+    await task.page.reload()
+    assert.equal((await compare()).attachment.pixels, 'match')
+    await change(task.page)
+    await task.page.evaluate((kind) => {
+      if (kind === 'image') document.querySelector('main').dataset.draftId = 'draft-two'
+      else
+        document
+          .querySelector('main')
+          .insertAdjacentHTML('beforeend', '<span data-asset-id="original-object">Other item</span>')
+    }, kind)
+    conflict(await compare(), false)
+    assert.equal(await task.page.evaluate(() => writes), 0)
+    assert.equal((await task.cli('finish')).kept, false)
+    const fresh = await start(address)
+    await change(fresh.page)
+    conflict(await fresh.cli('attachments', '--match', path), false)
+    assert.equal((await fresh.cli('finish')).kept, false)
+  }
+  console.log(
+    'Independent image and background IDs survived same-draft reload only after exact proof. One altered pixel stayed different. No writes.',
+  )
+
   // Exercise the existing structured receipt against the same CSS surface.
   // All draft data is synthetic. A restored preview has no upload authority.
   const saved = 'https://www.pinterest.com/pin-creation-tool/?draft=local-layer'
@@ -172,7 +264,9 @@ export async function mediaSurfaces({ ctx, local, start, dir }) {
       '")}</style>' +
       draft.replace(
         '<output></output>',
-        layer + '<button>编辑 Pin 图</button><output>更改已保存！</output>',
+        layer +
+          '<button>编辑 Pin 图</button><output>更改已保存！</output>' +
+          '<section role="search"><input type="search"><div role="progressbar" aria-label="Search results" style="height:4px"></div></section>',
       ),
   )
   const restored = await start(saved)
@@ -191,10 +285,18 @@ export async function mediaSurfaces({ ctx, local, start, dir }) {
   await verifyDraft()
   await restored.page.reload()
   await verifyDraft()
+  await restored.page.locator('main').evaluate((el) => el.append(document.createElement('progress')))
+  const unbound = await restored.cli('attachments')
+  assert.deepEqual(unbound.issues, ['upload_busy', 'progress_unbound'], JSON.stringify(unbound))
+  const unboundDraft = await restored.cli('pin', '--timing')
+  assert.deepEqual(unboundDraft.issues, unbound.issues, JSON.stringify(unboundDraft))
+  assert.equal(unboundDraft.pin?.asset.status, 'unknown')
+  await restored.page.locator('progress').evaluate((el) => el.remove())
   await restored.page.evaluate((layer) => {
     const dialog = document.createElement('dialog')
     dialog.innerHTML =
       layer +
+      '<button role="combobox" aria-controls="options" aria-busy="true">Category</button><ul id="options" role="listbox"></ul>' +
       '<button aria-label="图层 1"><canvas></canvas></button><output>3/10</output><output>更改已保存！</output>'
     document.body.append(dialog)
     dialog.showModal()
@@ -287,10 +389,14 @@ export async function mediaSurfaces({ ctx, local, start, dir }) {
     if (mode === 'busy') {
       assert.equal(result.upload, 'unknown', JSON.stringify(result))
       assert.ok(result.issues.includes('upload_busy'))
+      assert.ok(result.issues.includes('attachment_busy'), JSON.stringify(result))
       assert.equal((await run('finish')).kept, true)
+      const fast = await run('attachments')
+      assert.deepEqual(fast.issues, ['upload_busy', 'attachment_busy'])
       const waiting = await run('attachments', '--match', path)
       assert.equal(waiting.upload, 'unknown', JSON.stringify(waiting))
       assert.deepEqual(waiting.attachment, { status: 'busy', pixels: 'unavailable' })
+      assert.deepEqual(waiting.issues, fast.issues)
       assert.match(waiting.message, /processing|处理/)
       await target.page.locator('figure').evaluate((el) => el.removeAttribute('aria-busy'))
       const comparison = await run('attachments', '--match', path)

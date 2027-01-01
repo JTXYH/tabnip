@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { editorFixture } from './receipt-fixture.mjs'
 import { Driver } from '../dist/extension/driver.js'
+import { AssetReference } from '../dist/extension/attachments.js'
 import { Unsafe } from '../dist/extension/browser.js'
 import { defaults } from '../dist/extension/limits.js'
 import { random } from '../dist/extension/protocol.js'
@@ -525,6 +526,173 @@ test('click dispatch has unknown outcome, even with a trailing read. Cancellatio
   assert.equal(calls, 3)
   assert.equal((await f.cmd('finish')).kept, false)
   assert.equal(f.closed(), 1)
+})
+
+test('a single account choice in a batch can be checked after navigation without replaying it', async (t) => {
+  for (const delegated of [false, true]) {
+    const f = await harness(
+      t,
+      delegated
+        ? '<nav><button data-testid="SideNav_AccountSwitcher_Button"><span id="active">@first</span></button></nav><div role="menu"><div data-testid="UserCell"><span>@second</span></div></div>'
+        : '<header data-current-account id="active">@first</header><div role="menu"><button data-account="@second">@second</button></div>',
+      delegated ? 'https://x.com/home' : 'https://writer.example.test/desk',
+    )
+    const item = f.doc.querySelector('[role="menu"]').firstElementChild
+    point(f.doc, item)
+    let clicks = 0
+    item.onclick = () => {
+      clicks++
+      item.parentElement.remove()
+    }
+    const sent = await f.batch('once', [['click', '@second']])
+    assert.equal(sent.code, 'dispatched', JSON.stringify(sent))
+    const original = f.pages.execute
+    let checks = 0
+    f.pages.execute = async (...args) => {
+      if (args[1].mode === 'check') {
+        const n = ++checks
+        if (n === 1) {
+          f.replaceDocument()
+          f.w.history.pushState({}, '', '/after')
+          throw new Unsafe('loading')
+        }
+        if (n === 3) f.doc.querySelector('#active').textContent = '@second'
+        if (n === 4) f.replaceDocument()
+      }
+      return original(...args)
+    }
+    const result = await f.cmd('expect', { resume: true, seconds: 2 }, true)
+    assert.equal(result.outcome, 'ready', JSON.stringify(result))
+    assert.ok(checks >= 5, String(checks))
+    assert.equal((await f.cmd('expect', { resume: true, seconds: 1 })).code, 'stale')
+    assert.equal(clicks, 1)
+    assert.doesNotMatch(JSON.stringify(f.saved()), /@first|@second/)
+  }
+})
+
+test('an identity needs consecutive evidence and never follows a conflicting account or an unrelated menu action', async (t) => {
+  const f = await harness(
+    t,
+    '<header data-current-account>@old</header><div role="menu"><button data-account="@next">@next</button><button>Log out @next</button></div>',
+  )
+  const [switcher, other] = f.doc.querySelectorAll('button')
+  let count = 0
+  switcher.onclick = () => {
+    count++
+  }
+  point(f.doc, switcher)
+  const seen = await f.cmd('read', { offset: 0 })
+  assert.equal(seen.page.controls[1].accountSwitch, undefined)
+  const send = await f.cmd('click', { ref: seen.page.controls[0].ref, action: 'switchonly' }, true)
+  assert.equal(send.code, 'dispatched')
+  const original = f.pages.execute
+  let probes = 0
+  f.pages.execute = async (...args) => {
+    if (args[1].mode === 'check')
+      f.doc.querySelector('header').textContent = ++probes === 1 ? '@next' : '@other'
+    return original(...args)
+  }
+  const mismatch = await f.cmd('expect', { resume: true, seconds: 1 }, true)
+  assert.equal(mismatch.code, 'timeout', JSON.stringify(mismatch))
+  assert.ok(mismatch.issues.includes('identity_mismatch'))
+  f.pages.execute = original
+  f.doc.querySelector('header').textContent = '@next'
+  f.doc.body.insertAdjacentHTML('beforeend', '<span data-active-account>@other</span>')
+  const conflict = await f.cmd('expect', { resume: true, seconds: 1 }, true)
+  assert.equal(conflict.code, 'timeout')
+  assert.ok(conflict.issues.includes('identity_conflict'))
+  f.doc.body.lastElementChild.remove()
+  assert.equal((await f.cmd('expect', { resume: true, seconds: 1 }, true)).outcome, 'ready')
+  assert.equal(count, 1)
+  assert.ok(other.isConnected)
+})
+
+test('an exact handle may display one leading @ while different account declarations stay blocked', async (t) => {
+  for (const url of ['https://writer.example.test/desk', 'https://x.com/home']) {
+    const f = await harness(
+      t,
+      '<header data-active-account="sample">@sample</header><button>Details</button>',
+      url,
+    )
+    const button = f.doc.querySelector('button'),
+      marker = f.doc.querySelector('header')
+    const check = () => f.p.run(undefined, { mode: 'check', expected: { account: '@sample' } })
+    assert.equal(check().verified, 'account', url)
+    for (const other of ['sam', 'sample2', 'Sample', '@@sample', 'someone@sample']) {
+      marker.dataset.activeAccount = other
+      assert.equal(check().verified, undefined, other)
+    }
+    marker.dataset.activeAccount = 'sample'
+    point(f.doc, button)
+    let clicks = 0
+    button.onclick = () => clicks++
+    const seen = await f.cmd('read', { offset: 0 })
+    const result = await f.cmd('click', { ref: seen.page.controls[0].ref, action: 'once' })
+    assert.equal(result.code, 'dispatched', JSON.stringify(result))
+    assert.equal(clicks, 1)
+  }
+})
+
+test('an active marker cannot contradict itself or borrow the identity of a loading page', (t) => {
+  const p = editorFixture(
+    t,
+    '<header data-current-account="@target" data-active-account="@other">@target</header>',
+    'https://account.example.test/',
+  )
+  const header = p.document.querySelector('header')
+  const check = () => p.run(undefined, { mode: 'check', expected: { account: '@target' } })
+  assert.deepEqual(Array.from(check().issues ?? []), ['identity_conflict'])
+  header.removeAttribute('data-active-account')
+  header.setAttribute('aria-current', 'true')
+  header.dataset.account = '@wrong'
+  assert.equal(check().verified, undefined)
+  header.dataset.account = '@target'
+  header.setAttribute('aria-busy', 'true')
+  assert.deepEqual(Array.from(check().issues ?? []), ['identity_loading'])
+  header.removeAttribute('aria-busy')
+  assert.equal(check().verified, 'account')
+})
+
+test('a menu action with contradictory visible text is not an automatic account choice', async (t) => {
+  const f = await harness(
+    t,
+    '<header data-current-account>@old</header><div role="menu">' +
+      '<button data-account="@other" aria-label="@other">Log out @other</button>' +
+      '<button data-account="@third" aria-label="@third" data-action="logout">@third</button></div>',
+  )
+  const seen = await f.cmd('read', { offset: 0 })
+  assert.equal(seen.page.controls.length, 2)
+  assert.ok(seen.page.controls.every((c) => !c.accountSwitch))
+})
+
+test('an explicit account check bound to a draft cannot follow it to a different editor', async (t) => {
+  for (const change of ['draft', 'document', 'form']) {
+    const f = await harness(
+      t,
+      '<header data-current-account>@old</header><section data-draft-id="one"><form><button type="button">Switch</button></form></section>',
+    )
+    const button = f.doc.querySelector('button')
+    let clicks = 0
+    point(f.doc, button)
+    button.onclick = () => {
+      clicks++
+      f.doc.querySelector('header').textContent = '@next'
+      if (change === 'draft') f.doc.querySelector('section').dataset.draftId = 'two'
+      if (change === 'form') f.doc.querySelector('form').replaceWith(f.doc.createElement('form'))
+    }
+    const original = f.pages.execute
+    f.pages.execute = async (...args) => {
+      if (change === 'document' && clicks && args[1].mode === 'check') f.replaceDocument()
+      return original(...args)
+    }
+    const result = await f.batch('switch', [
+      ['click', 'Switch'],
+      ['expect', { account: '@next' }, 1],
+    ])
+    assert.equal(result.code, 'timeout', JSON.stringify(result))
+    assert.ok(result.issues?.includes('identity_scope_changed'), JSON.stringify(result))
+    assert.equal(clicks, 1)
+  }
 })
 
 test('SPA account changes require one new active identity outside the account picker', async (t) => {
@@ -1645,6 +1813,94 @@ test('a visible editing dialog never borrows the attachment from the draft behin
   overlay.remove()
   assert.equal((await read()).kind, 'image')
   assert.equal((await f.cmd('expect', { resume: true, seconds: 1 }, true)).outcome, 'uploaded')
+  assert.deepEqual(f.events, ['change'])
+})
+
+test('a known asset ID is scoped to the original file, draft and live task', () => {
+  const a = { w: 4, h: 6, digest: 'a'.repeat(64) }
+  const b = { ...a, digest: 'b'.repeat(64) }
+  const derivative = { ...a, w: 2, h: 3, digest: 'c'.repeat(64) }
+  const ref = new AssetReference()
+  const same = { pixels: 'different', asset: 'same_id' }
+  const unknown = { pixels: 'different' }
+  const exact = () => assert.deepEqual(ref.compare('first', a, a), { pixels: 'match' })
+  assert.deepEqual(ref.compare('first', a, derivative), unknown)
+  exact()
+  assert.deepEqual(ref.compare('first', a, derivative), same)
+  assert.deepEqual(ref.compare('first', b, derivative), unknown)
+  assert.deepEqual(ref.compare('first', a, derivative), unknown)
+  exact()
+  assert.deepEqual(ref.compare('second', a, derivative), unknown)
+  exact()
+  assert.deepEqual(ref.compare(undefined, a, derivative), unknown)
+  exact()
+  ref.clear()
+  assert.deepEqual(ref.compare('first', a, derivative), unknown)
+})
+
+test('independent controls and their progress meters do not own an attachment transfer', async (t) => {
+  for (const widget of [
+    '<section role="search"><input type="search"><span role="progressbar" aria-label="Suggestions"></span></section>',
+    '<div role="combobox" aria-label="Category" aria-controls="choices" aria-busy="true"></div><div role="listbox" id="choices"></div>',
+  ]) {
+    const f = await pendingImage(t, { name: 'sample.png', url: 'https://writer.example.test/edit' })
+    namedAttachment(f, namedActions)
+    f.root.insertAdjacentHTML('beforeend', widget)
+    const peek = () => f.p.run('attachments')
+    assert.equal((await peek()).attachment.status, 'preview')
+    f.notice.textContent = 'Image upload complete'
+    const result = await f.cmd('expect', { resume: true, seconds: 1 }, true)
+    assert.equal(result.outcome, 'uploaded', JSON.stringify(result))
+    assert.deepEqual(f.events, ['change'])
+  }
+})
+
+test('unbound or attachment-owned meters remain blocking even with independent controls nearby', async (t) => {
+  for (const widget of [
+    '<section role="search"><input type="search"><div role="progressbar" aria-label="Processing video"></div></section>',
+    '<section role="search"><input type="search"><span role="progressbar" id="transfer"></span></section>',
+    '<section role="search"><input type="search"><div role="progressbar" aria-controls="media"></div></section>',
+    '<div role="combobox" aria-busy="true" aria-controls="media"></div>',
+    '<div role="combobox" aria-busy="true" aria-controls="missing"></div>',
+    '<section role="search"><input type="search"><img aria-hidden="true"><span role="progressbar"></span></section>',
+    '<section role="search"><input type="search" aria-controls="media"><span role="progressbar"></span></section>',
+    '<section role="search"><input type="search"><span role="progressbar" aria-describedby="media"></span></section>',
+    '<section role="search"><input type="search" id="transfer"><span role="progressbar"></span></section>',
+    '<div role="combobox" aria-busy="true" aria-controls="transfer"></div><ul role="listbox" id="transfer"></ul>',
+    '<div role="combobox" aria-busy="true" aria-controls="choices"></div><div role="listbox" id="choices"></div><span id="choices"></span>',
+    '<section role="search"><input type="search"><span role="progressbar" aria-label="Suggestions"></span><span data-file-id="photo1"></span></section>',
+  ]) {
+    const f = await pendingImage(t, { name: 'sample.png', url: 'https://editor.example.test/native' })
+    const { group } = namedAttachment(f, namedActions)
+    group.id = 'media'
+    group.setAttribute('aria-describedby', 'transfer')
+    f.root.insertAdjacentHTML('beforeend', widget)
+    assert.equal((await f.p.run('attachments')).attachment.status, 'busy', widget)
+    assert.equal((await f.cmd('status')).upload, 'unknown')
+    assert.deepEqual(f.events, ['change'])
+  }
+})
+
+test('a busy attachment reports the observed obstacle without treating a spinner as verified transfer', async (t) => {
+  const f = await pendingImage(t, { name: 'sample.png', url: 'https://writer.example.test/draft' })
+  const { group } = namedAttachment(f, namedActions)
+  const check = async (reason) => {
+    const result = await f.cmd('receipt', { detail: 'attachments' })
+    assert.equal(result.attachment.status, 'busy')
+    assert.deepEqual(result.issues, ['upload_busy', reason])
+    assert.equal(result.upload, 'unknown')
+  }
+  const spinner = f.doc.createElement('progress')
+  f.root.append(spinner)
+  await check('progress_unbound')
+  group.append(spinner)
+  await check('attachment_busy')
+  spinner.remove()
+  f.root.setAttribute('aria-busy', 'true')
+  await check('editor_busy')
+  f.root.removeAttribute('aria-busy')
+  f.notice.textContent = 'sample.png: Uploading (54%)'
+  await check('transfer_active')
   assert.deepEqual(f.events, ['change'])
 })
 

@@ -257,6 +257,65 @@ try {
   assert.equal(link.text, 'End')
   assert.equal((await next.cli('finish')).kept, false)
   console.log('Automatic workspace restoration and exact same-origin navigation passed')
+  for (const mode of ['single', 'batch', 'pointer']) {
+    const accountPage = origin + '/account/' + mode
+    const destination = accountPage + '-result'
+    const menu =
+      mode === 'batch'
+        ? '<div role="menu"><button role="menuitem" data-account="next">@next</button></div>'
+        : '<section role="menu"><button data-account="@next">@next</button></section>'
+    await local(
+      accountPage,
+      '<header data-current-account>@previous</header>' +
+        menu +
+        '<script>sessionStorage.changes=0;document.querySelector("button").onclick=()=>{sessionStorage.changes++;setTimeout(()=>location.href="' +
+        destination +
+        '",100)}</script>',
+    )
+    await local(
+      destination,
+      '<header data-current-account aria-busy="true">@previous</header><script>setTimeout(()=>{document.querySelector("header").outerHTML="<header data-current-account=next>@next</header>"},350)</script>',
+    )
+    const target = await start(accountPage, true)
+    const ref = target.observation.page.controls.find((c) => c.label === '@next').ref
+    const sent =
+      mode === 'batch'
+        ? await target.batch('account', [['click', '@next']])
+        : await target.cli('click', ref, 'account', ...(mode === 'pointer' ? ['--cdp'] : []))
+    assert.equal(sent.code, 'dispatched', JSON.stringify(sent))
+    const done = await target.cli('expect', '--resume', '5')
+    assert.equal(done.outcome, 'ready', JSON.stringify(done))
+    assert.equal(target.page.url(), destination)
+    assert.equal(await target.page.locator('header').innerText(), '@next')
+    assert.equal(await target.page.evaluate(() => sessionStorage.changes), '1')
+    assert.equal((await target.cli('expect', '--resume', '1')).code, 'stale')
+    assert.equal((await target.cli('finish')).kept, false)
+  }
+  console.log(
+    'Single, one-step batch and explicit pointer account choices each navigated once and waited for the new identity',
+  )
+
+  const ambiguous = origin + '/account/ambiguous'
+  await local(
+    ambiguous,
+    '<header data-current-account>@first</header><div role="menu"><button data-account="@second">@second</button></div>' +
+      '<script>window.switches=0;document.querySelector("button").onclick=()=>{switches++;document.querySelector("header").insertAdjacentHTML("afterend","<span data-active-account>@second</span>")}</script>',
+  )
+  const conflict = await start(ambiguous, true)
+  const choose = conflict.observation.page.controls.find((c) => c.label === '@second')
+  assert.equal((await conflict.cli('click', choose.ref, 'switch')).code, 'dispatched')
+  const blocked = await conflict.cli('expect', '--resume', '1')
+  assert.equal(blocked.code, 'timeout', JSON.stringify(blocked))
+  assert.ok(blocked.issues.includes('identity_conflict'), JSON.stringify(blocked))
+  assert.match(blocked.message, /identified uniquely|账号信息有冲突/)
+  await conflict.page.locator('header').evaluate((el) => el.remove())
+  assert.equal((await conflict.cli('expect', '--resume', '2')).outcome, 'ready')
+  assert.equal(await conflict.page.evaluate(() => switches), 1)
+  assert.equal((await conflict.cli('finish')).kept, false)
+  console.log(
+    'Conflicting active accounts stayed unresolved until a second read-only check; one click total',
+  )
+
   await mediaSurfaces({ ctx, local, start, dir: e.dir })
   for (const entry of ['click', 'batch']) {
     const path = origin + '/feedback/' + entry

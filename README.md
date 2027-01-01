@@ -258,7 +258,9 @@ For an xterm.js session, [read the terminal](skills/tabnip/SKILL.md#web-terminal
 
 **Never repeat an uncertain submission or upload.** Tabnip checks for delayed evidence after a site consumes the selected file or acknowledges a publish click. `expect TASK --resume` continues the original check. For a confirmation dialog covering the list, `expect TASK --resume --from READ_TASK` can verify the same record twice in another authorized, read-only task. [Receipt requirements](skills/tabnip/publishing.md#check-the-outcome) apply.
 
-Use `attachments TASK --match IMAGE` to compare a single draft preview with a local image. Tabnip checks the same preview twice, including a CSS background when its pixels are already available in the browser. It never selects a file or downloads another image during this check. A pixel match identifies the preview. Upload completion needs separate evidence from the same editor.
+After a recognized account switch, use `expect TASK --resume` to verify the active account twice outside the menu. If a same-origin navigation replaces the page, both readings must come from the new document. Leave the switch alone while the account is changing.
+
+`attachments TASK --match IMAGE` compares one draft preview with a local image twice, including readable CSS backgrounds. It never selects a file or downloads another image. If the pixels later differ, `asset: "same_id"` links the preview to an earlier exact match in this task, account and draft. Upload completion always needs independent evidence.
 
 Ordinary `finish TASK` keeps an unconfirmed upload or submission open. Only on an explicit request to close anyway, `finish TASK --close-unconfirmed` closes the owned tab and records the unresolved operation. Closing ends recovery in that task.
 

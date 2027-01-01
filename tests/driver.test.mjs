@@ -2285,6 +2285,36 @@ test('parsing a Pin returns only two identical complete samples, never a truncat
   assert.equal((await f.cmd('receipt', { detail: 'pin', timing: 'yes' })).code, 'request')
 })
 
+test('a slow final probe reports only the observed transfer blocker for the same load', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+  for (const changed of [undefined, 'loading', 'loaded']) {
+    const f = setup(t)
+    f.hooks.limits = () => ({ ...defaults, expectSeconds: 1 })
+    await f.ready(false)
+    let calls = 0
+    f.pages.execute = async () => {
+      if (++calls === 2) return new Promise(() => {})
+      const pin = pinObservation()
+      pin.pin.view = 'create'
+      pin.pin.asset = { status: 'unknown' }
+      return { ...pin, assetLoading: true, issues: ['upload_busy', 'progress_unbound'] }
+    }
+    const pending = f.cmd('receipt', { detail: 'pin', timing: true })
+    await new Promise(setImmediate)
+    t.mock.timers.tick(100)
+    await new Promise(setImmediate)
+    if (changed) f.worker[changed](id.tab)
+    t.mock.timers.tick(900)
+    const result = await pending
+    assert.equal(result.code, 'timeout')
+    assert.equal(result.pin, undefined)
+    assert.equal(result.currentUrl, undefined)
+    assert.deepEqual(result.issues, changed ? undefined : ['upload_busy', 'progress_unbound'])
+    assert.equal(calls, 2)
+    assert.equal(f.worker.task.actions.length, 0)
+  }
+})
+
 test('Pin timing reports parsing without content and applies the remaining budget to an in-flight probe', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
   for (const blocked of [true, false]) {

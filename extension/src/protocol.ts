@@ -313,6 +313,9 @@ export interface AttachmentReceipt {
   height?: number
   duration?: number
   pixels?: 'match' | 'different' | 'unavailable'
+  // A previously matched original and the current, different render share
+  // one independently observed object ID. This is not transfer evidence.
+  asset?: 'same_id'
 }
 export interface PinReceipt {
   view: 'detail' | 'edit' | 'create'
@@ -391,6 +394,10 @@ export type PageIssue =
   | 'target_moving'
   | 'value_unstable'
   | 'attachment_mismatch'
+  | 'identity_loading'
+  | 'identity_mismatch'
+  | 'identity_conflict'
+  | 'identity_scope_changed'
   | 'publication_receipt_missing'
   | 'public_row_missing'
   | 'source_changed'
@@ -410,6 +417,11 @@ export type PageIssue =
   | 'upload_context_changed'
   | 'upload_file_changed'
   | 'upload_busy'
+  | 'attachment_busy'
+  | 'editor_busy'
+  | 'transfer_active'
+  | 'progress_unbound'
+  | 'preview_loading'
   | 'upload_unconfirmed'
   | 'video_processing'
   | 'video_mismatch'
