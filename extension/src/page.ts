@@ -385,6 +385,7 @@ export function execute(
     __tabnipSubmitted?: WeakMap<Element, { href: string; signature: string }>
     __tabnipStudio?: { view: string; href: string; id: string; scope?: string }
     __tabnipUpload?: UploadProof
+    __tabnipOwner?: { node: WeakRef<HTMLElement>; identity: string } | { invalid: true }
     __tabnipPinSelection?: { view: string; account?: string }
     __tabnipDraft?: {
       probe: string
@@ -1165,16 +1166,44 @@ export function execute(
   const xCandidates =
     xSwitch + ',:is(' + xMenu + ') :is(' + xRow + '),:is(' + xList + ') > :is(div,li,button)'
   const controlTarget = (x ? actionTarget + ',' + xCandidates : actionTarget) + ',.xterm,' + codeWidgets
-  function xHandle(el: HTMLElement) {
+  function xHandle(el: HTMLElement, background = false) {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
     const handles = new Set<string>()
     const active = el.matches(xActive)
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       const parent = n.parentElement
-      if (!parent || !shown(parent) || parent.closest(excludeLabel)) continue
+      if (
+        !parent ||
+        (background
+          ? !visible(parent, excludeLabel.replace(hiddenAria, ':not(*)'))
+          : !shown(parent) || !!parent.closest(excludeLabel))
+      )
+        continue
       if (active && parent.closest(xMenu)) continue
       for (const match of (n.nodeValue ?? '').matchAll(/(?:^|\s)(@\w{1,15})(?=\s|$)/g))
         handles.add(match[1]!)
+    }
+    // A visually single handle can be split into separate inline nodes
+    // (e.g. the presentation prefix and identifier). Resolve only an
+    // exclusive, rendered inline group containing the whole literal; do not
+    // concatenate arbitrary across-row text or use mentions elsewhere.
+    for (const part of el.querySelectorAll<HTMLElement>('span,bdi')) {
+      if (
+        !(background ? visible(part, excludeLabel.replace(hiddenAria, ':not(*)')) : shown(part)) ||
+        (active && part.closest(xMenu)) ||
+        part.querySelector('button,a[href],input,[role="button"],[role="menu"]')
+      )
+        continue
+      const value = part.textContent.trim()
+      if (
+        /^@\w{1,15}$/.test(value) &&
+        [...part.children].every(
+          (child) =>
+            child instanceof HTMLElement &&
+            (background ? visible(child, excludeLabel.replace(hiddenAria, ':not(*)')) : shown(child)),
+        )
+      )
+        handles.add(value)
     }
     if (handles.size === 1) return handles.values().next().value
     return
@@ -2948,16 +2977,30 @@ export function execute(
     length: number
   }
   function textQuota(el: HTMLElement, scoped: EditorQuery): Quota | undefined {
+    const label = controlLabel(el)
+    const named = textMeter.test(label)
+    const bar = closest(el, '[role="toolbar"]')
+    const dedicatedToolbar =
+      bar instanceof HTMLElement &&
+      !bar.querySelector(
+        'video,audio,canvas,[data-asset-id],[data-file-id],[aria-busy="true"],' + mediaRegions,
+      ) &&
+      bar.querySelectorAll(mediaMeters).length === 1
+    // Some composers wrap the text counter and media preview in a common
+    // container. Only a positively named text budget in a separate toolbar
+    // may escape that broad wrapper, never a generic or native meter.
+    const sharedMedia = closest(el, attachmentGroups + ',[data-file-id]')
     if (
       !el.matches('[role="progressbar"][aria-valuenow][aria-valuemax]') ||
       el.matches(
         'progress,[aria-valuetext],[aria-labelledby],[aria-describedby],[aria-details],[aria-owns],[aria-controls]',
       ) ||
-      controlLabel(el) ||
-      el.textContent.trim() ||
-      el.title ||
-      el.hasAttribute('aria-label') ||
-      closest(el, attachmentGroups + ',[data-file-id],[aria-busy="true"]') ||
+      (label && !named) ||
+      (el.textContent.trim() && !textMeter.test(el.textContent.trim())) ||
+      (el.title && !textMeter.test(el.title)) ||
+      (el.hasAttribute('aria-label') && !named) ||
+      (sharedMedia && (!named || !dedicatedToolbar || bar === sharedMedia)) ||
+      closest(el, '[aria-busy="true"]') ||
       el.querySelector('video,audio,img,canvas,input,[aria-busy="true"]') ||
       !/^(?:0|[1-9]\d*)$/.test(el.getAttribute('aria-valuenow')!) ||
       !/^[1-9]\d*$/.test(el.getAttribute('aria-valuemax')!) ||
@@ -2975,6 +3018,11 @@ export function execute(
     if (!field || fields.length !== 1 || !sameEditor(el, contextOf(field))) return
     const native = field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement
     if (!native && !field.matches(editor)) return
+    // The shared wrapper exception requires the text field and this
+    // toolbar to be in the same editor, not inside a media object or a
+    // competing field. A named quota without a verifiable count is unknown.
+    if (sharedMedia && (!dedicatedToolbar || bar?.contains(field) || !sharedMedia.contains(field)))
+      return
     const value = native ? field.value : (field.innerText ?? field.textContent)
     let remaining: HTMLElement | undefined
     if (limit === 100) {
@@ -3130,6 +3178,66 @@ export function execute(
     return { kind: 'playback' as const, target, value, max, parent: meter.parentElement }
   }
 
+  // A native player may expose its exact clock without an aria-controls
+  // relationship. A uniquely occupied playback group, an independently
+  // readable native clock and a semantic play/pause control establish the
+  // meter's owner. A percent or a generic progress bar never suffices.
+  function structuralPlayback(meter: HTMLElement) {
+    if (
+      !meter.matches('[role="progressbar"][aria-valuenow][aria-valuemax][aria-valuetext]') ||
+      meter.matches(
+        'progress,[aria-controls],[aria-owns],[aria-describedby],[aria-details],[aria-labelledby],[aria-busy="true"]',
+      ) ||
+      linkedMeter(meter, meter.getRootNode() as Document | ShadowRoot) ||
+      closest(meter, '[aria-busy="true"]') ||
+      transferWords.test([controlLabel(meter), meter.title, meter.textContent].join(' '))
+    )
+      return
+    const group = attachmentGroup(meter)
+    if (!(group instanceof HTMLElement)) return
+    const players = findControls(group, 'video,audio').filter((node) => visible(node, hidden))
+    const target = players[0]
+    if (
+      players.length !== 1 ||
+      !(target instanceof HTMLMediaElement) ||
+      attachmentGroup(target) !== group ||
+      !sameEditor(meter, contextOf(target)) ||
+      target.error ||
+      target.readyState < HTMLMediaElement.HAVE_METADATA ||
+      !Number.isFinite(target.duration) ||
+      target.duration <= 0
+    )
+      return
+    const toolbar = closest(meter, '[role="toolbar"]')
+    if (
+      !(toolbar instanceof HTMLElement) ||
+      !inside(group, toolbar) ||
+      toolbar.querySelector(
+        'input[type=file],[data-file-id],[data-asset-id],[aria-busy="true"],textarea,[role="textbox"]',
+      ) ||
+      !findControls(toolbar, 'button,[role="button"]').some(
+        (node) => shown(node) && /^(?:play|pause|播放|暂停|暫停)$/iu.test(controlLabel(node)),
+      )
+    )
+      return
+    const clock = /^(\d+):([0-5]\d)\s*\/\s*(\d+):([0-5]\d)$/.exec(
+      meter.getAttribute('aria-valuetext') ?? '',
+    )
+    const value = meter.getAttribute('aria-valuenow')!
+    const max = meter.getAttribute('aria-valuemax')!
+    if (
+      !clock ||
+      !/^\d+(?:\.\d+)?$/.test(value) ||
+      !/^\d+(?:\.\d+)?$/.test(max) ||
+      +clock[1]! * 60 + +clock[2]! !== Math.floor(target.currentTime) ||
+      +clock[3]! * 60 + +clock[4]! !== Math.floor(target.duration) ||
+      Math.abs(+value - target.currentTime) > 0.1 ||
+      Math.abs(+max - target.duration) > 0.1
+    )
+      return
+    return { kind: 'playback' as const, target, value, max, parent: meter.parentElement }
+  }
+
   function linkedIndicator(el: HTMLElement, proof?: UploadProof) {
     if (
       !proof ||
@@ -3140,7 +3248,7 @@ export function execute(
       !selectedFiles(proof)
     )
       return
-    const now = meterTarget(el)
+    const now = meterTarget(el) ?? structuralPlayback(el)
     if (!now) return
     if (now.kind === 'text') {
       const prior = proof.before.targets?.get(el)
@@ -3311,6 +3419,34 @@ export function execute(
   // contradictory signals cannot be positive evidence for this selection.
   type Blocker = 'attachment_busy' | 'editor_busy' | 'transfer_active' | 'progress_unbound'
   const busyIssues = (reason: Blocker): PageIssue[] => ['upload_busy', reason]
+  // A workspace heading may use the same verb as a transfer status.
+  // Treat only an explicitly named non-file context in a structurally
+  // separate heading/label as such. A genuine live status, attachment
+  // row, aria-busy component, unknown subject or conflict is never exempt.
+  function workspaceContext(el: HTMLElement, text: string) {
+    const match =
+      /^(?:working on|processing|editing|正在处理|正在處理|正在编辑|正在編輯)\s*[:：]\s*(.+)$/iu.exec(
+        text,
+      )
+    if (
+      !match ||
+      !/^(?:(?:your|my)\s+)?(?:profile|account|workspace|project|team)$|^(?:你(?:的)?|您(?:的)?|我的)?(?:个人资料|個人資料|个人档案|個人檔案|账户|帳戶|账号|帳號|工作区|工作區|项目|專案|团队|團隊)$/iu.test(
+        match[1]!,
+      )
+    )
+      return false
+    return !(
+      closest(
+        el,
+        attachmentGroups + ',' + fileRow + ',' + notices + ',[aria-busy="true"],[role="progressbar"]',
+      ) ||
+      el.matches('[aria-controls],[aria-owns],[aria-labelledby],[aria-describedby]') ||
+      el.querySelector(
+        'input[type=file],video,audio,canvas,[data-file-id],[data-asset-id],[aria-busy="true"],' +
+          mediaMeters,
+      )
+    )
+  }
   function transferState(
     scoped: EditorQuery,
     messages: string[],
@@ -3417,8 +3553,8 @@ export function execute(
         closest(el, notices + ',button,[role="button"],a,article,[role="textbox"],' + omitEvidence)
       )
         continue
-      examine(text.trim(), false)
-      if (label) examine(label.trim(), false, true)
+      if (!workspaceContext(el, text.trim())) examine(text.trim(), false)
+      if (label && !workspaceContext(el, label.trim())) examine(label.trim(), false, true)
     }
     return { busy, failed, conflict, independent }
   }
@@ -3436,7 +3572,7 @@ export function execute(
   // <img> as the decoder. Count it only if a visible layer of the same
   // preview actually paints that exact resource.
   function displayedImage(el: HTMLElement) {
-    if (shown(el)) return true
+    if (shown(el) || renderedPreview(el)) return true
     if (!(el instanceof HTMLImageElement) || closest(el, '[hidden],[inert]')) return false
     const parent = el.parentElement
     const src = el.currentSrc || el.src
@@ -3461,8 +3597,31 @@ export function execute(
   const previewName =
     /(?:\b(?:preview|attachment|uploaded (?:image|photo|file)|(?:image|photo) uploaded|media preview)\b|预览|預覽|附件|(?:上传|上傳)的(?:图|圖|文件|檔案))/iu
 
+  // ARIA can suppress a decorative raster while its enclosing labelled
+  // control exposes the same visible preview. This is not permission to
+  // inspect a genuinely hidden image or an unrelated avatar/thumbnail.
+  function renderedPreview(el: HTMLElement) {
+    if (!closest(el, hiddenAria) || !visible(el, hidden.replace(hiddenAria, ':not(*)'))) return false
+    const frame =
+      el.parentElement &&
+      closest(
+        el.parentElement,
+        'button[aria-label],[role="button"][aria-label],[role="img"][aria-label]',
+      )
+    return !!(
+      frame instanceof HTMLElement &&
+      shown(frame) &&
+      previewName.test(controlLabel(frame)) &&
+      sameEditor(el, contextOf(frame)) &&
+      (el instanceof HTMLImageElement || getComputedStyle(el).backgroundImage.includes('url(')) &&
+      !closest(el, '[class~="avatar"],[class~="logo"],[data-thumbnail="true"],[aria-busy="true"]')
+    )
+  }
   function secondaryMedia(el: HTMLElement) {
-    if (closest(el, '[aria-hidden="true"],[class~="avatar"],[class~="logo"],[data-thumbnail="true"]'))
+    if (
+      closest(el, '[class~="avatar"],[class~="logo"],[data-thumbnail="true"]') ||
+      (closest(el, hiddenAria) && !renderedPreview(el))
+    )
       return true
     // A named preview can own one rendered image whose child semantics
     // were moved to the accessible button. Keep hidden/thumbnail nodes
@@ -3479,7 +3638,7 @@ export function execute(
         !(frame instanceof HTMLElement) ||
         !inside(frame, presentation) ||
         !shown(frame) ||
-        !shown(el) ||
+        (!shown(el) && !renderedPreview(el)) ||
         !previewName.test(controlLabel(frame)) ||
         !sameEditor(el, contextOf(frame)) ||
         !(el instanceof HTMLImageElement || getComputedStyle(el).backgroundImage.includes('url('))
@@ -3521,7 +3680,12 @@ export function execute(
       )
       const owner = contextOf(frame)
       for (const node of elements) {
-        if (!(node instanceof HTMLElement) || !allowed(node) || !shown(node) || !sameEditor(node, owner))
+        if (
+          !(node instanceof HTMLElement) ||
+          !allowed(node) ||
+          (!shown(node) && !renderedPreview(node)) ||
+          !sameEditor(node, owner)
+        )
           continue
         const style = getComputedStyle(node).backgroundImage
         if (!style.includes('url(') || secondaryMedia(node)) continue
@@ -6265,20 +6429,54 @@ export function execute(
   // Treat a switch of account just like a switch of draft. Keep handles in
   // the isolated document, never in the task or a verification reply.
   function activeOwner() {
-    const accounts = findControls(
+    const candidates = findControls(
       document.body,
       (x ? xActive + ',' : '') + '[data-active-account],[data-current-account]',
-    ).filter((el) => shown(el) && !closest(el, xMenu + ',article,aside [role="option"],' + editor))
-    if (!accounts.length) return
-    if (accounts.length !== 1) return null
-    const el = accounts[0]!
-    const declared = declaredAccount(el)
-    if (declared === null) return null
-    const label = x ? xHandle(el) : el.textContent.trim()
-    if (x && !label) return null
-    if (declared && label && /^@[\p{L}\p{N}._-]+$/u.test(label) && !sameAccountLabel(declared, label))
+    ).filter((el) => !closest(el, xMenu + ',article,aside [role="option"],' + editor))
+    const accounts = candidates.filter(shown)
+    const identity = (el: HTMLElement, background = false) => {
+      const declared = declaredAccount(el)
+      if (declared === null) return null
+      const label = x ? xHandle(el, background) : el.textContent.trim()
+      if (x && !label) return null
+      if (declared && label && /^@[\p{L}\p{N}._-]+$/u.test(label) && !sameAccountLabel(declared, label))
+        return null
+      return (x ? label : declared || label) || null
+    }
+    if (accounts.length === 1) {
+      const el = accounts[0]!
+      const value = identity(el)
+      if (value) isolated.__tabnipOwner = { node: new WeakRef(el), identity: value }
+      else isolated.__tabnipOwner = { invalid: true }
+      return value
+    }
+    if (accounts.length > 1) {
+      isolated.__tabnipOwner = { invalid: true }
       return null
-    return (x ? label : declared || label) || null
+    }
+    // Opening a modal can hide the *same* account marker from AX without
+    // changing the visual background. Preserve a previously observed
+    // identity only while the original marker remains rendered, unique,
+    // and unchanged in this document. Never recognize a hidden account for
+    // the first time or carry it across a replacement/document.
+    const prior = isolated.__tabnipOwner
+    if (!prior) return
+    if ('invalid' in prior) return null
+    const el = prior.node.deref()
+    const modal = activeModal(document)
+    if (
+      el &&
+      modal &&
+      !inside(modal, el) &&
+      el.closest(hiddenAria) &&
+      visible(el, omit.replace(hiddenAria, ':not(*)')) &&
+      candidates.length === 1 &&
+      candidates[0] === el &&
+      identity(el, true) === prior.identity
+    )
+      return prior.identity
+    isolated.__tabnipOwner = { invalid: true }
+    return null
   }
 
   // Another tab can change the active account without changing this
