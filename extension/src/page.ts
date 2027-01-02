@@ -249,6 +249,7 @@ export function execute(
     return { ok: false, code: 'scope' }
   }
   type Entry = {
+    readBinding?: ReadBinding
     publication?: PublicationItem
     anchor: ReturnType<typeof controlAnchor>
     element: HTMLElement
@@ -335,7 +336,12 @@ export function execute(
     notice?: string
     before: ReturnType<typeof uploadSignals>
   }
-  type Cache = { view: string; href: string; entries: Map<string, Entry> }
+  type Cache = {
+    view: string
+    href: string
+    entries: Map<string, Entry>
+    readObserver?: MutationObserver
+  }
   const isolated = globalThis as typeof globalThis & {
     __tabnipPublication?: { view: string; item: PublicationItem; notice?: string }
     __tabnipLookup?: {
@@ -2249,6 +2255,165 @@ export function execute(
 
   // Receipts read live properties, never defaultValue or a placeholder.
   // Normal snapshots remain value-free.
+  // A field can be replaced while a card preview is being drawn. Only
+  // re-resolve a uniquely labelled text control in its original live draft.
+  // This token is deliberately separate from the entry used for all writes.
+  type ReadBinding = {
+    id: string
+    label: HTMLElement
+    owner: HTMLElement
+    draft: HTMLElement
+    kind: string
+  }
+  function fieldBinding(entry: Entry, node: HTMLElement): ReadBinding | undefined {
+    const owner = isolated.__tabnipOwner
+    const root = entry.anchor.draft
+    if (
+      !entry.account ||
+      !owner ||
+      !('node' in owner) ||
+      !entry.anchor.draftId ||
+      entry.model ||
+      entry.terminal ||
+      entry.proxy ||
+      entry.scope?.frame ||
+      node.getRootNode() !== document ||
+      !(root instanceof HTMLElement) ||
+      !root.contains(node) ||
+      !node.matches('textarea,input[type=text],' + editor) ||
+      !node.id ||
+      node.matches(':disabled,[readonly],[aria-readonly=true],[aria-disabled=true]') ||
+      closest(node, '[inert],[aria-busy=true],.xterm,' + codeWidgets) ||
+      !shown(node)
+    )
+      return
+    const member = owner.node.deref()
+    if (!member || !shown(member) || oneIdentifier(document, node.id) !== node) return
+    const fields = findControls(root, 'textarea,input[type=text],[role=textbox],' + editor).filter(shown)
+    if (fields.length !== 1 || fields[0] !== node) return
+    const native = node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement
+    const name = node.getAttribute('aria-labelledby')
+    const label = native
+      ? node.labels?.length === 1
+        ? node.labels[0]
+        : undefined
+      : oneIdentifier(document, name ?? '')
+    if (
+      !(label instanceof HTMLElement) ||
+      !shown(label) ||
+      !root.contains(label) ||
+      label.contains(node) ||
+      !label.textContent.trim() ||
+      label.childElementCount ||
+      (name !== null && (name !== label.id || oneIdentifier(document, name) !== label)) ||
+      (native && label.getAttribute('for') !== node.id)
+    )
+      return
+    return { id: node.id, label, owner: member, draft: root, kind: node.localName }
+  }
+  function holdReadBindings(cache: Cache) {
+    if (typeof MutationObserver === 'undefined') return
+    let observer: MutationObserver | undefined
+    for (const entry of cache.entries.values()) {
+      const binding = fieldBinding(entry, entry.element)
+      if (!binding) continue
+      entry.readBinding = binding
+      observer ??= new MutationObserver((_changes, watch) => {
+        watch.disconnect()
+        cache.readObserver = undefined
+      })
+      observer.observe(binding.owner, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: [
+          'data-current-account',
+          'data-active-account',
+          'data-account',
+          'aria-label',
+          'href',
+        ],
+      })
+      observer.observe(binding.draft, { attributes: true, attributeFilter: bindingAttributes })
+      observer.observe(binding.label, {
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      })
+    }
+    cache.readObserver = observer
+  }
+  function refreshedField(cache: Cache, entry: Entry) {
+    const b = entry.readBinding
+    const watch = cache.readObserver
+    if (
+      !b ||
+      !watch ||
+      isolated.__tabnipView !== cache ||
+      cache.href !== location.href ||
+      (input.deadline !== undefined && Date.now() >= input.deadline) ||
+      !sameAccount(entry)
+    )
+      return
+    if (watch.takeRecords().length) {
+      watch.disconnect()
+      cache.readObserver = undefined
+      return
+    }
+    const node = document.getElementById(b.id)
+    if (!node || (entry.element !== node && entry.element.isConnected)) return
+    const now = fieldBinding(entry, node)
+    if (
+      !now ||
+      now.owner !== b.owner ||
+      now.label !== b.label ||
+      now.kind !== b.kind ||
+      now.draft !== b.draft ||
+      description(node)?.signature !== entry.signature
+    )
+      return
+    // A new active modal is a new task surface. A passive wrapper can be
+    // ignored only when everything outside it still has the original anchor.
+    const dialog = dialogOf(node)
+    let anchor = entry.anchor
+    if (dialog !== anchor.dialog) {
+      if (
+        !dialog?.matches('[role=dialog][aria-modal=false]') ||
+        !dialog.parentElement ||
+        !b.draft.contains(dialog) ||
+        dialogOf(dialog.parentElement) !== anchor.dialog ||
+        dialog.querySelector('form,[role=form],[data-draft-id],button,[role=button],input[type=file]')
+      )
+        return
+      anchor = { ...anchor, dialog }
+    }
+    if (!sameDialog({ ...entry, element: node, anchor })) return
+    const field = readField(node)
+    if (field.status !== 'empty' && !(field.status === 'value' && typeof field.value === 'string'))
+      return
+    return { node, field }
+  }
+  async function readReplacement(cache: Cache, entry: Entry): Promise<PageOutput> {
+    const stale = { ok: false, code: 'stale' } as const
+    const first = refreshedField(cache, entry)
+    if (!first) return stale
+    if (recheckOwnership && (await checkAccess()) !== true) return { ok: false, code: 'scope' }
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    components.clear()
+    const second = refreshedField(cache, entry)
+    if (
+      !second ||
+      first.node !== second.node ||
+      JSON.stringify(first.field) !== JSON.stringify(second.field)
+    )
+      return stale
+    // Consume the stale reference. Even reinserting the old node must not restore a write target.
+    cache.entries.delete(input.ref!)
+    return { ok: true, field: second.field }
+  }
+
   function readField(el: HTMLElement): FieldReceipt {
     if (!el.isConnected) return unavailable('not_exposed')
     if (closest(el, '[aria-busy="true"]')) return unavailable('loading')
@@ -3494,6 +3659,328 @@ export function execute(
       )
     )
   }
+  // Observations live beside the existing verification inputs, never inside
+  // them. A counter can explain a blocker without declaring it safe to ignore.
+  type Indicator = NonNullable<AttachmentCheck['indicators']>[number]
+  type TextSample = {
+    field: HTMLElement
+    value: string
+    parent: Element | null
+    label?: Element
+    remaining?: Element
+    count: number
+    limit: number
+    basis: Indicator['basis']
+  }
+
+  function oneIdentifier(tree: Document | ShadowRoot, id: string) {
+    if (!id || /\s/u.test(id)) return
+    const el = tree.getElementById(id)
+    if (el && !Array.from(tree.querySelectorAll('[id]')).some((n) => n !== el && n.id === id)) return el
+    return
+  }
+
+  function counterContext(scope: EditorQuery) {
+    const names = 'textarea,input[type="text"],[role="textbox"],' + editor
+    const fields = scope(names).filter(
+      (node) => shown(node) && !closest(node, '[inert],article,nav,aside,[role="search"]'),
+    )
+    const field = fields[0]
+    if (
+      !field ||
+      fields.length !== 1 ||
+      !field.matches(textControl) ||
+      field.matches(':disabled,[readonly],[aria-readonly=true]') ||
+      closest(field, attachmentGroups + ',[aria-busy=true],[aria-disabled=true]')
+    )
+      return
+    const read = readText(field)
+    if (read.status !== 'value' && read.status !== 'empty') return
+    const value = read.status === 'value' ? read.value : ''
+    if (typeof value !== 'string') return
+    const tree = field.getRootNode() as Document | ShadowRoot
+    const outputs = field.id
+      ? scope('output[for]').filter(
+          (o) => shown(o) && o.getAttribute('for')?.split(/\s+/u).includes(field.id),
+        )
+      : []
+    return { field, tree, value, outputs }
+  }
+
+  const characterCount = /^(?:已用\s*)?(\d+)\s*(?:\/|of)\s*(\d+)\s*(?:characters?|个?字符|個?字元)$/iu
+  function textSample(
+    meter: HTMLElement,
+    ctx: ReturnType<typeof counterContext>,
+  ): TextSample | 'conflict' | undefined {
+    if (
+      !ctx ||
+      !meter.matches('[role=progressbar][aria-valuenow][aria-valuemax]') ||
+      meter.matches('progress')
+    )
+      return
+    const { field, tree, value, outputs } = ctx
+    if (
+      !sameEditor(meter, contextOf(field)) ||
+      meter.getRootNode() !== tree ||
+      inside(field, meter) ||
+      inside(meter, field)
+    )
+      return
+    if (
+      meter.matches('[aria-details],[aria-owns]') ||
+      closest(meter, attachmentGroups + ',[data-file-id],[aria-busy=true]') ||
+      linkedMeter(meter, tree) ||
+      meter.querySelector('img,video,audio,canvas,input,[aria-busy=true]')
+    )
+      return
+    const raw = meter.getAttribute('aria-valuenow')!
+    const end = meter.getAttribute('aria-valuemax')!
+    const count = Number(raw),
+      limit = Number(end)
+    if (
+      (meter.getAttribute('aria-valuemin') ?? '0') !== '0' ||
+      !/^(?:0|[1-9]\d*)$/u.test(raw) ||
+      !/^[1-9]\d*$/u.test(end) ||
+      !Number.isSafeInteger(limit) ||
+      count > limit
+    )
+      return 'conflict'
+    const native = field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement
+    if (native && field.maxLength >= 0 && field.maxLength !== limit) return 'conflict'
+    const direct = meter.hasAttribute('aria-controls')
+    if (
+      direct &&
+      (meter.getAttribute('aria-controls') !== field.id || oneIdentifier(tree, field.id) !== field)
+    )
+      return 'conflict'
+    const claims = [
+      meter.getAttribute('aria-label'),
+      meter.getAttribute('aria-description'),
+      meter.getAttribute('aria-valuetext'),
+      meter.title,
+    ]
+    if (!meter.childElementCount) claims.push(meter.textContent)
+    let label: HTMLElement | undefined
+    for (const attr of ['aria-labelledby', 'aria-describedby']) {
+      const id = meter.getAttribute(attr)
+      if (id === null) continue
+      const node = oneIdentifier(tree, id)
+      if (
+        label ||
+        !(node instanceof HTMLElement) ||
+        !shown(node) ||
+        !sameEditor(node, contextOf(field)) ||
+        !node.matches('span,output,p,small,div,label') ||
+        node.childElementCount ||
+        inside(field, node) ||
+        inside(meter, node) ||
+        node.matches(
+          '[for],[form],[title],[aria-label],[aria-labelledby],[aria-describedby],[aria-description],[aria-controls],[aria-owns]',
+        ) ||
+        closest(
+          node,
+          attachmentGroups + ',[aria-live],[aria-busy=true],[role="alert"],a,button,[contenteditable]',
+        )
+      )
+        return 'conflict'
+      claims.push(node.textContent)
+      label = node
+    }
+    let unit = false
+    for (const claim of claims) {
+      const s = claim?.trim().replace(/\s+/gu, ' ')
+      if (!s) continue
+      if (textMeter.test(s)) {
+        if (/word|单词|單詞/iu.test(s)) return 'conflict'
+        continue
+      }
+      const m = characterCount.exec(s)
+      if (!m || m[1] !== raw || m[2] !== end) return 'conflict'
+      unit = true
+    }
+    const remaining = outputs[0]
+    if (remaining) {
+      if (
+        outputs.length !== 1 ||
+        remaining === label ||
+        remaining.getRootNode() !== tree ||
+        oneIdentifier(tree, field.id) !== field ||
+        remaining.getAttribute('for') !== field.id ||
+        remaining.childElementCount ||
+        inside(field, remaining) ||
+        inside(meter, remaining) ||
+        closest(
+          remaining,
+          attachmentGroups + ',[aria-busy=true],[role="alert"],a,button,[contenteditable]',
+        )
+      )
+        return 'conflict'
+      const number =
+        /^(?:(\d+)\s+characters?\s+remaining|(?:剩余|剩餘)\s*(\d+)\s*(?:个?字符|個?字元))$/iu.exec(
+          remaining.textContent.trim(),
+        )
+      if (!number || String(limit - count) !== (number[1] ?? number[2])) return 'conflict'
+    }
+    if ((count === 0) !== (value.length === 0)) return 'conflict'
+    if (!remaining && value.length !== count && Array.from(value).length !== count) return
+    if (!remaining && !count && !(native && field.maxLength === limit)) return
+    const basis = remaining
+      ? 'remaining'
+      : unit
+        ? 'unit'
+        : direct && native && field.maxLength === limit
+          ? 'field'
+          : undefined
+    if (!basis) return
+    return { field, value, parent: meter.parentElement, label, remaining, count, limit, basis }
+  }
+
+  function indicatorBaseline(scope: EditorQuery) {
+    const meters = scope(mediaMeters).filter(shown).slice(0, 8)
+    if (!meters.length) return
+    const ctx = counterContext(scope)
+    const before = new WeakMap<HTMLElement, TextSample>()
+    for (const meter of meters) {
+      const sample = textSample(meter, ctx)
+      if (sample && sample !== 'conflict') before.set(meter, sample)
+    }
+    return before
+  }
+
+  function describeIndicators(proof: UploadProof, check: AttachmentCheck) {
+    if (
+      check.conflict ||
+      check.owner !== 'same' ||
+      check.selection === 'changed' ||
+      check.draft === 'changed' ||
+      location.href !== proof.href ||
+      proof.draftId !== (proof.draft?.getAttribute('data-draft-id') ?? null) ||
+      !(proof.draft || proof.dialog || proof.composer || proof.form)
+    )
+      return
+    const scope = uploadQuery(proof)
+    const meters = scope(mediaMeters).filter(shown).slice(0, 8)
+    if (!meters.length) return
+    const ctx = counterContext(scope)
+    check.indicators = meters.map((meter): Indicator => {
+      const history = proof.before.meters?.has(meter) ? 'prior' : 'new'
+      const area: Indicator['scope'] = closest(meter, attachmentGroups)
+        ? 'attachment'
+        : closest(meter, '[role=toolbar]')
+          ? 'toolbar'
+          : closest(meter, '[role=group]')
+            ? 'group'
+            : 'editor'
+      const report = (
+        owner: Indicator['owner'],
+        basis: Indicator['basis'],
+        confidence: Indicator['confidence'],
+      ): Indicator => ({ owner, basis, confidence, scope: area, history })
+      const labels = ['aria-label', 'aria-valuetext', 'aria-description', 'title'].map(
+        (key) => meter.getAttribute(key)?.trim() ?? '',
+      )
+      if (labels.some((s) => transferWords.test(s)))
+        return report(
+          'transfer',
+          'transfer',
+          labels.some((s) => textMeter.test(s) || characterCount.test(s)) ? 'conflict' : 'hint',
+        )
+      if (linkedIndicator(meter, proof) === 'playback') return report('playback', 'clock', 'supported')
+      const sample = textSample(meter, ctx)
+      if (sample === 'conflict') return report('unknown', 'none', 'conflict')
+      if (!sample)
+        return report('unknown', meter.hasAttribute('aria-valuenow') ? 'range' : 'none', 'unknown')
+      const old = proof.before.indicators?.get(meter)
+      if (!old) return report('text', sample.basis, 'hint')
+      const same =
+        old.field === sample.field &&
+        old.parent === sample.parent &&
+        old.label === sample.label &&
+        old.remaining === sample.remaining &&
+        old.value === sample.value &&
+        old.count === sample.count &&
+        old.limit === sample.limit &&
+        old.basis === sample.basis
+      return report('text', sample.basis, same ? 'supported' : 'conflict')
+    })
+  }
+
+  // This is a UI handle, not an asset key. Keep the full opaque ID in
+  // the originating document only. A checked box by itself proves nothing.
+  function draftHandle(proof: Proof) {
+    const pane = proof.draft ?? proof.form ?? proof.composer ?? proof.dialog
+    if (!(pane instanceof HTMLElement) || !pane.id || !pane.isConnected || !shown(pane)) return
+    const tree = pane.getRootNode() as Document | ShadowRoot
+    if (oneIdentifier(tree, pane.id) !== pane) return null
+    const links = Array.from(
+      tree.querySelectorAll<HTMLElement>(
+        'button[aria-controls],[role=button][aria-controls],[role=tab][aria-controls]',
+      ),
+    ).filter(
+      (el) =>
+        visible(el) &&
+        !inside(pane, el) &&
+        dialogOf(el) === proof.dialog &&
+        el.getAttribute('aria-controls')?.split(/\s+/u).includes(pane.id) &&
+        el.matches('[aria-current=true],[aria-selected=true]'),
+    )
+    const opener = links[0]
+    if (!opener) return
+    if (
+      links.length !== 1 ||
+      opener.getAttribute('aria-controls') !== pane.id ||
+      !opener.id ||
+      oneIdentifier(tree, opener.id) !== opener ||
+      pane.getAttribute('aria-labelledby') !== opener.id ||
+      closest(opener, '[aria-busy=true],[aria-disabled=true],:disabled,[inert]')
+    )
+      return null
+    const row = closest(opener, 'li,[role=listitem],[role=row],tr')
+    if (
+      !(row instanceof HTMLElement) ||
+      row.contains(pane) ||
+      row.querySelector(
+        'li,[role=listitem],[role=row],tr,textarea,input:not([type=checkbox]),[role=textbox],' + editor,
+      )
+    )
+      return null
+    const selectors = row.querySelectorAll<HTMLElement>('input[type=checkbox],[role=checkbox]')
+    const box = selectors[0]
+    if (
+      !box ||
+      selectors.length !== 1 ||
+      !shown(box) ||
+      oneIdentifier(tree, box.id) !== box ||
+      closest(box, '[inert],[aria-disabled=true],:disabled,[aria-busy=true]')
+    )
+      return null
+    const label =
+      box instanceof HTMLInputElement
+        ? box.labels?.length === 1
+          ? box.labels[0]
+          : undefined
+        : oneIdentifier(tree, box.getAttribute('aria-labelledby') ?? '')
+    if (
+      !(label instanceof HTMLElement) ||
+      !inside(row, label) ||
+      !shown(label) ||
+      !label.textContent.trim()
+    )
+      return null
+    return { pane, control: box.id }
+  }
+  function describeDraft(proof: UploadProof, check: AttachmentCheck) {
+    const current = draftHandle(proof)
+    const initial = proof.before.handle
+    if (current === null || initial === null) check.draftControl = 'ambiguous'
+    else if (
+      initial &&
+      (!current || initial.control !== current.control || initial.pane !== current.pane)
+    )
+      check.draftControl = 'changed'
+    else if (current) check.draftControl = initial ? 'continuous' : 'candidate'
+  }
+
   // These closed categories describe only the currently visible meter.
   // They do not prove whether it is a transfer, quota or playback clock.
   // A broad role=group may contain an entire composer, so distinguish it
@@ -4781,8 +5268,22 @@ export function execute(
       !expected &&
       result.ok &&
       (proof || result.attachment?.status === 'busy' || result.attachment?.status === 'ambiguous')
-    )
+    ) {
+      if (
+        proof &&
+        proof === isolated.__tabnipUpload &&
+        !check.conflict &&
+        proof.href === location.href &&
+        check.owner === 'same' &&
+        check.selection !== 'changed' &&
+        activeOwner() === proof.before.account
+      ) {
+        describeIndicators(proof, check)
+        if (check.draft === 'changed') check.draftControl = 'changed'
+        else describeDraft(proof, check)
+      }
       result.attachmentCheck = check
+    }
     return result
   }
 
@@ -5109,6 +5610,9 @@ export function execute(
     const result = {
       clip,
       meters,
+      // Weak, document-local comparison data. Never consumed by upload verification.
+      indicators: before ? indicatorBaseline(scoped) : undefined,
+      handle: before ? draftHandle(proof) : undefined,
       targets,
       independent: activity.independent,
       quotas,
@@ -7286,6 +7790,7 @@ export function execute(
     // Request the same, allowlisted list with GET. reload() could replay a
     // POST. A click, a form submission or a destination from the site is unsafe.
     delete isolated.__tabnipStudio
+    isolated.__tabnipView?.readObserver?.disconnect()
     delete isolated.__tabnipView
     location.replace(location.href)
     return { ok: true }
@@ -7387,10 +7892,13 @@ export function execute(
         cache.view !== input.view ||
         cache.href !== location.href ||
         !entry ||
-        !sameDialog(entry) ||
         !sameAccount(entry)
       )
         return { ok: false, code: 'stale' }
+      if (!entry.element.isConnected || !sameDialog(entry)) {
+        if (input.detail === 'field' && entry.readBinding) return readReplacement(cache, entry)
+        return { ok: false, code: 'stale' }
+      }
       const el = entry.element
       if (!el.isConnected) return { ok: false, code: 'stale' }
       if (input.detail === 'terminal') {
@@ -8160,7 +8668,9 @@ export function execute(
     }
     if (input.mode === 'read' && !input.inspect) {
       delete isolated.__tabnipPointer
+      isolated.__tabnipView?.readObserver?.disconnect()
       isolated.__tabnipView = { view: input.view, href: location.href, entries }
+      holdReadBindings(isolated.__tabnipView)
     }
     let unreadable: PageOutput['unreadable']
     if (
@@ -8309,6 +8819,7 @@ export function execute(
     }
   }
   // Invalidate before any event can run. A page re-render cannot redirect an old ref.
+  isolated.__tabnipView?.readObserver?.disconnect()
   delete isolated.__tabnipView
   delete isolated.__tabnipPointer
   const lastClick = isolated.__tabnipDomClick

@@ -60,6 +60,22 @@ test('a cleared dialog picker with a background composer has no matching decoded
   assert.equal(evidence.processed, 'unknown')
   assert.equal(evidence.readyToSubmit, 'unknown')
 })
+test('an attachment ambiguity before progress inspection cannot report clear progress', () => {
+  for (const conflict of ['dialog', 'editor', 'picker', 'preview']) {
+    const check = { scope: 'ambiguous', conflict, owner: 'same', selection: 'retained' }
+    const evidence = uploadEvidence(attachmentFacts(check, { status: 'ambiguous' }))
+    assert.equal(evidence.progress, 'unknown', conflict)
+    assert.equal(evidence.readyToSubmit, 'conflict', conflict)
+  }
+  const clear = { scope: 'selection', owner: 'same', selection: 'retained', previews: 1 }
+  assert.equal(attachmentFacts(clear, { status: 'preview' }).progress, 'clear')
+  assert.equal(attachmentFacts({ ...clear, blocked: 1 }, { status: 'busy' }).progress, 'unbound')
+  assert.equal(
+    attachmentFacts({ ...clear, independent: 1 }, { status: 'preview' }).progress,
+    'independent',
+  )
+  assert.equal(attachmentFacts({ ...clear, activity: 'notice' }, { status: 'busy' }).progress, 'active')
+})
 test('a re-opened scaled background lacks lineage even with a save acknowledgement', () => {
   const scope = { activity: 'text', editors: 0, previews: 1, pickers: 0, scope: 'document', receipts: 0 }
   const preview = { status: 'busy', width: 736, height: 1104, kind: 'background', pixels: 'different' }
@@ -274,4 +290,36 @@ test('an independent observation cannot weaken an explicit notice or a task epoc
   task.round++
   assert.equal(await check.observe(sealed, source), undefined)
   assert.equal(check.report, undefined)
+})
+
+test('a held preview needs both the original decision and stable independent processing', async () => {
+  const { task, verify } = await pair({ localAttachment: true, independentRequired: true })
+  const local = { ...primary, verified: 'attached' }
+  const alone = new Verification(task, 'write', undefined, true, false, true)
+  for (const observation of [local, local, { ...primary, verified: 'uploaded' }, local]) {
+    assert.equal(await alone.observe(observation), undefined)
+    assert.notEqual(alone.report?.processed, 'confirmed')
+  }
+  for (const failed of [
+    [primary, source],
+    [local, { ...source, resourceRows: [good, good] }],
+    [local, { ...source, resourceRows: [{ ...good, kind: 'post' }] }],
+    [local, { ...source, documentId: 'write' }],
+    [local, { ...source, resourceRows: [{ ...good, draft: 'previous' }] }],
+    [{ ...local, issues: ['progress_unbound'] }, source],
+    [{ ...local, uploadFacts: { ...facts, owner: 'anonymous' } }, source],
+    [{ ...local, uploadFacts: { ...facts, attachment: 'unknown' } }, source],
+    [{ ...local, uploadFacts: { ...facts, progress: 'active' } }, source],
+    [{ ...local, uploadFacts: { ...facts, representation: 'different' } }, source],
+  ]) {
+    const v = verify()
+    assert.equal(await v.observe(local, source), undefined)
+    assert.equal(await v.observe(...failed), undefined)
+    assert.equal(await v.observe(local, source), undefined)
+    assert.equal((await v.observe(local, source))?.kind, 'uploaded')
+  }
+  const blocked = verify()
+  task.pendingUpload.resourceRejected = true
+  for (let i = 0; i < 3; i++) assert.equal(await blocked.observe(local, source), undefined)
+  assert.equal(blocked.report.processed, 'rejected')
 })

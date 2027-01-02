@@ -252,6 +252,10 @@ export interface Task {
         streamDigest?: string
         resourceDigest?: string
         independentRequired?: true
+        // A stable local attachment is still pending. A later independent
+        // observation must also match the original single-file decision.
+        localAttachment?: true
+        localVeto?: 'conflict' | 'rejected'
         resourceRejected?: true
         resourceConflict?: true
         pinDraft?: string
@@ -328,6 +332,15 @@ export interface AttachmentReceipt {
   // one independently observed object ID. This is not transfer evidence.
   asset?: 'same_id'
 }
+// Descriptive evidence only. No member of this union can grant a write.
+export type IndicatorObservation = {
+  owner: 'text' | 'playback' | 'transfer' | 'unknown'
+  basis: 'unit' | 'remaining' | 'field' | 'clock' | 'transfer' | 'range' | 'none'
+  confidence: 'supported' | 'hint' | 'conflict' | 'unknown'
+  scope: 'attachment' | 'group' | 'toolbar' | 'editor'
+  history: 'prior' | 'new' | 'untracked'
+}
+
 // Structural facts for the current read only. No page contents or IDs are
 // stored for diagnostics, and none of these fields are verification inputs.
 export interface AttachmentCheck {
@@ -363,6 +376,8 @@ export interface AttachmentCheck {
     nearby?: 'text' | 'media' | 'mixed' | 'none'
   }
   otherMeters?: NonNullable<AttachmentCheck['meter']>[]
+  indicators?: IndicatorObservation[]
+  draftControl?: 'candidate' | 'continuous' | 'changed' | 'ambiguous'
   namedControls?: number
   activity?: 'file' | 'notice' | 'label' | 'text'
   receipts?: number

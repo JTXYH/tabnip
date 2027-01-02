@@ -14,7 +14,8 @@ function distribution(values) {
 }
 
 export function summarize({ format, rounds, events, samples }) {
-  assert.equal(format, 1)
+  assert.ok(format === 1 || format === 2)
+  const transfer = format === 2 ? 'uploaded' : 'attached'
   assert.ok(Number.isInteger(rounds) && rounds > 0)
   assert.equal(samples.length, rounds)
   const closed = [],
@@ -41,7 +42,7 @@ export function summarize({ format, rounds, events, samples }) {
     if (e.op === 'read' && e.ok && e.state === 'verify') verifying++
     if (e.op === 'expect' && e.ok && e.outcome === 'submitted') late++
     if (e.op === 'expect' && e.ok && e.outcome === 'uploaded') recoveredUploads++
-    if (e.scenario === 'confirmed' && e.op === 'upload' && e.ok && e.outcome === 'attached')
+    if (e.scenario === 'confirmed' && e.op === 'upload' && e.ok && e.outcome === transfer)
       automaticAttachments++
     if (e.scenario === 'confirmed' && e.op === 'expect')
       assert.deepEqual([e.ok, e.code], [false, 'stale'])
@@ -63,7 +64,7 @@ export function summarize({ format, rounds, events, samples }) {
   assert.equal(automaticAttachments, rounds)
   assert.deepEqual(errors, {
     unknown: 6 * rounds,
-    // The attachment was verified by upload. Nothing remains to resume.
+    // The successful upload needs no recovery.
     stale: rounds,
     upload_failed: rounds,
     unconfirmed: rounds,
@@ -71,8 +72,8 @@ export function summarize({ format, rounds, events, samples }) {
     timeout: rounds + 1,
   })
   assert.deepEqual(transitions, {
-    'selected → uploaded': rounds,
-    'selected → attached': rounds,
+    'selected → uploaded': format === 2 ? 2 * rounds : rounds,
+    ...(format === 1 ? { 'selected → attached': rounds } : {}),
     'dispatched → ready': 4 * rounds + 1,
     committed: rounds,
     'committed → committed → committed → saved': rounds,
@@ -93,7 +94,7 @@ export function summarize({ format, rounds, events, samples }) {
     inspectedWhileWaiting: verifying,
     resumedWithoutReplay: late,
     recoveredUploads,
-    automaticAttachments,
+    ...(format === 2 ? { automaticUploads: automaticAttachments } : { automaticAttachments }),
   }
 }
 

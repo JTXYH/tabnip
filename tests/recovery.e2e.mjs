@@ -1,12 +1,15 @@
+import { assertHeldAttachment, assertReservation, finishPending } from './attachment-hold.mjs'
 // Use the paired CLI and the real extension. Only synthetic pages and files.
 import assert from 'node:assert/strict'
 import { cp, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { environment } from './native.mjs'
+import { disposableSession, restartTestWorker } from './disposable-session.mjs'
 import { popup } from './popup.mjs'
-import { muteNotifications } from './settings.mjs'
-import { evidenceScenarios, checkEvidence } from './evidence-browser.mjs'
+import { muteNotifications, waitForConnection } from './settings.mjs'
+import { evidenceScenarios, checkEvidence, restartEditor } from './evidence-browser.mjs'
 import { mediaSurfaces } from './media-surfaces.mjs'
+import { indicatorScenarios, bindingScenarios } from './indicator-browser.mjs'
 import { actionEditor } from './stability.mjs'
 
 assert.equal(process.env.TABNIP_ISOLATED_TEST, '1')
@@ -17,12 +20,14 @@ try {
   const ext = join(e.dir, 'extension')
   await cp(resolve('dist/extension'), ext, { recursive: true })
   ctx = await e.browser(ext)
-  const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker', { timeout: 8000 }))
+  let worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker', { timeout: 8000 }))
   await muteNotifications(worker)
   const id = new URL(worker.url()).host
   assert.equal((await e.cli(['install', id, '--link'])).linked, true)
   const exe = join(e.dir, '.local/bin/tabnip')
   const run = (args, data = '') => e.cli(args, data, exe)
+  const origin = 'https://workbench.test:8443'
+  const { daily, group, unchanged, firstRead } = await disposableSession(ctx, worker, origin)
   const ui = await popup(ctx, worker, e.dir)
   await ui.open()
   await ui.until('!!document.getElementById("connect")')
@@ -30,7 +35,7 @@ try {
   await ui.until('!!document.getElementById("confirmPair")')
   await ui.click('confirmPair')
   await ui.until('document.body.dataset.phase==="idle"')
-  const daily = ctx.pages()[0]
+  assert.equal((await run(['doctor'])).automatic, true)
   const local = (url, body) =>
     ctx.route(url, (route) =>
       route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8">' + body }),
@@ -41,13 +46,11 @@ try {
     const { task } = state
     const cli = (op, ...args) => run([op, task, ...args])
     const batch = (id, plan) => run(['batch', task, id], JSON.stringify(plan))
-    const observation = await cli('read')
-    assert.ok(observation.ok, JSON.stringify(observation))
+    const observation = await firstRead(url, () => cli('read'))
     const page = ctx.pages().find((p) => p.url() === url)
     assert.ok(page)
     return { cli, batch, task, page, observation }
   }
-  const origin = 'https://workbench.test:8443'
   const url = origin + '/edit'
   const gallery = 'https://gallery.test/preview'
   await local(
@@ -231,7 +234,8 @@ try {
   assert.equal((await cli('click', publish.ref, 'once')).submission, 'unknown')
   const groups = () => worker.evaluate(async () => (await chrome.tabGroups.query({})).map((g) => g.id))
   const beforeClose = await groups()
-  assert.equal(beforeClose.length, 2)
+  assert.equal(beforeClose.length, 3)
+  assert.ok(beforeClose.includes(group))
   assert.equal((await cli('finish')).kept, true)
   assert.deepEqual(await groups(), beforeClose)
   assert.equal((await cli('click', publish.ref, 'newid')).ok, false)
@@ -240,15 +244,15 @@ try {
   assert.deepEqual(closed, { ok: true, kept: false, unresolved: 'submission' })
   assert.deepEqual(await cli('finish'), { ...closed, alreadyFinished: true })
   assert.equal(page.isClosed(), true)
-  assert.equal((await groups()).length, 1)
+  assert.equal((await groups()).length, 2)
   assert.ok(!other.page.isClosed() && !daily.isClosed())
   assert.equal((await other.cli('read')).ok, true)
   assert.equal((await other.cli('finish')).kept, false)
-  assert.deepEqual(await groups(), [])
+  assert.deepEqual(await groups(), [group])
   const end = await run(['doctor'])
   assert.equal(end.taskCount, 0)
   assert.equal(end.prepared, false)
-  assert.equal(daily.isClosed(), false)
+  await unchanged()
   console.log(
     'Explicit close kept the unresolved receipt, isolated another task and closed only the empty workspace',
   )
@@ -325,10 +329,12 @@ try {
   )
 
   await mediaSurfaces({ ctx, local, start, dir: e.dir })
-  checkEvidence(await evidenceScenarios({ local, start, dir: e.dir }))
+  checkEvidence(await evidenceScenarios({ local, start, dir: e.dir, worker }))
   // One real file selection per disposable page. Nothing leaves the synthetic
   // editor. A second, independent progressbar stays in the toolbar throughout.
   const clip = resolve('tests/fixtures/portrait.webm')
+  await bindingScenarios({ local, start, clip })
+  await indicatorScenarios({ local, start, clip })
   // Run the same editor as the stability benchmark, withholding only the
   // terminal status. A decoded player and Remove button alone are not proof.
   const pendingClipUrl = 'https://x.com/action'
@@ -346,14 +352,14 @@ try {
   assert.equal((await waiting.cli('finish')).kept, true)
   await waiting.page.evaluate(() => window.reportReady())
   const late = await waiting.cli('expect', '--resume', '3')
-  assert.equal(late.outcome, 'attached', JSON.stringify(late))
+  assertHeldAttachment(late)
   assert.equal(late.submission, undefined)
   assert.deepEqual(await waiting.page.evaluate(() => window.stats), {
     selections: 1,
     clicks: 0,
     switches: 0,
   })
-  assert.equal((await waiting.cli('finish')).kept, false)
+  await finishPending(waiting.cli)
   console.log(
     'Unlabelled preview remained pending until a named ready status. One selection, zero submissions.',
   )
@@ -399,9 +405,9 @@ try {
     assert.equal(peek.attachment.status, 'preview', JSON.stringify(peek))
     assert.equal(peek.upload, 'unknown')
     const confirmed = await f.cli('expect', '--resume', '3')
-    assert.equal(confirmed.outcome, 'attached', JSON.stringify(confirmed))
+    assertHeldAttachment(confirmed)
     assert.deepEqual(await f.page.evaluate(() => [changes, posts]), [1, 0])
-    assert.equal((await f.cli('finish')).kept, false)
+    await finishPending(f.cli)
   }
   console.log(
     'Independent text quotas with native and rich editors did not mask a real progressbar. One selection, zero submissions per page.',
@@ -588,6 +594,46 @@ try {
         ' ID passed. Modal preserved.',
     )
   }
+  // Stop only the test extension's worker. This loses its in-memory Driver
+  // and native connection, while preserving the profile's session storage.
+  const held = await start(restartEditor, true)
+  const originalPicker = held.observation.page.controls.find((c) => c.role === 'file')
+  assertHeldAttachment(await held.cli('upload', originalPicker.ref, 'before-restart', clip))
+  await assertReservation(worker, held.task, true)
+  worker = await restartTestWorker(ctx, worker)
+  await muteNotifications(worker)
+  await waitForConnection(e)
+  const recovered = await held.cli('status')
+  assert.equal(recovered.state, 'paused', JSON.stringify(recovered))
+  assert.equal(recovered.upload, 'unknown')
+  await assertReservation(worker, held.task, true)
+
+  // Return control through the actual popup. Neither a new control round
+  // nor a previously observed ready message counts as a processing receipt.
+  const controls = await popup(ctx, worker, e.dir)
+  await controls.open(undefined, true)
+  await controls.until('!!document.querySelector("[data-op=take]:enabled")')
+  await controls.click('take', held.task)
+  for (let n = 0; n < 50 && (await held.cli('status')).state !== 'human'; n++)
+    await held.page.waitForTimeout(50)
+  assert.equal((await held.cli('status')).state, 'human')
+  await controls.open(undefined, true)
+  await controls.until('!!document.querySelector("[data-op=give]:enabled")')
+  const resume = held.cli('wait', '15')
+  await controls.click('give', held.task)
+  assert.equal((await resume).state, 'running')
+  assert.equal((await held.cli('expect', '--resume', '1')).upload, 'unknown')
+  const send = (await held.cli('refs', 'Publish')).controls.find((c) => c.label === 'Publish')
+  assert.equal((await held.cli('click', send.ref, 'forbidden')).code, 'unknown')
+  await assertReservation(worker, held.task, true)
+  assert.deepEqual(await held.page.evaluate(() => [selections, posts]), [1, 0])
+  await finishPending(held.cli)
+  console.log('Worker restart and handoff preserved the hold. One selection and zero submissions.')
+
+  await unchanged(worker)
+  assert.equal((await run(['doctor'])).taskCount, 0)
+  assert.deepEqual(await groups(), [group])
+  console.log('Original tab, group and unsaved value preserved after all recovery cases.')
 } finally {
   await ctx?.close()
   await e.close()

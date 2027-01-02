@@ -5,6 +5,7 @@ import { cp } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { environment, timed } from './native.mjs'
+import { disposableSession } from './disposable-session.mjs'
 import { popup } from './popup.mjs'
 import { muteNotifications } from './settings.mjs'
 
@@ -49,6 +50,8 @@ try {
   assert.equal((await e.cli(['install', id, '--link'])).linked, true)
   const exe = join(e.dir, '.local/bin/tabnip')
   const cli = (args, data = '') => e.cli(args, data, exe)
+  const base = 'https://parallel.test/'
+  const { unchanged, firstRead } = await disposableSession(ctx, worker, base)
   const ui = await popup(ctx, worker, e.dir)
   await ui.open()
   await ui.until('!!document.getElementById("connect")')
@@ -57,7 +60,6 @@ try {
   await ui.click('confirmPair')
   await ui.until('document.body.dataset.phase==="idle"')
   assert.equal((await cli(['doctor'])).automatic, true)
-  const base = 'https://parallel.test/'
   const tabs = {}
   await ctx.route(base + '**', (route) => {
     const name = route.request().url().slice(base.length)
@@ -88,7 +90,7 @@ try {
   for (const name of ['A', 'B', 'C']) {
     const r = await cli(['start', base + name, 'Independent ' + name, '--interact'])
     assert.equal(r.state, 'running', JSON.stringify(r))
-    const first = await cli(['read', r.task])
+    const first = await firstRead(base + name, () => cli(['read', r.task]))
     assert.ok(first.page?.text.includes('Document ' + name), JSON.stringify(first))
     const tab = await worker.evaluate(
       async (url) => (await chrome.tabs.query({})).find((t) => t.url === url),
@@ -223,6 +225,7 @@ try {
   assert.ok((await run('A', 'read')).page.text.includes('Recorded A 2'))
   assert.equal((await run('A', 'finish')).kept, false)
   assert.equal((await cli(['doctor'])).taskCount, 0)
+  await unchanged()
   console.log(
     'Chrome',
     ctx.browser().version(),

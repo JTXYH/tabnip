@@ -156,7 +156,14 @@ document.querySelector('input').onchange=({target})=>{
  video.onloadedmetadata=()=>{
    const report=()=>document.querySelector('[role=status]').textContent=file.name+': Ready'
    if(window.holdReceipt)window.reportReady=report
-   else report()
+   else {
+     report()
+     if(window.completeTransfer){
+       const receipt=document.createElement('output')
+       receipt.textContent='Upload complete'
+       document.querySelector('section').append(receipt)
+     }
+   }
  }
  video.src=URL.createObjectURL(file)
  target.value=''
@@ -473,7 +480,11 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
           ])
           assert.equal(switched.outcome, 'ready', JSON.stringify(switched))
           // A synthetic portrait clip lets Chrome decode real metadata.
-          // Only a named ready attachment is expected. No upload or publication is implied.
+          // This positive path includes a separate upload receipt. The
+          // same fixture without a receipt stays blocked in recovery.e2e.
+          await page.evaluate(() => {
+            window.completeTransfer = true
+          })
           const [picker] = (await cli('refs', 'file')).controls
           const attached = await cli(
             'upload',
@@ -483,7 +494,7 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
           )
           assert.deepEqual(
             [attached.ok, attached.outcome, attached.upload, attached.submission],
-            [true, 'attached', undefined, undefined],
+            [true, 'uploaded', undefined, undefined],
             JSON.stringify(attached),
           )
           assert.equal((await cli('expect', '--resume', '3')).code, 'stale')
@@ -544,7 +555,7 @@ export async function stabilityChecks({ ctx, e, popupOpen, click, until, out }) 
       })
     }
   }
-  const report = { rounds, events, draftEvents, samples, format: 1 }
+  const report = { rounds, events, draftEvents, samples, format: 2 }
   await writeFile(join(out, 'stability.json'), JSON.stringify(report, null, 2))
   summarize(report)
   console.log('Verified editor, autosave, upload, SPA and submission checks in isolated Chrome', rounds)

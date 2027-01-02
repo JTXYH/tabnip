@@ -27,6 +27,7 @@ import {
 
 const origin = 'https://catalog.test'
 const url = origin + '/search'
+const blank = 'chrome-extension://fixture/start.html'
 const firstTask = 'aabbccddeeff'
 const secondTask = '001122334455'
 const guard = () => {}
@@ -97,7 +98,7 @@ function fakeBrowser(t) {
         calls.push(['group', tabIds])
         assert.deepEqual(createProperties, { windowId: 7 })
         const target = lookup(tabIds)
-        assert.equal(target.url, 'about:blank')
+        assert.equal(target.url, blank)
         assert.equal(target.groupId, -1)
         const id = nextGroup++
         groups.set(id, { id, windowId: 7, shared: false })
@@ -153,6 +154,20 @@ function fakeBrowser(t) {
       getURL: (name) => 'chrome-extension://fixture/' + name,
       getContexts: async (opts) => {
         if (opts.contextTypes) return [{ ...context, tabId: slot.anchor, windowId: slot.win }]
+        if (opts.tabIds[0] !== slot.anchor) {
+          const current = lookup(opts.tabIds[0])
+          assert.deepEqual(opts, { tabIds: [current.id], windowIds: [current.windowId] })
+          if (current.url !== blank) return []
+          return [
+            {
+              tabId: current.id,
+              windowId: current.windowId,
+              documentUrl: blank,
+              documentId: 'local-' + current.id,
+              frameId: 0,
+            },
+          ]
+        }
         assert.deepEqual(opts, { tabIds: [slot.anchor], windowIds: [slot.win] })
         return [context]
       },
@@ -695,6 +710,65 @@ test('concurrent starts group each blank tab before navigation in the same stand
   assert.equal(prepared(), f.slot)
 })
 
+test('a provisional complete state cannot authorize the first navigation', async (t) => {
+  const f = fakeBrowser(t)
+  await restoreSlot(f.slot)
+  const frame = chrome.runtime.getContexts
+  let checks = 0
+  chrome.runtime.getContexts = async (opts) => {
+    if (opts.tabIds?.[0] === f.slot.anchor) return frame(opts)
+    assert.equal(
+      f.calls.some(([op]) => op === 'update'),
+      false,
+    )
+    if (++checks === 1) return []
+    const rows = await frame(opts)
+    if (checks === 2) rows[0].documentUrl = ''
+    if (checks === 3) rows[0].documentUrl = 'about:blank'
+    if (checks === 4) delete rows[0].documentId
+    return rows
+  }
+  const task = await browser.begin(url, guard, firstTask)
+  assert.ok(checks >= 6)
+  assert.equal(f.calls.filter(([op]) => op === 'update').length, 1)
+  assert.equal(f.lookup(task.tab).url, url)
+})
+test('a changed starting document or an intervening navigation cancels the start without retrying', async (t) => {
+  for (const kind of [
+    'replacement',
+    'missing',
+    'destination',
+    'ambiguous',
+    'other-tab',
+    'other-window',
+  ]) {
+    await t.test(kind, async (t) => {
+      const f = fakeBrowser(t)
+      await restoreSlot(f.slot)
+      const frame = chrome.runtime.getContexts
+      let checks = 0
+      chrome.runtime.getContexts = async (opts) => {
+        const rows = await frame(opts)
+        if (opts.tabIds?.[0] === f.slot.anchor || ++checks === 1) return rows
+        if (kind === 'missing') return []
+        if (kind === 'ambiguous') return [...rows, ...rows]
+        if (kind === 'replacement') rows[0].documentId = 'replaced'
+        if (kind === 'destination') rows[0].documentUrl = url
+        if (kind === 'other-tab') rows[0].tabId++
+        if (kind === 'other-window') rows[0].windowId++
+        return rows
+      }
+      await assert.rejects(browser.begin(url, guard, firstTask), { reason: 'moved' })
+      assert.equal(
+        f.calls.some(([op]) => op === 'update' || op === 'remove'),
+        false,
+      )
+      assert.equal(f.savedGroups.size, 0)
+      assert.equal(f.lookup(13).url, blank)
+    })
+  }
+})
+
 test('a reused group ID cannot relabel another task or navigate a new tab', async (t) => {
   const f = fakeBrowser(t)
   await restoreSlot(f.slot)
@@ -702,7 +776,7 @@ test('a reused group ID cannot relabel another task or navigate a new tab', asyn
   chrome.tabs.group = async () => page.group
   f.calls.length = 0
   await assert.rejects(browser.begin(url, guard, secondTask), { reason: 'moved' })
-  assert.deepEqual(f.calls, [['tab', { windowId: 7, url: 'about:blank', active: true }]])
+  assert.deepEqual(f.calls, [['tab', { windowId: 7, url: blank, active: true }]])
   assert.equal(f.groups.get(page.group).title, firstTask)
   assert.equal(knownTab(page.tab), true)
   assert.equal(knownTab(f.live.tabs.at(-1).id), false)
@@ -1016,7 +1090,7 @@ test('a failed startup releases only its newly created group and keeps the tab',
   await assert.rejects(browser.begin(url, guard, firstTask), /label failed/)
   assert.equal(f.savedGroups.size, 0)
   assert.deepEqual(f.calls.at(-1), ['ungroup', 13])
-  assert.equal(f.lookup(13).url, 'about:blank')
+  assert.equal(f.lookup(13).url, blank)
   assert.equal(knownTab(13), false)
 })
 
@@ -1595,7 +1669,7 @@ test('a visible takeover permits background write, start and finish without chan
   const read = await browser.execute(b, { mode: 'read', origin, view: 'b' }, guard)
   await browser.execute(b, { mode: 'fill', origin, view: 'b' }, guard, read.documentId)
   const c = await browser.begin(url, guard, 'cccccccccccc')
-  assert.deepEqual(calls[2], ['tab', { windowId: slot.win, url: 'about:blank', active: false }])
+  assert.deepEqual(calls[2], ['tab', { windowId: slot.win, url: blank, active: false }])
   assert.equal(lookup(c.tab).active, false)
   assert.equal(lookup(a.tab).active, true)
   assert.equal(calls.filter(([op]) => op === 'window').length, 0)

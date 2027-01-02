@@ -80,20 +80,66 @@ fn valid_attachment(value: &Value, compare: bool, ok: bool) -> bool {
 }
 
 fn valid_meter(v: &Value) -> bool {
-    v.as_object().is_some_and(|m| m.len() == 5)
-        && matches!(
-            v["type"].as_str(),
-            Some("busy" | "native" | "value" | "spinner")
-        )
-        && matches!(
-            v["location"].as_str(),
-            Some("attachment" | "toolbar" | "editor")
-        )
-        && matches!(v["history"].as_str(), Some("prior" | "new" | "untracked"))
+    v.as_object().is_some_and(|m| {
+        m.iter().all(|(key, val)| match key.as_str() {
+            "type" | "location" | "history" | "label" | "value" => true,
+            "range" => matches!(
+                val.as_str(),
+                Some("percent" | "numeric" | "invalid" | "absent")
+            ),
+            "position" => matches!(
+                val.as_str(),
+                Some("minimum" | "partial" | "maximum" | "unspecified")
+            ),
+            "boundary" => matches!(
+                val.as_str(),
+                Some("declared_attachment" | "group" | "toolbar" | "editor")
+            ),
+            "nearby" => matches!(val.as_str(), Some("text" | "media" | "mixed" | "none")),
+            _ => false,
+        })
+    }) && matches!(
+        v["type"].as_str(),
+        Some("busy" | "native" | "value" | "spinner")
+    ) && matches!(
+        v["location"].as_str(),
+        Some("attachment" | "toolbar" | "editor")
+    ) && matches!(v["history"].as_str(), Some("prior" | "new" | "untracked"))
         && matches!(v["label"].as_str(), Some("transfer" | "other" | "none"))
         && matches!(
             v["value"].as_str(),
             Some("complete" | "incomplete" | "unspecified")
+        )
+}
+
+fn valid_indicator(v: &Value) -> bool {
+    v.as_object().is_some_and(|m| m.len() == 5)
+        && matches!(
+            v["scope"].as_str(),
+            Some("attachment" | "group" | "toolbar" | "editor")
+        )
+        && matches!(v["history"].as_str(), Some("prior" | "new" | "untracked"))
+        && matches!(
+            (
+                v["owner"].as_str(),
+                v["basis"].as_str(),
+                v["confidence"].as_str()
+            ),
+            (
+                Some("text"),
+                Some("unit" | "field" | "remaining"),
+                Some("supported" | "hint" | "conflict")
+            ) | (Some("playback"), Some("clock"), Some("supported"))
+                | (
+                    Some("transfer"),
+                    Some("transfer"),
+                    Some("hint" | "conflict")
+                )
+                | (
+                    Some("unknown"),
+                    Some("none" | "range"),
+                    Some("unknown" | "conflict")
+                )
         )
 }
 
@@ -129,6 +175,13 @@ fn valid_attachment_check(value: &Value) -> bool {
         ),
         "activity" => matches!(v.as_str(), Some("file" | "notice" | "label" | "text")),
         "meter" => valid_meter(v),
+        "indicators" => v.as_array().is_some_and(|samples| {
+            !samples.is_empty() && samples.len() <= 8 && samples.iter().all(valid_indicator)
+        }),
+        "draftControl" => matches!(
+            v.as_str(),
+            Some("candidate" | "continuous" | "changed" | "ambiguous")
+        ),
         "otherMeters" => {
             fields.contains_key("meter")
                 && v.as_array().is_some_and(|more| {
@@ -151,6 +204,12 @@ fn valid_report(op: &str, args: &Value, reply: &Value, value: &Value) -> bool {
             Some("confirmed" | "pending" | "unknown" | "rejected" | "conflict")
         )
     };
+    let lock_fields = match fields.get("writeBlock") {
+        None => 0,
+        Some(reason) if reason == "upload" && reply["upload"] == "unknown" => 1,
+        Some(reason) if reason == "submission" && reply["submission"] == "unknown" => 1,
+        _ => return false,
+    };
     let independent = value["independent"] == "confirmed";
     let separate = op == "expect" && args["resume"] == true && args["from"].is_string();
     match value["operation"].as_str() {
@@ -170,7 +229,7 @@ fn valid_report(op: &str, args: &Value, reply: &Value, value: &Value) -> bool {
                 || (op == "receipt"
                     && args["detail"] == "attachments"
                     && reply.get("attachment").is_some()))
-                && fields.len() == stages.len() + 5
+                && fields.len() == stages.len() + 5 + lock_fields
                 && stages.into_iter().all(truth)
                 && matches!(
                     value["owner"].as_str(),
@@ -232,7 +291,7 @@ fn valid_report(op: &str, args: &Value, reply: &Value, value: &Value) -> bool {
                 "independent",
             ];
             matches!(op, "expect" | "click" | "batch")
-                && fields.len() == stages.len() + 1
+                && fields.len() == stages.len() + 1 + lock_fields
                 && stages.into_iter().all(truth)
                 && (value["publicRecord"] != "confirmed"
                     || (reply["ok"] == true
@@ -766,6 +825,13 @@ pub fn check(
             | "expect"
             | "finish"
     ) || (op == "batch" && args["steps"][0][0] != "read");
+    // Older workers may report a local preview as successful. The CLI
+    // must not tell the caller that this is an upload receipt.
+    if matches!(op, "expect" | "upload") && reply["outcome"] == "attached" {
+        reply["upload"] = json!("unknown");
+        uncertain_write(reply);
+        return Ok(());
+    }
     let pending = reply["upload"] == "unknown" || reply["submission"] == "unknown";
     let ok = reply["ok"] == true;
     let positive = matches!(
@@ -882,8 +948,7 @@ pub fn check(
                     // Only an actual, matching two-step receipt may promote
                     // a consumed picker. A bare positive outcome is insufficient.
                     reply["code"] == "ready"
-                        && (phase == Some("uploaded")
-                            || (phase == Some("attached") && file_count == 1))
+                        && phase == Some("uploaded")
                         && reply["steps"]
                             == json!([
                                 {"op": "upload", "phase": "selected"},
@@ -904,11 +969,9 @@ pub fn check(
                     Some("ready") => true,
                     None => args["resume"] != true,
                     Some("submitted") => args["resume"] == true && confirmed_post(reply),
-                    Some("attached" | "uploaded") => {
+                    Some("uploaded") => {
                         args["resume"] == true
-                            && reply["selected"]
-                                .as_u64()
-                                .is_some_and(|n| n > 0 && (phase == Some("uploaded") || n == 1))
+                            && reply["selected"].as_u64().is_some_and(|n| n > 0)
                             && reply["upload"].is_null()
                             && reply["submission"].is_null()
                             && reply["sameDraft"].is_null()
@@ -1047,12 +1110,12 @@ mod tests {
     }
 
     #[test]
-    fn attachment_only_confirms_one_file_on_a_read_only_resume() {
-        for (resume, selected, pending, ok) in [
-            (true, 1, false, true),
-            (false, 1, false, false),
-            (true, 2, false, false),
-            (true, 1, true, false),
+    fn a_legacy_local_attachment_is_never_a_write_receipt() {
+        for (resume, selected, pending) in [
+            (true, 1, false),
+            (false, 1, false),
+            (true, 2, false),
+            (true, 1, true),
         ] {
             let mut reply =
                 json!({"ok":true,"code":"ready","outcome":"attached","selected":selected});
@@ -1060,7 +1123,8 @@ mod tests {
                 reply["upload"] = json!("unknown");
             }
             check("expect", "task", &json!({"resume":resume}), &mut reply, 0).unwrap();
-            assert_eq!(reply["ok"], ok);
+            assert_eq!(reply["ok"], false);
+            assert_eq!(reply["upload"], "unknown");
         }
     }
 
@@ -1141,6 +1205,39 @@ mod tests {
         check("receipt", "t", &args, &mut valid, 0).unwrap();
         assert_eq!(valid["ok"], true);
         assert_eq!(valid["upload"], "unknown");
+    }
+
+    #[test]
+    fn indicator_reports_accept_only_structural_observations() {
+        let indicator = json!({"owner":"text","basis":"unit","scope":"group","confidence":"supported","history":"prior"});
+        let meter = json!({"type":"value","location":"editor","history":"prior","label":"none","value":"incomplete","position":"partial","boundary":"group","range":"numeric","nearby":"text"});
+        let report = json!({"scope":"selection","draftControl":"continuous","meter":meter, "indicators":[indicator.clone()]});
+        assert!(valid_attachment_check(&report));
+        for (field, invalid) in [
+            ("owner", "url"),
+            ("basis", "unknown"),
+            ("confidence", "approved"),
+            ("value", "raw"),
+            ("scope", "page"),
+            ("history", "past"),
+        ] {
+            let mut bad = report.clone();
+            bad["indicators"][0][field] = json!(invalid);
+            assert!(!valid_attachment_check(&bad), "{field}");
+        }
+        for key in ["nearby", "boundary", "position", "range", "value", "text"] {
+            let mut bad = report.clone();
+            bad["meter"][key] = json!("unexpected");
+            assert!(!valid_attachment_check(&bad), "{key}");
+        }
+        let mut bad = report.clone();
+        bad["draftControl"] = json!("identifier");
+        assert!(!valid_attachment_check(&bad));
+        for samples in [vec![], vec![indicator; 9]] {
+            let mut bad = report.clone();
+            bad["indicators"] = json!(samples);
+            assert!(!valid_attachment_check(&bad));
+        }
     }
 
     #[test]

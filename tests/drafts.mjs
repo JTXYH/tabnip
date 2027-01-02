@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { assertHeldAttachment, finishPending } from './attachment-hold.mjs'
 import { copyFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -184,11 +185,8 @@ async function localizedImages({ ctx, scenario, html, out }) {
         })
       }
       const result = mode === 'conflict' ? await cli('expect', '--resume', '3') : first
-      assert.deepEqual(
-        [result.ok, result.outcome, result.selected],
-        [true, 'attached', 1],
-        JSON.stringify(result),
-      )
+      assertHeldAttachment(result)
+      assert.equal(result.selected, 1)
       assert.doesNotMatch(JSON.stringify(result), /sample\.png|blob:/)
       const snapshot = JSON.stringify((await cli('read')).page)
       assert.doesNotMatch(snapshot, /blob:/)
@@ -207,6 +205,7 @@ async function localizedImages({ ctx, scenario, html, out }) {
         }),
         [32, 32, 0, 1, 0],
       )
+      await finishPending(cli)
     })
   }
 }
@@ -326,14 +325,20 @@ async function lateMedia({ ctx, scenario, html, out }) {
       }
       await page.locator('#state').evaluate((el, label) => (el.textContent = label), finalText)
       const restored = await cli('expect', '--resume', '3')
-      assert.deepEqual(
-        [restored.outcome, restored.submission],
-        [phase, undefined],
-        JSON.stringify(restored),
-      )
+      if (phase === 'attached') assertHeldAttachment(restored)
+      else
+        assert.deepEqual(
+          [restored.outcome, restored.submission],
+          [phase, undefined],
+          JSON.stringify(restored),
+        )
       const fresh = (await cli('refs', 'file')).controls[0]
-      assert.equal((await cli('upload', fresh.ref, 'repeat', file)).code, 'duplicate_file')
+      assert.equal(
+        (await cli('upload', fresh.ref, 'repeat', file)).code,
+        phase === 'attached' ? 'unknown' : 'duplicate_file',
+      )
       assert.deepEqual(await page.evaluate(() => [window.changes, window.posts, scrollY]), [1, 0, 0])
+      if (phase === 'attached') await finishPending(cli)
     })
   }
   console.log('Late Pin, Studio and X receipts passed with one selection per task and no submissions')
@@ -420,8 +425,15 @@ export async function draftChecks({ ctx, scenario, html, image, out }) {
   await scenario('ordinary-editor', generic, async ({ page, cli, batch }) => {
     const [picker] = (await cli('refs', 'file')).controls
     const attached = await cli('upload', picker.ref, 'once', image)
-    assert.equal(attached.outcome, 'attached', JSON.stringify(attached))
-    assert.equal((await cli('expect', '--resume', '3')).code, 'stale')
+    assertHeldAttachment(attached)
+    assert.equal((await cli('expect', '--resume', '1')).upload, 'unknown')
+    assert.equal((await batch('blocked', [['click', 'Post']])).code, 'unknown')
+    assert.deepEqual(await page.evaluate(() => [window.changes, window.posts]), [1, 0])
+    await finishPending(cli)
+  })
+  // Exercise the submission contract on its own existing draft. A
+  // preview-only upload must never be used to get into this path.
+  await scenario('ordinary-submission', generic, async ({ page, batch }) => {
     const result = await batch('send', [
       ['click', 'Post'],
       ['expect', { submitted: 'Published' }, 3],
@@ -433,7 +445,7 @@ export async function draftChecks({ ctx, scenario, html, image, out }) {
     )
     assert.doesNotMatch(JSON.stringify(result), /articles|"3571"|blob:/)
     assert.equal((await batch('other', [['click', 'Post']])).code, 'duplicate')
-    assert.deepEqual(await page.evaluate(() => [window.changes, window.posts]), [1, 1])
+    assert.deepEqual(await page.evaluate(() => [window.changes, window.posts]), [0, 1])
     await page.reload()
     assert.equal((await batch('refreshed', [['click', 'Post']])).code, 'duplicate')
     assert.deepEqual(await page.evaluate(() => [window.changes, window.posts]), [0, 0])
@@ -528,13 +540,22 @@ export async function draftChecks({ ctx, scenario, html, image, out }) {
         await page.evaluate(() => window.restore())
       }
       const result = mode === 'wrong' || mode === 'large' ? await cli('expect', '--resume', '3') : first
-      assert.deepEqual(
-        [result.ok, result.outcome, result.selected, result.submission],
-        [true, mode === 'complete' ? 'uploaded' : 'attached', 1, undefined],
-        JSON.stringify(result),
-      )
-      assert.equal((await send('duplicate')).code, 'duplicate_file')
-      assert.equal((await batch('edit', [['fill', 'Description', 'Paper lake']])).outcome, 'committed')
+      if (mode === 'complete') {
+        assert.deepEqual(
+          [result.ok, result.outcome, result.selected, result.submission],
+          [true, 'uploaded', 1, undefined],
+          JSON.stringify(result),
+        )
+        assert.equal((await send('duplicate')).code, 'duplicate_file')
+        assert.equal((await batch('edit', [['fill', 'Description', 'Paper lake']])).outcome, 'committed')
+      } else {
+        assertHeldAttachment(result)
+        assert.equal((await send('duplicate')).code, 'unknown')
+        assert.equal((await batch('edit', [['fill', 'Description', 'Paper lake']])).code, 'unknown')
+        assert.deepEqual(await page.evaluate(() => [window.changes, window.posts]), [1, 0])
+        await finishPending(cli)
+        return
+      }
       assert.deepEqual(await page.evaluate(() => [window.changes, window.posts]), [1, 0])
     })
   }

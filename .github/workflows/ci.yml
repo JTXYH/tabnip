@@ -30,8 +30,49 @@ jobs:
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: npm run package -- --universal
       - run: TABNIP_PACKAGE=1 node --test tests/*.integration.mjs
-      - run: cd dist && shasum -a 256 -c SHA256SUMS
+      - name: Verify archives and record the build hashes
+        working-directory: dist
+        run: |
+          shasum -a 256 -c SHA256SUMS
+          cat SHA256SUMS
+          shasum -a 256 tabnip extension/start.html extension/{browser,page,driver,evidence,verification,upload}.js
       - run: npm audit --audit-level=low
+  browser:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm run build
+      - run: cargo build --locked
+      - id: chromium
+        run: ./node_modules/.bin/playwright install chromium
+      - name: Check the first document with and without route interception
+        env:
+          TABNIP_ISOLATED_TEST: '1'
+        run: node tests/startup.e2e.mjs
+      - name: Exercise the paired CLI in disposable Chrome profiles
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        env:
+          TABNIP_ISOLATED_TEST: '1'
+        run: npm run test:recovery
+      - name: Check parallel tasks
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        env:
+          TABNIP_ISOLATED_TEST: '1'
+        run: npm run test:background
+      - name: Run the complete browser suite
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        env:
+          TABNIP_ISOLATED_TEST: '1'
+        run: npm run test:chrome
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -1,3 +1,4 @@
+import { assertHeldAttachment, finishPending } from './attachment-hold.mjs'
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -405,13 +406,14 @@ export async function mediaSurfaces({ ctx, local, start, dir }) {
       await target.page.locator('output').evaluate((el) => (el.textContent = 'Image upload complete'))
       assert.equal((await run('expect', '--resume', '3')).outcome, 'uploaded')
     } else {
-      assert.equal(result.outcome, 'attached', JSON.stringify(result))
+      assertHeldAttachment(result)
       assert.equal(result.submission, undefined)
     }
     const pixels = await run('attachments', '--match', path)
     assert.equal(pixels.attachment?.pixels, 'match', JSON.stringify(pixels))
     assert.deepEqual(await target.page.evaluate(() => [changes, posts]), [1, 0])
-    assert.equal((await run('finish')).kept, false)
+    if (mode === 'busy') assert.equal((await run('finish')).kept, false)
+    else await finishPending(run)
   }
   console.log(
     'One selection per editor, delayed image and background attachment, real busy and independent completion passed',
@@ -556,7 +558,7 @@ async function selectionCases(local, start, origin, art) {
       if (popup) {
         assert.equal(preview.attachmentCheck.scope, 'selection')
         assert.equal(preview.attachmentCheck.selection, shape === 'sheet' ? 'replaced' : 'removed')
-        assert.equal(first.outcome, 'attached')
+        assertHeldAttachment(first)
       } else {
         assert.equal(first.upload, 'unknown')
         assert.equal(preview.upload, 'unknown')
@@ -609,12 +611,16 @@ async function selectionCases(local, start, origin, art) {
         }
       }
     }
-    const result = first.ok ? first : await measure('expect', '--resume', '2')
-    assert.equal(result.outcome, dialog ? 'attached' : 'uploaded', JSON.stringify(result))
+    const result =
+      first.ok || first.evidence?.attachment === 'confirmed'
+        ? first
+        : await measure('expect', '--resume', '2')
+    if (dialog) assertHeldAttachment(result)
+    else assert.equal(result.outcome, 'uploaded', JSON.stringify(result))
     const counts = await t.page.evaluate(() => [changes, posts, other])
     assert.deepEqual(counts, [1, 0, 0])
-    const closed = await t.cli('finish')
-    assert.equal(closed.kept, false, JSON.stringify(closed))
+    if (dialog) await finishPending(t.cli)
+    else assert.equal((await t.cli('finish')).kept, false)
   }
   console.log(
     'Eight editor transitions, exactly eight selections, zero submissions or background changes.',
