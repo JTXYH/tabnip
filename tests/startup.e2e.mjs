@@ -54,27 +54,59 @@ async function cold(loopback, round) {
     await worker.evaluate((target) => {
       const states = new Map()
       globalThis.testStartupStates = states
+      const blank = chrome.runtime.getURL('start.html')
       const add = (t, kind) => {
         const log = states.get(t.id) ?? []
         const doc =
-          t.url === target
-            ? 'target'
-            : t.url === 'about:blank'
-              ? 'blank'
-              : t.url?.startsWith('chrome-extension:')
-                ? 'extension'
-                : t.url
-                  ? 'other'
-                  : 'none'
+          t.url === blank
+            ? 'start'
+            : t.url === target
+              ? 'target'
+              : t.url === 'about:blank'
+                ? 'blank'
+                : t.url?.startsWith('chrome-extension:')
+                  ? 'extension'
+                  : t.url
+                    ? 'other'
+                    : 'none'
         const state = [
           kind,
           t.status,
           doc,
-          t.pendingUrl === target ? 'pending' : '-',
+          t.pendingUrl === target
+            ? 'pending'
+            : t.pendingUrl === blank
+              ? 'starting'
+              : t.pendingUrl
+                ? 'other'
+                : '-',
           t.groupId >= 0 ? 'group' : '-',
         ].join('/')
         if (log.at(-1) !== state) log.push(state)
         states.set(t.id, log)
+        void chrome.runtime.getContexts({ tabIds: [t.id], windowIds: [t.windowId] }).then((frames) => {
+          for (const c of frames) {
+            const origin =
+              c.documentUrl === blank
+                ? 'start'
+                : c.documentUrl?.startsWith(chrome.runtime.getURL('idle.html'))
+                  ? 'idle'
+                  : c.documentUrl === 'about:blank'
+                    ? 'blank'
+                    : c.documentUrl
+                      ? 'other'
+                      : 'missing'
+            const entry = [
+              'frame',
+              origin,
+              c.frameId,
+              !!c.documentId,
+              c.tabId === t.id,
+              c.windowId === t.windowId,
+            ].join('/')
+            if (log.at(-1) !== entry) log.push(entry)
+          }
+        })
       }
       chrome.tabs.onCreated.addListener((t) => add(t, 'created'))
       chrome.tabs.onUpdated.addListener((_id, _change, t) => add(t, 'updated'))
@@ -90,7 +122,14 @@ async function cold(loopback, round) {
       })
     }
     const start = await cli('start', url, 'First read')
-    assert.equal(start.state, 'running', start.code)
+    if (start.state !== 'running') {
+      const states = await worker.evaluate(() => Array.from(globalThis.testStartupStates.values()))
+      console.log(
+        'cold',
+        JSON.stringify({ loopback, round, success: false, code: start.code, trace, delivered, states }),
+      )
+      return false
+    }
     const read = await cli('read', start.task)
     const states = await worker.evaluate(async (id) => {
       const key = 'task:' + id

@@ -720,15 +720,13 @@ async function openingDocument(page: Identity, url: string) {
   ).filter((c) => c.frameId === 0)
   const frame = frames[0]
   if (!frame) return
-  if (
-    frames.length !== 1 ||
-    frame.tabId !== page.tab ||
-    frame.windowId !== page.win ||
-    frame.documentUrl !== url ||
-    !frame.documentId
-  )
+  if (frames.length !== 1 || frame.tabId !== page.tab || frame.windowId !== page.win)
     throw new Unsafe('moved')
-  return frame.documentId
+  // A provisional frame can exist before Chrome supplies the URL. It
+  // cannot complete the first check or satisfy the final identity check.
+  if (!frame.documentUrl || frame.documentUrl === 'about:blank') return
+  if (frame.documentUrl !== url) throw new Unsafe('moved')
+  return frame.documentId || undefined
 }
 
 async function readyBlank(page: Identity, url: string, guard: Guard) {
@@ -738,7 +736,7 @@ async function readyBlank(page: Identity, url: string, guard: Guard) {
     if (tab.discarded || tab.frozen) throw new Unsafe('blocked')
     if (
       (tab.url && tab.url !== url && tab.url !== 'about:blank') ||
-      (tab.pendingUrl && tab.pendingUrl !== url)
+      (tab.pendingUrl && tab.pendingUrl !== url && tab.pendingUrl !== 'about:blank')
     )
       throw new Unsafe('moved')
     if (doc && tab.status === 'complete' && !tab.pendingUrl && (!tab.url || tab.url === url)) return doc

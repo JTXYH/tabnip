@@ -722,10 +722,14 @@ test('a provisional complete state cannot authorize the first navigation', async
       false,
     )
     if (++checks === 1) return []
-    return frame(opts)
+    const rows = await frame(opts)
+    if (checks === 2) rows[0].documentUrl = ''
+    if (checks === 3) rows[0].documentUrl = 'about:blank'
+    if (checks === 4) delete rows[0].documentId
+    return rows
   }
   const task = await browser.begin(url, guard, firstTask)
-  assert.ok(checks >= 3)
+  assert.ok(checks >= 6)
   assert.equal(f.calls.filter(([op]) => op === 'update').length, 1)
   assert.equal(f.lookup(task.tab).url, url)
 })
