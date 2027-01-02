@@ -2005,6 +2005,7 @@ test('only the original empty modal wrapper may resolve to its selected child di
         assert.equal(result.outcome, 'attached', JSON.stringify(result))
       } else {
         assert.equal(peek.attachmentCheck.conflict, 'dialog', mode)
+        assert.equal(peek.evidence.progress, 'unknown', mode + JSON.stringify(peek))
         assert.equal(result.upload, 'unknown', mode + JSON.stringify(result))
         assert.equal((await f.cmd('finish')).kept, true)
       }

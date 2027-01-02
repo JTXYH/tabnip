@@ -101,7 +101,10 @@ export function attachmentFacts(
         ? 'unbound'
         : check?.independent
           ? 'independent'
-          : check
+          : // The reader can stop at an ambiguous dialog, editor, picker or
+            // preview before it inspects progress. Missing blockers are not
+            // evidence of clear progress in an unresolved attachment scope.
+            check && !check.conflict && check.scope !== 'ambiguous' && receipt.status !== 'ambiguous'
             ? 'clear'
             : 'unknown',
     reportedReady:

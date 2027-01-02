@@ -60,6 +60,22 @@ test('a cleared dialog picker with a background composer has no matching decoded
   assert.equal(evidence.processed, 'unknown')
   assert.equal(evidence.readyToSubmit, 'unknown')
 })
+test('an attachment ambiguity before progress inspection cannot report clear progress', () => {
+  for (const conflict of ['dialog', 'editor', 'picker', 'preview']) {
+    const check = { scope: 'ambiguous', conflict, owner: 'same', selection: 'retained' }
+    const evidence = uploadEvidence(attachmentFacts(check, { status: 'ambiguous' }))
+    assert.equal(evidence.progress, 'unknown', conflict)
+    assert.equal(evidence.readyToSubmit, 'conflict', conflict)
+  }
+  const clear = { scope: 'selection', owner: 'same', selection: 'retained', previews: 1 }
+  assert.equal(attachmentFacts(clear, { status: 'preview' }).progress, 'clear')
+  assert.equal(attachmentFacts({ ...clear, blocked: 1 }, { status: 'busy' }).progress, 'unbound')
+  assert.equal(
+    attachmentFacts({ ...clear, independent: 1 }, { status: 'preview' }).progress,
+    'independent',
+  )
+  assert.equal(attachmentFacts({ ...clear, activity: 'notice' }, { status: 'busy' }).progress, 'active')
+})
 test('a re-opened scaled background lacks lineage even with a save acknowledgement', () => {
   const scope = { activity: 'text', editors: 0, previews: 1, pickers: 0, scope: 'document', receipts: 0 }
   const preview = { status: 'busy', width: 736, height: 1104, kind: 'background', pixels: 'different' }
