@@ -355,6 +355,12 @@ export interface AttachmentCheck {
     history: 'prior' | 'new' | 'untracked'
     label: 'transfer' | 'other' | 'none'
     value: 'complete' | 'incomplete' | 'unspecified'
+    // Closed diagnostic categories; never emit raw meter values, field
+    // contents, arbitrary attributes, object IDs or URLs.
+    range?: 'percent' | 'numeric' | 'invalid' | 'absent'
+    position?: 'minimum' | 'partial' | 'maximum' | 'unspecified'
+    boundary?: 'declared_attachment' | 'group' | 'toolbar' | 'editor'
+    nearby?: 'text' | 'media' | 'mixed' | 'none'
   }
   otherMeters?: NonNullable<AttachmentCheck['meter']>[]
   namedControls?: number
@@ -445,6 +451,7 @@ export type PageIssue =
   | 'publication_receipt_missing'
   | 'public_row_missing'
   | 'source_changed'
+  | 'source_readonly_required'
   | 'resource_missing'
   | 'resource_conflict'
   | 'resource_pending'

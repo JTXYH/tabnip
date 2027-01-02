@@ -224,8 +224,12 @@ fn message(code: &str, locale: &str) -> &'static str {
             "未找到与本次选择对应的独立处理记录。请勿重传。",
         ),
         "source_changed" => (
-            "The authorised result task changed. The original operation remains unconfirmed.",
-            "已授权的结果页有变化。原操作仍待确认。",
+            "The authorised result task changed or is not available. The original operation remains unconfirmed.",
+            "已授权的结果页有变化或不可用。原操作仍待确认。",
+        ),
+        "source_readonly_required" => (
+            "The result task was started with interaction permission. Start a separate read-only task on the same-origin result list (without --interact), then resume. Do not repeat the original operation.",
+            "结果任务启用了交互权限。请在同源结果列表另启只读任务（不加 --interact）再核对，勿重复原操作。",
         ),
         "public_row_missing" => (
             "Confirmation found. Verify the public record with expect TASK --resume --from READ_TASK using an authorized read-only list. Do not submit again.",
@@ -1453,6 +1457,7 @@ pub fn run(args: &[String]) -> ExitCode {
                             | "resource_rejected"
                             | "resource_row_missing"
                             | "source_changed"
+                            | "source_readonly_required"
                     )
                 ) =>
             {

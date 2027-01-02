@@ -2642,6 +2642,31 @@ export class Driver {
     }
   }
 
+  // An interactive task is deliberately never an independent read source.
+  // Diagnose that case only after validating the source's own grant and
+  // scope; a caller without a valid source grant learns nothing extra.
+  private sourceIssue(owner: Task, id: unknown, grant: unknown) {
+    const source = typeof id === 'string' ? this.hooks.source?.(id) : undefined
+    const task = source?.task
+    if (
+      source &&
+      source !== this &&
+      task &&
+      task.id === id &&
+      task.grant === grant &&
+      task.origin === owner.origin &&
+      task.page &&
+      task.page.tab !== owner.page?.tab &&
+      task.phase === 'running' &&
+      !expired(task) &&
+      !task.pendingUpload &&
+      !task.pendingSubmission &&
+      task.interact
+    )
+      return 'source_readonly_required' as const
+    return 'source_changed' as const
+  }
+
   private async expect(
     m: Request,
     latest = Infinity,
@@ -2673,7 +2698,11 @@ export class Driver {
       return {
         ...fail('stale'),
         issues: [
-          !source ? 'source_changed' : upload ? 'resource_missing' : 'publication_receipt_missing',
+          !source
+            ? this.sourceIssue(t, from, m.args.sourceGrant)
+            : upload
+              ? 'resource_missing'
+              : 'publication_receipt_missing',
         ],
       }
     if (upload && !batch && !resume) return fail('stale')
