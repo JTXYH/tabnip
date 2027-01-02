@@ -44,6 +44,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm ci --ignore-scripts
+      - run: npm run check
       - run: npm run build
       - run: cargo build --locked
       - run: ./node_modules/.bin/playwright install chromium
@@ -51,6 +52,12 @@ jobs:
         env:
           TABNIP_ISOLATED_TEST: '1'
         run: npm run test:recovery
+      - name: Check parallel tasks and the complete browser suite
+        env:
+          TABNIP_ISOLATED_TEST: '1'
+        run: |
+          npm run test:background
+          npm run test:chrome
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 10

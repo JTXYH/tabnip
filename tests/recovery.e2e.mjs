@@ -8,6 +8,7 @@ import { popup } from './popup.mjs'
 import { muteNotifications } from './settings.mjs'
 import { evidenceScenarios, checkEvidence } from './evidence-browser.mjs'
 import { mediaSurfaces } from './media-surfaces.mjs'
+import { indicatorScenarios } from './indicator-browser.mjs'
 import { actionEditor } from './stability.mjs'
 
 assert.equal(process.env.TABNIP_ISOLATED_TEST, '1')
@@ -48,7 +49,17 @@ try {
       await new Promise((resolve) => setTimeout(resolve, 100))
       observation = await cli('read')
     }
-    assert.ok(observation.ok, JSON.stringify(observation))
+    if (!observation.ok) {
+      const view = ctx.pages().find((p) => p.url() === url)
+      const state =
+        view &&
+        (await view.evaluate(() => ({
+          ready: document.readyState,
+          visibility: document.visibilityState,
+          elements: document.body?.childElementCount,
+        })))
+      assert.fail(JSON.stringify({ observation, state, taskStatus: (await cli('status')).state }))
+    }
     const page = ctx.pages().find((p) => p.url() === url)
     assert.ok(page)
     return { cli, batch, task, page, observation }
@@ -335,6 +346,7 @@ try {
   // One real file selection per disposable page. Nothing leaves the synthetic
   // editor. A second, independent progressbar stays in the toolbar throughout.
   const clip = resolve('tests/fixtures/portrait.webm')
+  await indicatorScenarios({ local, start, clip })
   // Run the same editor as the stability benchmark, withholding only the
   // terminal status. A decoded player and Remove button alone are not proof.
   const pendingClipUrl = 'https://x.com/action'
