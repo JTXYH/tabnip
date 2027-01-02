@@ -54,7 +54,12 @@ jobs:
       - run: cargo build --locked
       - id: chromium
         run: ./node_modules/.bin/playwright install chromium
+      - name: Check the first document with and without route interception
+        env:
+          TABNIP_ISOLATED_TEST: '1'
+        run: node tests/startup.e2e.mjs
       - name: Exercise the paired CLI in disposable Chrome profiles
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
         env:
           TABNIP_ISOLATED_TEST: '1'
         run: npm run test:recovery
