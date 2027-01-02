@@ -35,7 +35,7 @@ jobs:
         run: |
           shasum -a 256 -c SHA256SUMS
           cat SHA256SUMS
-          shasum -a 256 tabnip extension/{page,driver,evidence,verification,upload}.js
+          shasum -a 256 tabnip extension/start.html extension/{browser,page,driver,evidence,verification,upload}.js
       - run: npm audit --audit-level=low
   browser:
     runs-on: macos-latest

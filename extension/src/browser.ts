@@ -711,16 +711,37 @@ export async function withinDeadline<T>(work: Promise<T>): Promise<T> {
 const colors = ['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red'] as const
 let nextColor = 0
 
-// A background tab may still be committing its initial about:blank when
-// grouping finishes. Racing that commit can cancel the first navigation.
-async function readyBlank(page: Identity, guard: Guard) {
+// A new tab can report complete while its first document is provisional.
+// Require a committed extension page in the exact task tab. Neither a
+// missing URL nor a complete status alone proves the intended page won.
+async function openingDocument(page: Identity, url: string) {
+  const frames = (
+    await chrome.runtime.getContexts({ tabIds: [page.tab], windowIds: [page.win] })
+  ).filter((c) => c.frameId === 0)
+  const frame = frames[0]
+  if (!frame) return
+  if (
+    frames.length !== 1 ||
+    frame.tabId !== page.tab ||
+    frame.windowId !== page.win ||
+    frame.documentUrl !== url ||
+    !frame.documentId
+  )
+    throw new Unsafe('moved')
+  return frame.documentId
+}
+
+async function readyBlank(page: Identity, url: string, guard: Guard) {
   for (const delay of [10, 20, 40, 80, 160, 320, 400, 0]) {
-    const { tab } = await identity(page, 'task')
+    const [{ tab }, doc] = await Promise.all([identity(page, 'task'), openingDocument(page, url)])
     guard()
     if (tab.discarded || tab.frozen) throw new Unsafe('blocked')
-    if ((tab.url && tab.url !== 'about:blank') || (tab.pendingUrl && tab.pendingUrl !== 'about:blank'))
+    if (
+      (tab.url && tab.url !== url && tab.url !== 'about:blank') ||
+      (tab.pendingUrl && tab.pendingUrl !== url)
+    )
       throw new Unsafe('moved')
-    if (tab.status === 'complete' && !tab.pendingUrl) return
+    if (doc && tab.status === 'complete' && !tab.pendingUrl && (!tab.url || tab.url === url)) return doc
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
   }
   throw new Unsafe('loading')
@@ -736,7 +757,8 @@ async function begin(url: string, guard: Guard, title: string) {
   if (prepared() !== s) throw new Unsafe('moved')
   // The renderer inherits visibility at creation. Activating a previously
   // inactive tab in a minimized window may never deliver visibilitychange.
-  const tab = await chrome.tabs.create({ windowId: s.win, url: 'about:blank', active: state.canSelect })
+  const blank = chrome.runtime.getURL('start.html')
+  const tab = await chrome.tabs.create({ windowId: s.win, url: blank, active: state.canSelect })
   const id = tab.id
   if (id === undefined || tab.windowId !== s.win) throw new Unsafe('moved')
   let created: Identity | undefined
@@ -760,10 +782,24 @@ async function begin(url: string, guard: Guard, title: string) {
       title,
       color: colors[nextColor++ % colors.length],
     })
-    await Promise.all([sites.bind(id), readyBlank(page, guard)])
-    const [ready] = await Promise.all([identity(page, 'task'), access(origin), ownAnchor(page)])
+    const [, documentId] = await Promise.all([sites.bind(id), readyBlank(page, blank, guard)])
+    const [ready, current] = await Promise.all([
+      identity(page, 'task'),
+      openingDocument(page, blank),
+      access(origin),
+      ownAnchor(page),
+    ])
     guard()
-    if (prepared() !== s || members.get(id) !== page) throw new Unsafe('moved')
+    if (ready.tab.discarded || ready.tab.frozen) throw new Unsafe('blocked')
+    if (
+      prepared() !== s ||
+      members.get(id) !== page ||
+      current !== documentId ||
+      ready.tab.pendingUrl ||
+      ready.tab.status !== 'complete' ||
+      (ready.tab.url && ready.tab.url !== blank)
+    )
+      throw new Unsafe('moved')
     if (sites.denies(new URL(origin).hostname)) throw new Unsafe('site_blocked')
     await chrome.tabs.update(id, {
       url,

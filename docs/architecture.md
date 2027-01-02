@@ -43,7 +43,7 @@
 
 每个任务有独立的凭据、消息队列、临时引用、写操作编号、等待者、通知和交还回执。不同任务的页面脚本可以并行，修改标签组和核对窗口成员时依次执行，避免一个任务把另一个刚创建的空白页当成个人标签。
 
-批准任务后，扩展在待命窗口增加一个空标签。没有任务由用户接管，且窗口最小化或选中待命页时，每个新任务都用 `active: true` 创建空标签。扩展用 [Chrome 标签分组接口](https://developer.chrome.com/docs/extensions/reference/api/tabs#method-group) 新建组，用 [tabGroups](https://developer.chrome.com/docs/extensions/reference/api/tabGroups) 标注颜色和组名。组名优先使用 `--name`，其次使用 `--agent`，最后使用起始网站域名。任务编号独立于组名。扩展等初始空白页加载完成，核实窗口、组和标签后再导航。
+批准任务后，扩展在待命窗口增加一个空标签。没有任务由用户接管，且窗口最小化或选中待命页时，每个新任务都用 `active: true` 创建空标签。扩展用 [Chrome 标签分组接口](https://developer.chrome.com/docs/extensions/reference/api/tabs#method-group) 新建组，用 [tabGroups](https://developer.chrome.com/docs/extensions/reference/api/tabGroups) 标注颜色和组名。组名优先使用 `--name`，其次使用 `--agent`，最后使用起始网站域名。任务编号独立于组名。扩展先在该标签中打开自带的空白页 `start.html`。它用 [Chrome 的扩展上下文接口](https://developer.chrome.com/docs/extensions/reference/api/runtime#method-getContexts) 确认顶层文档已加载，在导航前再次核对文档编号、窗口、分组、标签和授权。文档已被替换或无法核实时，任务不会向目标网站发送导航请求。
 
 创建任务时，如窗口已最小化且空闲，扩展先选中新建的空标签再导航。普通读写和结果核对直接指定任务标签，不改当前选择。每次读写核对网站权限、待命页上下文、窗口成员、组编号、标签和来源。脚本只在主文档的隔离环境执行，具体写操作绑定上次观察的文档 ID 和元素。在 Chrome 里点「预览」或主动「接管」会恢复并聚焦任务窗口，切到对应标签。「预览」不改变任务归属，任务继续运行。
 
