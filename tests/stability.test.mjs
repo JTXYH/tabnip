@@ -3002,10 +3002,10 @@ test('an unlabelled media bar can settle only after the same named attachment wa
         f.draft.insertAdjacentHTML('beforeend', '<div role="progressbar"></div>')
       if (mode === 'failed') area.insertAdjacentHTML('beforeend', '<p>Processing failed</p>')
       if (mode === 'owner switched') f.draft.dataset.activeAccount = 'other'
-      const result = await f.resume()
+      const result = await f.cmd('expect', { resume: true, seconds: mode === 'same' ? 3 : 1 })
+      assert.equal(result.upload, 'unknown', JSON.stringify(result))
       assert.equal(heldAttachment(result), mode === 'same', mode + JSON.stringify(result))
       if (mode !== 'same') {
-        assert.equal(result.upload, 'unknown', mode)
         assert.equal((await f.send('blocked')).code, 'unknown', mode)
       }
       assert.deepEqual(f.events, ['input', 'change'])
@@ -3045,7 +3045,8 @@ test('a quota percentage requires the same original toolbar, field and independe
       if (mode === 'busy') bar.setAttribute('aria-busy', 'true')
       if (mode === 'linked') bar.setAttribute('aria-controls', 'elsewhere')
       if (mode === 'upload name') bar.setAttribute('aria-label', 'Uploading')
-      const result = await f.resume()
+      const result = await f.cmd('expect', { resume: true, seconds: mode === 'own' ? 3 : 1 })
+      assert.equal(result.upload, 'unknown', JSON.stringify(result))
       assert.equal(heldAttachment(result), mode === 'own', mode + JSON.stringify(result))
       assert.deepEqual(f.events, ['input', 'change'])
     }),
@@ -4219,8 +4220,10 @@ test('Pin field detection stays within the editor and never treats a placeholder
 
 async function controlledSelection(t, variant = '') {
   const header = '<header data-current-account="writer">Writer</header>'
-  const old =
-    '<figure data-asset-id="asset-new" data-file-name="example.txt" data-file-size="3"><output>Processed</output></figure>'
+  const media = variant === 'media'
+  const old = media
+    ? '<figure data-asset-id="asset-new" data-file-name="example.mp4" data-file-size="3"><span>example.mp4: Ready</span><output>Processing complete</output></figure>'
+    : '<figure data-asset-id="asset-new" data-file-name="example.txt" data-file-size="3"><output>Processed</output></figure>'
   const account = 'https://editor.example.test/workspaces/books'
   const editor = await harness(
     t,
@@ -4248,13 +4251,14 @@ async function controlledSelection(t, variant = '') {
   file.onchange = () => {
     events++
     if (variant !== 'late') file.insertAdjacentHTML('afterend', old)
+    if (media) attachPreview({ doc: editor.doc, draft: editor.doc.querySelector('figure') })
     file.files = []
   }
   const ref = (await editor.cmd('read', { offset: 0 })).page.controls.find((c) => c.role === 'file').ref
   const chunk = {
     sequence: 0,
     last: true,
-    file: { name: 'example.txt', size: 3, modified: 1 },
+    file: { name: media ? 'example.mp4' : 'example.txt', size: 3, modified: 1 },
     data: 'YWJj',
   }
   const select = await editor.cmd('upload', { ref, chunk, action: 'select-once' })
@@ -4572,7 +4576,8 @@ test('a labelled visual preview can own an ARIA-decorative raster, but not hidde
       img.setAttribute('aria-hidden', 'true')
       if (mode === 'hidden') img.hidden = true
       if (mode === 'avatar') img.className = 'avatar'
-      const result = await f.resume()
+      const result = await f.cmd('expect', { resume: true, seconds: mode === 'visible' ? 3 : 1 })
+      assert.equal(result.upload, 'unknown', JSON.stringify(result))
       assert.equal(heldAttachment(result), mode === 'visible', mode + JSON.stringify(result))
       assert.deepEqual(f.events, ['change'])
     }
@@ -4597,7 +4602,8 @@ test('a text budget inside a broad media wrapper needs a dedicated toolbar and t
     if (mode === 'changed')
       f.draft.querySelector('[role=progressbar]').setAttribute('aria-valuenow', '7')
     if (mode === 'real transfer') f.draft.insertAdjacentHTML('beforeend', '<progress></progress>')
-    const result = await f.resume()
+    const result = await f.cmd('expect', { resume: true, seconds: mode === 'same' ? 3 : 1 })
+    assert.equal(result.upload, 'unknown', JSON.stringify(result))
     assert.equal(heldAttachment(result), mode === 'same', mode + JSON.stringify(result))
     assert.deepEqual(f.events, ['input', 'change'])
   }
@@ -4619,7 +4625,8 @@ test('unlinked playback clocks need an exclusive player group and a semantic pla
     if (mode === 'no control') group.querySelector('[role=toolbar] button').remove()
     if (mode === 'real transfer') group.append(f.doc.createElement('progress'))
     if (mode === 'other player') attachPreview({ doc: f.doc, draft: group }, false)
-    const result = await f.resume()
+    const result = await f.cmd('expect', { resume: true, seconds: mode === 'same' ? 3 : 1 })
+    assert.equal(result.upload, 'unknown', JSON.stringify(result))
     assert.equal(heldAttachment(result), mode === 'same', mode + JSON.stringify(result))
     assert.deepEqual(f.events, ['input', 'change'])
   }
@@ -4637,7 +4644,8 @@ test('a workspace context label is not its media transfer status', async (t) => 
     const f = await pendingImage(t, { name: 'sample.png', url: 'https://editor.example.test/create' })
     namedAttachment(f, namedActions)
     f.root.insertAdjacentHTML('beforeend', markup)
-    const result = await f.resume()
+    const result = await f.cmd('expect', { resume: true, seconds: !blocked ? 3 : 1 })
+    assert.equal(result.upload, 'unknown', JSON.stringify(result))
     assert.equal(heldAttachment(result), !blocked, markup + JSON.stringify(result))
     assert.deepEqual(f.events, ['change'])
   }
@@ -4829,7 +4837,8 @@ test('the local-only hold survives save failure, a late rejection and an interru
           f.notice.textContent = 'Upload failed'
           const failure = await f.resume()
           assert.equal(failure.upload, 'unknown', JSON.stringify(failure))
-          assert.equal(f.saved().pendingUpload.resourceRejected, true)
+          assert.equal(f.saved().pendingUpload.localVeto, 'rejected')
+          assert.equal(failure.evidence.independent, 'unknown')
         }
         f.notice.textContent = 'Image upload complete'
         const late = await f.resume()
@@ -4839,6 +4848,57 @@ test('the local-only hold survives save failure, a late rejection and an interru
       assert.equal((await f.send('again')).code, 'unknown', mode)
       assert.equal((await f.cmd('finish')).kept, true, mode)
       assert.deepEqual(f.events, ['change'])
+    }),
+  )
+})
+
+test('a preview reservation is released by stable joined evidence and never by a discarded negative sample', async (t) => {
+  await Promise.all(
+    ['stable', 'source failure', 'source duplicate', 'owner change'].map(async (mode) => {
+      const { editor, source, check } = await controlledSelection(t, 'media')
+      const local = await editor.cmd('expect', { resume: true, seconds: 2 }, true)
+      assertHeldAttachment(local)
+      assert.ok(editor.saved().pendingUpload.resourceDigest, JSON.stringify(local))
+      const list = source.doc.querySelector('li')
+      const render = source.pages.execute
+      let reads = 0
+      source.pages.execute = async (...args) => {
+        reads++
+        // The third read seals the second pair, after the editor has been
+        // checked again. The following pair would otherwise look consistent.
+        if (reads === 3) {
+          if (mode === 'source failure') list.querySelector('output').textContent = 'Processing failed'
+          if (mode === 'source duplicate') list.after(list.cloneNode(true))
+        }
+        const row = await render(...args)
+        if (reads === 3) {
+          list.querySelector('output').textContent = 'Processing complete'
+          list.nextElementSibling?.remove()
+        }
+        if (mode === 'owner change' && reads === 1)
+          editor.doc.querySelector('header').dataset.currentAccount = 'another'
+        return row
+      }
+      const result = await check()
+      if (mode === 'stable') {
+        assert.equal(result.outcome, 'uploaded', JSON.stringify(result))
+        assert.equal(result.evidence.independent, 'confirmed')
+        assert.equal(result.evidence.processed, 'confirmed')
+        assert.equal(editor.saved().pendingUpload, undefined)
+        assert.equal((await editor.cmd('finish')).kept, false)
+      } else {
+        assert.equal(result.upload, 'unknown', mode + JSON.stringify(result))
+        const hold = editor.saved().pendingUpload
+        if (mode === 'owner change') {
+          assert.equal(hold.localVeto, 'conflict')
+          editor.doc.querySelector('header').dataset.currentAccount = 'writer'
+        } else {
+          assert.ok(reads >= 3)
+          assert.equal(mode === 'source failure' ? hold.resourceRejected : hold.resourceConflict, true)
+        }
+        assert.equal((await check()).upload, 'unknown')
+        assert.equal((await editor.cmd('finish')).kept, true)
+      }
     }),
   )
 })

@@ -3707,6 +3707,7 @@ export function execute(
     return { field, tree, value, outputs }
   }
 
+  const characterCount = /^(?:已用\s*)?(\d+)\s*(?:\/|of)\s*(\d+)\s*(?:characters?|个?字符|個?字元)$/iu
   function textSample(
     meter: HTMLElement,
     ctx: ReturnType<typeof counterContext>,
@@ -3788,8 +3789,12 @@ export function execute(
     let unit = false
     for (const claim of claims) {
       const s = claim?.trim().replace(/\s+/gu, ' ')
-      if (!s || textMeter.test(s)) continue
-      const m = /^(?:已用\s*)?(\d+)\s*(?:\/|of)\s*(\d+)\s*(?:characters?|个?字符|個?字元)$/iu.exec(s)
+      if (!s) continue
+      if (textMeter.test(s)) {
+        if (/word|单词|單詞/iu.test(s)) return 'conflict'
+        continue
+      }
+      const m = characterCount.exec(s)
       if (!m || m[1] !== raw || m[2] !== end) return 'conflict'
       unit = true
     }
@@ -3871,11 +3876,15 @@ export function execute(
         basis: Indicator['basis'],
         confidence: Indicator['confidence'],
       ): Indicator => ({ owner, basis, confidence, scope: area, history })
-      const labels = ['aria-label', 'aria-valuetext', 'aria-description', 'title']
-        .map((key) => meter.getAttribute(key))
-        .join(' ')
-      if (transferWords.test(labels))
-        return report('transfer', 'transfer', textMeter.test(controlLabel(meter)) ? 'conflict' : 'hint')
+      const labels = ['aria-label', 'aria-valuetext', 'aria-description', 'title'].map(
+        (key) => meter.getAttribute(key)?.trim() ?? '',
+      )
+      if (labels.some((s) => transferWords.test(s)))
+        return report(
+          'transfer',
+          'transfer',
+          labels.some((s) => textMeter.test(s) || characterCount.test(s)) ? 'conflict' : 'hint',
+        )
       if (linkedIndicator(meter, proof) === 'playback') return report('playback', 'clock', 'supported')
       const sample = textSample(meter, ctx)
       if (sample === 'conflict') return report('unknown', 'none', 'conflict')

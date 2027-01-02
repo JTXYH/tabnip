@@ -94,7 +94,7 @@ export function summarize({ format, rounds, events, samples }) {
     inspectedWhileWaiting: verifying,
     resumedWithoutReplay: late,
     recoveredUploads,
-    automaticAttachments,
+    ...(format === 2 ? { automaticUploads: automaticAttachments } : { automaticAttachments }),
   }
 }
 

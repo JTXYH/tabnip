@@ -90,6 +90,21 @@ export async function resourceDigest(task: Task, item: Resource) {
 }
 
 type Observation = PageOutput & { documentId: string }
+
+// An editor can retract a local attachment while the other task is being
+// read. This is negative evidence about the editor, not a result-list row.
+export function localVeto(result: Observation) {
+  const facts = result.uploadFacts
+  if (
+    facts?.owner === 'changed' ||
+    facts?.localSource === 'conflict' ||
+    facts?.attachment === 'conflict' ||
+    facts?.reportedReady === 'conflict'
+  )
+    return 'conflict'
+  if (result.code === 'upload_failed' || facts?.reportedReady === 'rejected') return 'rejected'
+  return
+}
 type Decision =
   | { kind: 'ready' | 'saved' | 'attached' | 'uploaded' }
   | { kind: 'submitted'; videoId: string; publicRow?: true }
@@ -275,14 +290,18 @@ export class Verification {
       )
         return
       const facts = result.uploadFacts
-      if (
-        upload.resourceConflict ||
-        (facts &&
-          (facts.owner === 'changed' ||
-            facts.localSource === 'conflict' ||
-            facts.attachment === 'conflict' ||
-            facts.reportedReady === 'conflict'))
-      ) {
+      const observed = localVeto(result)
+      const veto = upload.localVeto ?? (upload.localAttachment ? observed : undefined)
+      if (veto) {
+        this.issue = veto === 'rejected' ? 'resource_rejected' : 'resource_conflict'
+        this.report = {
+          ...uploadEvidence(facts, undefined, 'unknown', result.issues),
+          processed: veto,
+          readyToSubmit: veto,
+        }
+        return
+      }
+      if (upload.resourceConflict || observed === 'conflict') {
         this.issue = 'resource_conflict'
         this.report = uploadEvidence(facts, undefined, 'conflict', result.issues)
         return
@@ -294,16 +313,8 @@ export class Verification {
         this.report = uploadEvidence(facts, undefined, 'rejected', result.issues)
         return
       }
-      if (
-        upload.localAttachment &&
-        (result.code === 'upload_failed' || facts?.reportedReady === 'rejected')
-      ) {
-        this.issue = 'resource_rejected'
-        this.report = uploadEvidence(facts, undefined, 'rejected', result.issues)
-        return
-      }
       if (!this.separate && !source && (upload.independentRequired || upload.localAttachment)) {
-        this.issue = 'resource_row_missing'
+        this.issue = upload.resourceDigest ? 'resource_row_missing' : 'resource_missing'
         return
       }
       if (this.separate || source) {

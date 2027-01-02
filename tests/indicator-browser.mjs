@@ -167,7 +167,10 @@ export async function indicatorScenarios({ local, start, clip }) {
       } else if (!item.reject && !item.extra)
         assert.equal(supported.length, 0, name + JSON.stringify(check))
       if (name === 'real-transfer') assert.ok(check?.blocked > 0, name + JSON.stringify(check))
-      if (name === 'transfer-label') assert.equal(indicators[0]?.owner, 'transfer')
+      if (name === 'transfer-label') {
+        assert.equal(indicators[0]?.owner, 'transfer')
+        assert.equal(indicators[0]?.confidence, 'conflict')
+      }
       if (name === 'conflict') assert.equal(indicators[0]?.confidence, 'conflict')
       if (name === 'replaced-meter') assert.equal(indicators[0]?.confidence, 'hint')
       reads.push(indicators)

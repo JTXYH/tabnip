@@ -66,7 +66,7 @@ node perf/bench/stability.mjs dist/test-results/stability.json
 
 The JSON holds per-operation timing, state and error codes, without URLs, account names, field values or task grants. The next run overwrites it. The [summary](stability.mjs) checks round counts, negative cases and expected transitions before reporting nearest-rank p50, p95 and maximum milliseconds. Use the same test account fixture, build and machine for comparisons. The [measurement notes](../../docs/stability.md) separate the simulated save from the time it takes the CLI to observe it.
 
-Each run includes a 10-second editor timeout. The fixture counts attachments confirmed at selection separately from uploads and submissions confirmed later. It checks the event log for duplicate writes.
+Each run includes a 10-second editor timeout. Format 2 requires an explicit upload receipt before the successful submission scenario and reports these transfers as `automaticUploads`. The summary still reads format 1, where `automaticAttachments` counted local previews. Compare runs with the same format. The event log also checks for duplicate writes.
 
 Run `TABNIP_ISOLATED_TEST=1 TABNIP_PACKAGE=1 npm run test:recovery` separately for delayed control binding, edit rollback protection, image comparison, publication evidence across tabs, duplicate prevention and task-window recovery. It uses a fresh paired profile with synthetic data. It does not change the timing sample or the summary schema.
 

@@ -255,6 +255,7 @@ export interface Task {
         // A stable local attachment is still pending. A later independent
         // observation must also match the original single-file decision.
         localAttachment?: true
+        localVeto?: 'conflict' | 'rejected'
         resourceRejected?: true
         resourceConflict?: true
         pinDraft?: string

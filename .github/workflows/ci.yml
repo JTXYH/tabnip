@@ -30,7 +30,12 @@ jobs:
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: npm run package -- --universal
       - run: TABNIP_PACKAGE=1 node --test tests/*.integration.mjs
-      - run: cd dist && shasum -a 256 -c SHA256SUMS
+      - name: Verify archives and record the build hashes
+        working-directory: dist
+        run: |
+          shasum -a 256 -c SHA256SUMS
+          cat SHA256SUMS
+          shasum -a 256 tabnip extension/{page,driver,evidence,verification,upload}.js
       - run: npm audit --audit-level=low
   browser:
     runs-on: macos-latest
@@ -47,17 +52,22 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: cargo build --locked
-      - run: ./node_modules/.bin/playwright install chromium
+      - id: chromium
+        run: ./node_modules/.bin/playwright install chromium
       - name: Exercise the paired CLI in disposable Chrome profiles
         env:
           TABNIP_ISOLATED_TEST: '1'
         run: npm run test:recovery
-      - name: Check parallel tasks and the complete browser suite
+      - name: Check parallel tasks
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
         env:
           TABNIP_ISOLATED_TEST: '1'
-        run: |
-          npm run test:background
-          npm run test:chrome
+        run: npm run test:background
+      - name: Run the complete browser suite
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        env:
+          TABNIP_ISOLATED_TEST: '1'
+        run: npm run test:chrome
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 10

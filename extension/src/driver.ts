@@ -1,5 +1,5 @@
 import { Unsafe, type Guard, type PageBridge } from './browser.js'
-import { attachmentFacts, uploadEvidence } from './evidence.js'
+import { attachmentFacts, compareRecord, uploadEvidence } from './evidence.js'
 import { AssetReference, ImageComparison, sameSample } from './attachments.js'
 import { compact, runBatch } from './batch.js'
 import { checkpoint, conclude, lastActionStep, phaseOf, unverified } from './outcome.js'
@@ -8,6 +8,7 @@ import { isUploadChunk } from './upload.js'
 import { ObservationWindow, changedPicker } from './recovery.js'
 import {
   Verification,
+  localVeto,
   publicationDigest,
   resourceDigest,
   pinObjectDigest,
@@ -456,6 +457,7 @@ export class Driver {
         (lastOperation.phase !== 'uploaded' ||
           !pending.independentRequired ||
           !pending.resourceDigest ||
+          pending.localVeto ||
           pending.resourceRejected ||
           pending.resourceConflict ||
           !stillValid?.())
@@ -1153,6 +1155,55 @@ export class Driver {
     if (upload !== t.pendingUpload || !digest || upload.resourceDigest === digest) return
     if (upload.resourceDigest) upload.resourceConflict = true
     else upload.resourceDigest = digest
+    await this.save(false)
+    guard()
+  }
+
+  // A split observation may be discarded because the two reads differ.
+  // Preserve a veto even from the discarded half, but only for this
+  // reservation, document and (for a list record) the original object.
+  private async protectAttachment(
+    t: Task,
+    guard: Guard,
+    result: PageOutput & { documentId: string },
+    row?: PageOutput & { documentId: string },
+  ) {
+    const upload = t.pendingUpload
+    if (
+      !upload ||
+      upload === true ||
+      !upload.localAttachment ||
+      upload.localVeto ||
+      upload.resourceRejected ||
+      upload.resourceConflict ||
+      upload.documentId !== result.documentId ||
+      upload.round !== t.round
+    )
+      return
+    const failure = localVeto(result)
+    if (failure) upload.localVeto = failure
+    else {
+      const item = result.uploadFacts?.resource
+      if (
+        !item ||
+        !upload.resourceDigest ||
+        !result.ok ||
+        !row?.ok ||
+        !row.documentId ||
+        row.documentId === result.documentId ||
+        row.code ||
+        !row.resultScope ||
+        row.issues?.length
+      )
+        return
+      const state = compareRecord(item, row.resourceRows, row.resultScope)
+      if (state !== 'rejected' && state !== 'conflict') return
+      const digest = await resourceDigest(t, item)
+      guard()
+      if (upload !== t.pendingUpload || digest !== upload.resourceDigest) return
+      if (state === 'rejected') upload.resourceRejected = true
+      else upload.resourceConflict = true
+    }
     await this.save(false)
     guard()
   }
@@ -2862,6 +2913,7 @@ export class Driver {
             }
             if (result?.pinObject) await this.rememberPinObject(t, result, guard)
             if (result?.uploadFacts?.resource) await this.rememberResource(t, result, guard)
+            if (upload?.localAttachment && result) await this.protectAttachment(t, guard, result)
             if (
               source &&
               upload &&
@@ -2883,8 +2935,10 @@ export class Driver {
             // Seal both sides. A late denial or replacement in the editor
             // while the result tab was being read invalidates this pair.
             if (rows && result && source?.valid()) {
+              if (upload?.localAttachment) await this.protectAttachment(t, guard, result, rows)
               const seal = await observeOwner()
               guard()
+              if (upload?.localAttachment && seal) await this.protectAttachment(t, guard, seal)
               if (
                 !seal ||
                 seal.documentId !== result.documentId ||
@@ -2915,6 +2969,8 @@ export class Driver {
               if (verification.confirming) {
                 const checked = await source.read(abort.signal, end, !!upload)
                 guard()
+                if (upload?.localAttachment && checked && source.valid())
+                  await this.protectAttachment(t, guard, result, checked)
                 if (!checked || JSON.stringify(checked) !== JSON.stringify(rows)) {
                   verification.reset()
                   if (!checked && Date.now() >= end) return
@@ -2934,17 +2990,6 @@ export class Driver {
             reportEpoch = loads
             diagnostic = decision ? undefined : verification.report
             guard()
-            if (
-              upload?.localAttachment &&
-              t.pendingUpload === upload &&
-              ((verification.issue === 'resource_rejected' && !upload.resourceRejected) ||
-                (verification.issue === 'resource_conflict' && !upload.resourceConflict))
-            ) {
-              if (verification.issue === 'resource_rejected') upload.resourceRejected = true
-              else upload.resourceConflict = true
-              await this.save(false)
-              guard()
-            }
             if (upload && verification.issue && !source)
               window.recordIssues(loads, [...new Set([...(result?.issues ?? []), verification.issue])])
             if (source) {
@@ -2958,6 +3003,7 @@ export class Driver {
                 if (
                   verification.issue === 'resource_rejected' &&
                   !upload.resourceRejected &&
+                  !upload.localVeto &&
                   t.pendingUpload === upload &&
                   upload.independentRequired
                 ) {
