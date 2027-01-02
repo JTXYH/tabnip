@@ -252,6 +252,9 @@ export interface Task {
         streamDigest?: string
         resourceDigest?: string
         independentRequired?: true
+        // A stable local attachment is still pending. A later independent
+        // observation must also match the original single-file decision.
+        localAttachment?: true
         resourceRejected?: true
         resourceConflict?: true
         pinDraft?: string

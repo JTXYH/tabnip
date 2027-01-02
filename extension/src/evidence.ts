@@ -50,7 +50,10 @@ export interface SubmissionEvidence {
   publicRecord: Truth
   independent: Truth
 }
-export type OperationEvidence = UploadEvidence | SubmissionEvidence
+// An observation can describe a hold. Its absence never grants a write.
+export type OperationEvidence = (UploadEvidence | SubmissionEvidence) & {
+  writeBlock?: 'upload' | 'submission'
+}
 
 // A row in an independently authorised document is joined by typed identity.
 // A missing row is inconclusive. Do not drop a contrary duplicate while

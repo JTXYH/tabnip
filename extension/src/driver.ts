@@ -445,6 +445,8 @@ export class Driver {
   ) {
     const pending = task[key]
     if (!pending || pending === true) throw new Unsafe('interrupted')
+    // Never consume a reservation on the strength of a local page receipt.
+    if (key === 'pendingUpload' && lastOperation.phase === 'attached') throw new Unsafe('unknown')
     const next: Task = { ...task, phase: 'running', lastOperation }
     delete next[key]
     if (
@@ -825,6 +827,11 @@ export class Driver {
       if (raw.op === 'upload' && result.selected && result.outcome === 'selected')
         result.evidence = uploadEvidence(undefined, 'selected')
       if (task.pendingUpload) result.upload = 'unknown'
+      if (result.evidence && (task.pendingUpload || task.pendingSubmission))
+        result.evidence = {
+          ...result.evidence,
+          writeBlock: task.pendingUpload ? 'upload' : 'submission',
+        }
       if (task.pendingSubmission) result.submission = 'unknown'
       else if (result.outcome === 'submitted') result.submission = 'submitted'
       if (
@@ -2912,6 +2919,17 @@ export class Driver {
             reportEpoch = loads
             diagnostic = decision ? undefined : verification.report
             guard()
+            if (
+              upload?.localAttachment &&
+              t.pendingUpload === upload &&
+              ((verification.issue === 'resource_rejected' && !upload.resourceRejected) ||
+                (verification.issue === 'resource_conflict' && !upload.resourceConflict))
+            ) {
+              if (verification.issue === 'resource_rejected') upload.resourceRejected = true
+              else upload.resourceConflict = true
+              await this.save(false)
+              guard()
+            }
             if (upload && verification.issue && !source)
               window.recordIssues(loads, [...new Set([...(result?.issues ?? []), verification.issue])])
             if (source) {
@@ -2956,12 +2974,34 @@ export class Driver {
               window.progress()
               return
             }
+            if (kind === 'attached') {
+              // A matching preview is useful to the caller but cannot lift a
+              // write hold. Persist this obligation before answering, including
+              // when the file picker disappeared during an automatic check.
+              if (!upload || upload !== t.pendingUpload) throw new Unsafe('interrupted')
+              upload.localAttachment = true
+              upload.independentRequired = true
+              t.phase = 'running'
+              this.show(t)
+              await this.save(false)
+              guard()
+              reply = {
+                ...this.status(),
+                ...report(true),
+                ...fail('unknown'),
+                outcome: 'unknown',
+                selected: upload.count,
+                issues: [
+                  'upload_unconfirmed',
+                  upload.resourceDigest ? 'resource_row_missing' : 'resource_missing',
+                ],
+              }
+              return
+            }
             const release =
               kind === 'submitted' || (kind === 'failed' && decision.code === 'submission_failed')
                 ? 'pendingSubmission'
-                : kind === 'uploaded' ||
-                    kind === 'attached' ||
-                    (kind === 'failed' && decision.code === 'upload_failed')
+                : kind === 'uploaded' || (kind === 'failed' && decision.code === 'upload_failed')
                   ? 'pendingUpload'
                   : undefined
             if (release) {

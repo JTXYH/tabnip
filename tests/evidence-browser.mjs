@@ -359,7 +359,9 @@ export function checkEvidence(results) {
   assert.equal(seen['different-review'].evidence.representation, 'different')
   for (const name of ['video', 'modal']) {
     const record = seen[name]
-    assert.equal(record.outcome, 'attached', JSON.stringify(record))
+    assert.equal(record.outcome, 'unknown', JSON.stringify(record))
+    assert.equal(record.upload, 'unknown')
+    assert.equal(record.evidence.writeBlock, 'upload')
     assert.equal(record.evidence.attachment, 'confirmed')
     assert.equal(record.evidence.progress, 'independent')
     assert.equal(record.evidence.readyToSubmit, 'unknown')

@@ -294,7 +294,15 @@ export class Verification {
         this.report = uploadEvidence(facts, undefined, 'rejected', result.issues)
         return
       }
-      if (!this.separate && !source && upload.independentRequired) {
+      if (
+        upload.localAttachment &&
+        (result.code === 'upload_failed' || facts?.reportedReady === 'rejected')
+      ) {
+        this.issue = 'resource_rejected'
+        this.report = uploadEvidence(facts, undefined, 'rejected', result.issues)
+        return
+      }
+      if (!this.separate && !source && (upload.independentRequired || upload.localAttachment)) {
         this.issue = 'resource_row_missing'
         return
       }
@@ -322,6 +330,7 @@ export class Verification {
           !result.ok ||
           result.code ||
           (result.verified && result.verified !== 'uploaded' && result.verified !== 'attached') ||
+          (upload.localAttachment && result.verified !== 'attached' && result.verified !== 'uploaded') ||
           (upload.completionRequired && result.verified !== 'uploaded' && !facts.requestedReceipt)
         )
           return

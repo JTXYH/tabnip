@@ -1,3 +1,4 @@
+import { assertHeldAttachment, finishPending } from './attachment-hold.mjs'
 // Use the paired CLI and the real extension. Only synthetic pages and files.
 import assert from 'node:assert/strict'
 import { cp, writeFile } from 'node:fs/promises'
@@ -41,7 +42,12 @@ try {
     const { task } = state
     const cli = (op, ...args) => run([op, task, ...args])
     const batch = (id, plan) => run(['batch', task, id], JSON.stringify(plan))
-    const observation = await cli('read')
+    let observation = await cli('read')
+    const until = Date.now() + 10000
+    while (observation.code === 'loading' && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      observation = await cli('read')
+    }
     assert.ok(observation.ok, JSON.stringify(observation))
     const page = ctx.pages().find((p) => p.url() === url)
     assert.ok(page)
@@ -346,14 +352,14 @@ try {
   assert.equal((await waiting.cli('finish')).kept, true)
   await waiting.page.evaluate(() => window.reportReady())
   const late = await waiting.cli('expect', '--resume', '3')
-  assert.equal(late.outcome, 'attached', JSON.stringify(late))
+  assertHeldAttachment(late)
   assert.equal(late.submission, undefined)
   assert.deepEqual(await waiting.page.evaluate(() => window.stats), {
     selections: 1,
     clicks: 0,
     switches: 0,
   })
-  assert.equal((await waiting.cli('finish')).kept, false)
+  await finishPending(waiting.cli)
   console.log(
     'Unlabelled preview remained pending until a named ready status. One selection, zero submissions.',
   )
@@ -399,9 +405,9 @@ try {
     assert.equal(peek.attachment.status, 'preview', JSON.stringify(peek))
     assert.equal(peek.upload, 'unknown')
     const confirmed = await f.cli('expect', '--resume', '3')
-    assert.equal(confirmed.outcome, 'attached', JSON.stringify(confirmed))
+    assertHeldAttachment(confirmed)
     assert.deepEqual(await f.page.evaluate(() => [changes, posts]), [1, 0])
-    assert.equal((await f.cli('finish')).kept, false)
+    await finishPending(f.cli)
   }
   console.log(
     'Independent text quotas with native and rich editors did not mask a real progressbar. One selection, zero submissions per page.',
