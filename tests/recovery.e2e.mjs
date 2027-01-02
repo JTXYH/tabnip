@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { cp, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { environment } from './native.mjs'
+import { disposableSession } from './disposable-session.mjs'
 import { popup } from './popup.mjs'
 import { muteNotifications } from './settings.mjs'
 import { evidenceScenarios, checkEvidence } from './evidence-browser.mjs'
@@ -25,6 +26,7 @@ try {
   assert.equal((await e.cli(['install', id, '--link'])).linked, true)
   const exe = join(e.dir, '.local/bin/tabnip')
   const run = (args, data = '') => e.cli(args, data, exe)
+  const { daily, group, unchanged, firstRead } = await disposableSession(ctx, worker)
   const ui = await popup(ctx, worker, e.dir)
   await ui.open()
   await ui.until('!!document.getElementById("connect")')
@@ -32,7 +34,6 @@ try {
   await ui.until('!!document.getElementById("confirmPair")')
   await ui.click('confirmPair')
   await ui.until('document.body.dataset.phase==="idle"')
-  const daily = ctx.pages()[0]
   const local = (url, body) =>
     ctx.route(url, (route) =>
       route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8">' + body }),
@@ -43,23 +44,7 @@ try {
     const { task } = state
     const cli = (op, ...args) => run([op, task, ...args])
     const batch = (id, plan) => run(['batch', task, id], JSON.stringify(plan))
-    let observation = await cli('read')
-    const until = Date.now() + 10000
-    while (observation.code === 'loading' && Date.now() < until) {
-      await new Promise((resolve) => setTimeout(resolve, 100))
-      observation = await cli('read')
-    }
-    if (!observation.ok) {
-      const view = ctx.pages().find((p) => p.url() === url)
-      const state =
-        view &&
-        (await view.evaluate(() => ({
-          ready: document.readyState,
-          visibility: document.visibilityState,
-          elements: document.body?.childElementCount,
-        })))
-      assert.fail(JSON.stringify({ observation, state, taskStatus: (await cli('status')).state }))
-    }
+    const observation = await firstRead(url, () => cli('read'))
     const page = ctx.pages().find((p) => p.url() === url)
     assert.ok(page)
     return { cli, batch, task, page, observation }
@@ -248,7 +233,8 @@ try {
   assert.equal((await cli('click', publish.ref, 'once')).submission, 'unknown')
   const groups = () => worker.evaluate(async () => (await chrome.tabGroups.query({})).map((g) => g.id))
   const beforeClose = await groups()
-  assert.equal(beforeClose.length, 2)
+  assert.equal(beforeClose.length, 3)
+  assert.ok(beforeClose.includes(group))
   assert.equal((await cli('finish')).kept, true)
   assert.deepEqual(await groups(), beforeClose)
   assert.equal((await cli('click', publish.ref, 'newid')).ok, false)
@@ -257,15 +243,15 @@ try {
   assert.deepEqual(closed, { ok: true, kept: false, unresolved: 'submission' })
   assert.deepEqual(await cli('finish'), { ...closed, alreadyFinished: true })
   assert.equal(page.isClosed(), true)
-  assert.equal((await groups()).length, 1)
+  assert.equal((await groups()).length, 2)
   assert.ok(!other.page.isClosed() && !daily.isClosed())
   assert.equal((await other.cli('read')).ok, true)
   assert.equal((await other.cli('finish')).kept, false)
-  assert.deepEqual(await groups(), [])
+  assert.deepEqual(await groups(), [group])
   const end = await run(['doctor'])
   assert.equal(end.taskCount, 0)
   assert.equal(end.prepared, false)
-  assert.equal(daily.isClosed(), false)
+  await unchanged()
   console.log(
     'Explicit close kept the unresolved receipt, isolated another task and closed only the empty workspace',
   )
@@ -607,6 +593,10 @@ try {
         ' ID passed. Modal preserved.',
     )
   }
+  await unchanged()
+  assert.equal((await run(['doctor'])).taskCount, 0)
+  assert.deepEqual(await groups(), [group])
+  console.log('Original tab, group and unsaved value preserved after all recovery cases.')
 } finally {
   await ctx?.close()
   await e.close()
