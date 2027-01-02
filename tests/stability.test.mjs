@@ -4614,3 +4614,20 @@ test('a workspace context label is not its media transfer status', async (t) => 
     assert.deepEqual(f.events, ['change'])
   }
 })
+
+test('a verified local attachment never grants a second write or ends recovery', async (t) => {
+  const f = await pendingClip(t, 'https://write.example.test/editor', { consumed: true })
+  attachPreview(f)
+  f.draft.insertAdjacentHTML('beforeend', readyLine)
+  const result = await f.resume()
+  assert.equal(result.evidence.attachment, 'confirmed')
+  assert.equal(result.evidence.processed, 'unknown')
+  assert.equal(result.upload, 'unknown')
+  assert.equal(result.ok, false)
+  assert.ok(f.saved().pendingUpload)
+  await f.reconnect()
+  assert.equal((await f.cmd('status')).upload, 'unknown')
+  assert.equal((await f.send('later')).code, 'unknown')
+  assert.equal((await f.cmd('finish')).kept, true)
+  assert.deepEqual(f.events, ['input', 'change'])
+})
