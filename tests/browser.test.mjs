@@ -6,7 +6,6 @@ import {
   browser,
   agentTab,
   windowVisible,
-  checkStrip,
   preparedFor,
   minimizeStandby,
   planWindowClosure,

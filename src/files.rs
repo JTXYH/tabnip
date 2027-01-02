@@ -486,6 +486,24 @@ pub fn prune_tasks(dir: &Path, profile: &str, active: &[Value], started: std::ti
     }
 }
 
+fn uninstall_profiles(dir: &Path, names: impl IntoIterator<Item = String>) -> Result<()> {
+    // The caller holds the installation lock, so no new host may acquire a
+    // profile. A live host might have lost its socket. Refuse before removing
+    // any other pairing or grant, regardless of directory iteration order.
+    require_offline(dir)?;
+    for name in names {
+        if let Some(p) = name
+            .strip_suffix(".lock")
+            .or_else(|| name.strip_suffix(".key"))
+            && is_hex(p, 12)
+        {
+            forget(dir, p)?;
+            let _ = fs::remove_file(dir.join(format!("{p}.lock")));
+        }
+    }
+    Ok(())
+}
+
 pub fn uninstall() -> Result<Value> {
     let dir = root()?;
     let guard = lock(&dir.join("install.lock"))?;
@@ -495,17 +513,11 @@ pub fn uninstall() -> Result<Value> {
     if !profiles(&dir)?.is_empty() {
         return Err("busy");
     }
-    for item in fs::read_dir(&dir).map_err(|_| "state_dir")?.flatten() {
-        let name = item.file_name().to_string_lossy().into_owned();
-        if let Some(p) = name
-            .strip_suffix(".lock")
-            .or_else(|| name.strip_suffix(".key"))
-            && is_hex(p, 12)
-        {
-            forget(&dir, p)?;
-            let _ = fs::remove_file(dir.join(format!("{p}.lock")));
-        }
-    }
+    let names = fs::read_dir(&dir)
+        .map_err(|_| "state_dir")?
+        .flatten()
+        .map(|item| item.file_name().to_string_lossy().into_owned());
+    uninstall_profiles(&dir, names)?;
     crate::cards::uninstall(&dir)?;
     if let Some(link) = managed_link(&exe) {
         fs::remove_file(link).map_err(|_| "state_file")?;
@@ -569,6 +581,48 @@ mod tests {
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
     }
+    #[test]
+    fn uninstall_preflights_every_profile_before_forgetting_any() {
+        let dir = env::temp_dir().join(random_hex(12).unwrap());
+        private_dir(&dir).unwrap();
+        let install = lock(&dir.join("install.lock")).unwrap();
+        let [idle, live] = ["111111111111", "222222222222"];
+        let proof = "a".repeat(64);
+        let task = "333333333333";
+        for p in [idle, live] {
+            save_new(&dir.join(format!("{p}.key")), proof.as_bytes(), 0o600).unwrap();
+            save_new(
+                &dir.join(format!("{p}.{task}.task")),
+                proof.as_bytes(),
+                0o600,
+            )
+            .unwrap();
+            drop(lock(&dir.join(format!("{p}.lock"))).unwrap());
+        }
+        let active = lock(&dir.join(format!("{live}.lock"))).unwrap();
+        // The host is still alive after its socket disappeared. The idle
+        // profile must survive a failed uninstall even when listed first.
+        assert!(profiles(&dir).unwrap().is_empty());
+        let names = || [format!("{idle}.lock"), format!("{live}.lock")];
+        assert_eq!(uninstall_profiles(&dir, names()), Err("busy"));
+        for p in [idle, live] {
+            assert_eq!(
+                read_private(&dir.join(format!("{p}.key"))),
+                Ok(proof.clone())
+            );
+            assert_eq!(
+                read_private(&dir.join(format!("{p}.{task}.task"))),
+                Ok(proof.clone())
+            );
+        }
+        drop(active);
+        uninstall_profiles(&dir, names()).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        drop(install);
+        fs::remove_file(dir.join("install.lock")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn protected_state() {
         let dir = env::temp_dir().join(random_hex(12).unwrap());

@@ -630,7 +630,7 @@ fn arguments(parts: &[&str]) -> Result<Value> {
             let body = bounded_input(io::stdin().lock(), io::stdin().is_terminal(), wire::LIMIT)
                 .map_err(|_| "batch")?;
             let steps: Value = serde_json::from_slice(&body).map_err(|_| "batch")?;
-            if !steps.as_array().is_some_and(|values| !values.is_empty()) {
+            if steps.as_array().is_none_or(Vec::is_empty) {
                 return Err("batch");
             }
             Ok(json!({"batch":id,"steps":steps}))
