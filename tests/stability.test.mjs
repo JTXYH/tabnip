@@ -140,7 +140,13 @@ function uploadScript(w) {
   return w.eval('(' + executeUpload.toString() + ')')
 }
 
-async function harness(t, html, url = 'https://example.test/editor', interact = true) {
+async function harness(
+  t,
+  html,
+  url = 'https://example.test/editor',
+  interact = true,
+  tab = interact ? 2 : 3,
+) {
   const p = editorFixture(t, html, url)
   const { document: doc, window: w } = p
   w.chrome = { runtime: { sendMessage: async () => true } }
@@ -152,7 +158,7 @@ async function harness(t, html, url = 'https://example.test/editor', interact = 
     documentId = interact ? 'document' : 'independent'
   const pages = {
     async begin() {
-      return { tab: interact ? 2 : 3, anchor: 1, win: 1, group: interact ? 2 : 3 }
+      return { tab, anchor: 1, win: 1, group: tab }
     },
     async execute(target, input, guard, id) {
       guard()
@@ -1377,7 +1383,7 @@ const studioRow = (id, state, error = '') =>
     <div class="tablecell-visibility">${state}</div>${error}</ytcp-video-row>`
 
 const targetVideo = 'AbCdEf12345'
-async function crossPanel(t, video, after) {
+async function crossPanel(t, video, after, sourceInteractive = false) {
   const base = video ? studio : 'https://editor.example.test/workspaces/books'
   const attr = video ? 'data-video-id="' + targetVideo + '"' : 'data-item-id="chapter-87"'
   const header = '<header data-current-account="writer">Writer</header>'
@@ -1390,7 +1396,8 @@ async function crossPanel(t, video, after) {
     t,
     header + '<div role="row" ' + attr + '><span data-visibility>Public</span></div>',
     base + '/list',
-    false,
+    sourceInteractive,
+    3,
   )
   const s = source.driver().task
   let reads = 0,
@@ -1441,6 +1448,31 @@ test('bound publication joins nested confirmation and a separate read-only list 
     assert.equal((await f.cmd('finish')).kept, false)
   }
 })
+test('an authenticated interactive result task is not a read-only source, and cannot erase pending submission', async (t) => {
+  for (const video of [false, true]) {
+    const f = await crossPanel(t, video, undefined, true)
+    const rejected = await f.check()
+    assert.equal(rejected.code, 'stale')
+    assert.deepEqual(rejected.issues, ['source_readonly_required'])
+    assert.equal(f.reads(), 0)
+    assert.ok(f.driver().task.pendingSubmission)
+    assert.equal(f.clicks(), 1)
+    // An invalid grant must not reveal the source's permissions.
+    const wrong = await f.cmd(
+      'expectFrom',
+      {
+        resume: true,
+        from: f.source.driver().task.id,
+        sourceGrant: '0'.repeat(64),
+        seconds: 1,
+      },
+      true,
+    )
+    assert.deepEqual(wrong.issues, ['source_changed'])
+    assert.equal((await f.cmd('finish')).kept, true)
+  }
+})
+
 test('bound publication rejects competing overlays, account changes and mismatched IDs even with a public row', async (t) => {
   await allVideoChecks(
     [
@@ -4290,7 +4322,12 @@ test('named foreground controls stay distinct from a decoded preview and all unr
   assert.equal(a.previews, 0)
   assert.equal(a.blocked, 2)
   assert.equal(a.meter.history, 'prior')
+  assert.equal(a.meter.range, 'numeric')
+  assert.equal(a.meter.position, 'partial')
+  assert.equal(a.meter.boundary, 'editor')
   assert.equal(a.otherMeters[0].history, 'new')
+  assert.equal(a.otherMeters[0].range, 'numeric')
+  assert.equal(a.otherMeters[0].boundary, 'declared_attachment')
   assert.equal(a.otherMeters[0].location, 'attachment')
   assert.equal(a.otherMeters[0].type, 'native')
   assert.equal(r.evidence.representation, 'candidate')
@@ -4303,6 +4340,26 @@ test('named foreground controls stay distinct from a decoded preview and all unr
   assert.equal((await f.resume()).upload, 'unknown')
   assert.deepEqual(f.events, ['change'])
 })
+test('a generic zero-percent group is diagnostic only, not proof of a text or media meter', async (t) => {
+  const f = await pendingImage(t, {
+    url: 'https://editing.example.test/create',
+    name: 'sample.png',
+    before:
+      '<div role="group"><textarea aria-label="Caption">Private example</textarea><div role="progressbar" aria-valuenow="0" aria-valuemax="100"></div></div>',
+  })
+  const r = await f.cmd('receipt', { detail: 'attachments' })
+  const m = r.attachmentCheck.meter
+  assert.equal(m.boundary, 'group')
+  assert.equal(m.range, 'percent')
+  assert.equal(m.position, 'minimum')
+  assert.equal(m.nearby, 'text')
+  assert.equal(r.evidence.progress, 'unbound')
+  assert.equal(r.evidence.readyToSubmit, 'unknown')
+  assert.doesNotMatch(JSON.stringify(r), /Private example|sample\.png/)
+  assert.equal((await f.resume()).upload, 'unknown')
+  assert.deepEqual(f.events, ['change'])
+})
+
 test('contradictory, ambiguous, stale or editable visibility fields cannot establish a public record', async (t) => {
   await allVideoChecks(
     [

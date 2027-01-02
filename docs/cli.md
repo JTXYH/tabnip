@@ -145,7 +145,7 @@ JSON
 
 返回 `publication_receipt_missing` 时，原页还没有与本次操作匹配的提交回执。`public_row_missing` 表示已有回执，尚未核实公开状态。日期或分享链接本身不能证明已公开。
 
-`expect TASK --resume --from READ_TASK [SECONDS]` 从另一个已授权的只读任务核对结果。两个任务须在同一浏览器配置中运行，使用相同的协议、主机和有效端口，并保有原来的控制权。核对期间保留原编辑页和结果列表。
+`expect TASK --resume --from READ_TASK [SECONDS]` 从另一个已授权的只读任务核对结果。两个任务须在同一浏览器配置中运行，使用相同的协议、主机和有效端口，并保有原来的控制权。核对期间保留原编辑页和结果列表。结果任务须由不带 `--interact` 的 `start` 创建；启用了交互权限的任务会返回 `source_readonly_required`，即使只在它上面进行了导航也不能充当独立只读结果源。另启同源只读列表后复核，不重复原操作。
 
 - 核对单个附件时，原页须能把那次选择与一个新增素材明确关联。只读列表须在相同账号或工作区、相同草稿下显示该素材处理完成。指定了 `--expect` 时仍需满足原条件。启用这项核对后，缺少列表回执时不能改用原页提示结束核验。
 - 核对提交时，原页须有匹配回执，列表须显示同一条目公开。公开记录只说明列表中的可见性，无法证明匿名访客可以访问。
@@ -215,7 +215,7 @@ tabnip field TASK NEW_REF
 
 只有 `pixels: "match"` 表示预览与原图像素一致。即使像素相同，`status: "busy"` 仍表示传输或处理尚未核实。此时命令返回失败，保留原任务的上传状态。
 
-有选文件记录、进度未结束或无法确定唯一预览时，`attachments` 还会返回 `attachmentCheck`。其中 `scope` 和 `selection` 说明当前编辑区域和文件框变化，`conflict` 标出冲突位置。`meter` 和 `otherMeters` 合计最多列出八条有阻塞的进度信息，`blocked` 包含所有阻塞项，`activity` 说明活动提示的来源。只有文件名匹配的按钮而没有可读图片时，`namedControls` 和 `previews` 会分开计数。`playback` 和 `quotas` 分别统计能确认归属的播放进度和文字计数。`unbound` 表示仍无法确定归属。诊断只描述这次读取，不会解除上传保护。
+有选文件记录、进度未结束或无法确定唯一预览时，`attachments` 还会返回 `attachmentCheck`。其中 `scope` 和 `selection` 说明当前编辑区域和文件框变化，`conflict` 标出冲突位置。`meter` 和 `otherMeters` 合计最多列出八条有阻塞的进度信息，`blocked` 包含所有阻塞项，`activity` 说明活动提示的来源。只有文件名匹配的按钮而没有可读图片时，`namedControls` 和 `previews` 会分开计数。`playback` 和 `quotas` 分别统计能确认归属的播放进度和文字计数。`unbound` 表示仍无法确定归属。`range`、`position`、`boundary` 和 `nearby` 提供有界、非敏感的结构分类：百分比/数值范围、最小/部分/最大、明确附件/普通组/工具栏/编辑器边界，以及附近的文字/媒体类型。它们不会返回原始数值、正文、ID 或网址；普通组和零值不能证明其是文字计数或播放进度。诊断只描述这次读取，不会解除上传保护。
 
 ## 读取结果
 
@@ -249,6 +249,7 @@ tabnip field TASK NEW_REF
 | `resource_missing`、`resource_row_missing` | 缺少能绑定到本次选择的素材编号，或独立列表中尚未找到对应记录。 |
 | `resource_pending`、`resource_rejected` | 尚未连续核实处理完成，或独立记录明确显示失败。 |
 | `resource_conflict`、`source_changed` | 身份或结果冲突，或核对期间页面发生变化。请保留原任务核实。 |
+| `source_readonly_required` | 结果任务具有交互权限；另启同源只读列表后继续核验，不重复提交。 |
 | `attachment_mismatch` | 附件身份发生变化，或原选择与当前回执相互冲突。 |
 | `video_mismatch` | 视频文件名、编号或数量无法与原选择对应。 |
 | `pin_media_ambiguous`、`pin_preview_missing`、`pin_preview_unreadable` | 素材有歧义、未找到预览或只有控件而没有可解码的图片。 |

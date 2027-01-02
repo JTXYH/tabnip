@@ -3494,6 +3494,51 @@ export function execute(
       )
     )
   }
+  // These closed categories describe only the currently visible meter.
+  // They do not prove whether it is a transfer, quota or playback clock.
+  // A broad role=group may contain an entire composer, so distinguish it
+  // from a declared attachment boundary without exposing DOM attributes.
+  type MeterNeighbors = { text: HTMLElement[]; media: HTMLElement[] }
+  function meterDiagnostics(meter: HTMLElement, neighbors: MeterNeighbors) {
+    const native = meter.matches('progress')
+    const min = native ? '0' : (meter.getAttribute('aria-valuemin') ?? '0')
+    const max = meter.getAttribute(native ? 'max' : 'aria-valuemax') ?? (native ? '1' : null)
+    const now = meter.getAttribute(native ? 'value' : 'aria-valuenow')
+    const decimal = (v: string | null): v is string =>
+      v !== null && /^-?\d+(?:\.\d+)?$/u.test(v) && Number.isFinite(Number(v))
+    const valid = decimal(min) && decimal(max) && Number(max) > Number(min)
+    const position =
+      !valid || !decimal(now) || Number(now) < Number(min) || Number(now) > Number(max)
+        ? 'unspecified'
+        : Number(now) === Number(min)
+          ? 'minimum'
+          : Number(now) === Number(max)
+            ? 'maximum'
+            : 'partial'
+    const range =
+      max === null
+        ? 'absent'
+        : !valid
+          ? 'invalid'
+          : Number(min) === 0 && Number(max) === 100
+            ? 'percent'
+            : 'numeric'
+    const declared = closest(meter, attachmentGroups)
+    const bar = closest(meter, '[role="toolbar"]')
+    const group = closest(meter, '[role="group"]')
+    const boundary = declared ? 'declared_attachment' : group ? 'group' : bar ? 'toolbar' : 'editor'
+    const region = declared ?? group ?? bar
+    const nearbyControls = (nodes: HTMLElement[]) =>
+      nodes.some((node) => !region || inside(region, node))
+    const text = nearbyControls(neighbors.text)
+    const media = nearbyControls(neighbors.media)
+    return {
+      range,
+      position,
+      boundary,
+      nearby: text ? (media ? 'mixed' : 'text') : media ? 'media' : 'none',
+    } as Pick<NonNullable<AttachmentCheck['meter']>, 'range' | 'position' | 'boundary' | 'nearby'>
+  }
   function transferState(
     scoped: EditorQuery,
     messages: string[],
@@ -3506,6 +3551,7 @@ export function execute(
     // blocks completion but cannot establish that the file is transferring.
     let busy: Blocker | undefined
     let independent = 0
+    let neighbors: MeterNeighbors | undefined
     for (const meter of scoped(mediaMeters)) {
       if (check && shown(meter)) check.meters = (check.meters ?? 0) + 1
       if (baseline?.has(meter) || !transferMeter(meter)) continue
@@ -3554,6 +3600,17 @@ export function execute(
           history: !proof ? 'untracked' : proof.before.meters?.has(meter) ? 'prior' : 'new',
           label: transferWords.test(name) ? 'transfer' : name ? 'other' : 'none',
           value: current && end ? (current === end ? 'complete' : 'incomplete') : 'unspecified',
+          // A maximum of eight details will be reported; avoid extra
+          // scoped DOM work for the remaining blocked meters.
+          ...(!check.meter || (check.otherMeters?.length ?? 0) < 7
+            ? meterDiagnostics(
+                meter,
+                (neighbors ??= {
+                  text: scoped('textarea,input[type="text"],[role="textbox"],' + editor).filter(shown),
+                  media: scoped('video,audio,canvas,img,[data-asset-id],[data-file-id]').filter(shown),
+                }),
+              )
+            : {}),
         }
         // Keep the first blocker for existing readers. Bound the extra
         // detail even if a page has many recycled or nested progress bars.
