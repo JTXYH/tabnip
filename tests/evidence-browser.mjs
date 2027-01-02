@@ -3,8 +3,11 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { assertReservation } from './attachment-hold.mjs'
 
-export async function evidenceScenarios({ local, start, dir }) {
+export const restartEditor = 'https://evidence.example.test/workspaces/projects/restart-clip'
+
+export async function evidenceScenarios({ local, start, dir, worker }) {
   const results = []
   const origin = 'https://evidence.example.test/workspaces/projects/'
   const member = '<header data-active-account="test-owner">Test</header>'
@@ -244,19 +247,15 @@ export async function evidenceScenarios({ local, start, dir }) {
   }
   // A local-only hold needs the same independent result as an explicit
   // processing notice. An invalid caption keeps the form unavailable.
-  for (const which of ['clip', 'local-clip']) {
-    const url = origin + which + '-edit',
-      index = origin + which + '-library'
-    await local(
-      url,
-      member +
-        init +
-        '<form data-draft-id="media">' +
-        field +
-        '<textarea aria-label="Title" required></textarea>' +
-        actions +
-        '</form>' +
-        `<script>
+  const clipEditor =
+    member +
+    init +
+    '<form data-draft-id="media">' +
+    field +
+    '<textarea aria-label="Title" required></textarea>' +
+    actions +
+    '</form>' +
+    `<script>
        const pick=document.querySelector('input')
        pick.onchange=()=>{
         selections++
@@ -273,8 +272,12 @@ export async function evidenceScenarios({ local, start, dir }) {
         }
         player.src=URL.createObjectURL(data)
        }
-      </script>`,
-    )
+      </script>`
+  if (worker) await local(restartEditor, clipEditor)
+  for (const which of ['clip', 'local-clip']) {
+    const url = origin + which + '-edit',
+      index = origin + which + '-library'
+    await local(url, clipEditor)
     await local(
       index,
       member +
@@ -290,6 +293,15 @@ export async function evidenceScenarios({ local, start, dir }) {
       const alone = await edit.cli('expect', '--resume', '1')
       assert.equal(alone.upload, 'unknown', JSON.stringify(alone))
       assert.equal((await edit.cli('status')).upload, 'unknown')
+      if (worker) {
+        await assertReservation(worker, edit.task, true)
+        const mutable = await start(index, true)
+        const denied = await edit.cli('expect', '--resume', '--from', mutable.task, '1')
+        assert.equal(denied.code, 'stale', JSON.stringify(denied))
+        assert.deepEqual(denied.issues, ['source_readonly_required'])
+        await assertReservation(worker, edit.task, true)
+        await close(mutable, 0)
+      }
     }
     const separate = await start(index)
     const release = await measure(which + '-review', () =>
@@ -301,6 +313,12 @@ export async function evidenceScenarios({ local, start, dir }) {
     assert.equal(release.evidence.readyToSubmit, 'unknown')
     assert.equal(release.evidence.writeBlock, undefined)
     assert.equal((await edit.cli('status')).upload, undefined)
+    if (worker && which === 'local-clip') {
+      await assertReservation(worker, edit.task, false)
+      console.log(
+        'Stored hold survived an interactive source. Only a separate read-only result released it.',
+      )
+    }
     await close(separate, 0)
     await close(edit)
   }

@@ -18,3 +18,19 @@ export async function finishPending(cli) {
   assert.equal(closed.kept, false, JSON.stringify(closed))
   assert.equal(closed.unresolved, 'upload')
 }
+
+// Inspect only the test task's boolean guards. Never return the stored task.
+export async function assertReservation(worker, task, expected) {
+  const flags = await worker.evaluate(async (id) => {
+    const key = 'task:' + id
+    const value = (await chrome.storage.session.get(key))[key]
+    const pending = value?.pendingUpload
+    return [
+      value?.id === id,
+      !!pending,
+      pending?.localAttachment === true,
+      pending?.independentRequired === true,
+    ]
+  }, task)
+  assert.deepEqual(flags, [true, expected, expected, expected])
+}

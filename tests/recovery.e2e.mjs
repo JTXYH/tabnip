@@ -1,13 +1,13 @@
-import { assertHeldAttachment, finishPending } from './attachment-hold.mjs'
+import { assertHeldAttachment, assertReservation, finishPending } from './attachment-hold.mjs'
 // Use the paired CLI and the real extension. Only synthetic pages and files.
 import assert from 'node:assert/strict'
 import { cp, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { environment } from './native.mjs'
-import { disposableSession } from './disposable-session.mjs'
+import { disposableSession, restartTestWorker } from './disposable-session.mjs'
 import { popup } from './popup.mjs'
-import { muteNotifications } from './settings.mjs'
-import { evidenceScenarios, checkEvidence } from './evidence-browser.mjs'
+import { muteNotifications, waitForConnection } from './settings.mjs'
+import { evidenceScenarios, checkEvidence, restartEditor } from './evidence-browser.mjs'
 import { mediaSurfaces } from './media-surfaces.mjs'
 import { indicatorScenarios, bindingScenarios } from './indicator-browser.mjs'
 import { actionEditor } from './stability.mjs'
@@ -20,13 +20,14 @@ try {
   const ext = join(e.dir, 'extension')
   await cp(resolve('dist/extension'), ext, { recursive: true })
   ctx = await e.browser(ext)
-  const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker', { timeout: 8000 }))
+  let worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker', { timeout: 8000 }))
   await muteNotifications(worker)
   const id = new URL(worker.url()).host
   assert.equal((await e.cli(['install', id, '--link'])).linked, true)
   const exe = join(e.dir, '.local/bin/tabnip')
   const run = (args, data = '') => e.cli(args, data, exe)
-  const { daily, group, unchanged, firstRead } = await disposableSession(ctx, worker)
+  const origin = 'https://workbench.test:8443'
+  const { daily, group, unchanged, firstRead } = await disposableSession(ctx, worker, origin)
   const ui = await popup(ctx, worker, e.dir)
   await ui.open()
   await ui.until('!!document.getElementById("connect")')
@@ -34,6 +35,7 @@ try {
   await ui.until('!!document.getElementById("confirmPair")')
   await ui.click('confirmPair')
   await ui.until('document.body.dataset.phase==="idle"')
+  assert.equal((await run(['doctor'])).automatic, true)
   const local = (url, body) =>
     ctx.route(url, (route) =>
       route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8">' + body }),
@@ -49,7 +51,6 @@ try {
     assert.ok(page)
     return { cli, batch, task, page, observation }
   }
-  const origin = 'https://workbench.test:8443'
   const url = origin + '/edit'
   const gallery = 'https://gallery.test/preview'
   await local(
@@ -328,7 +329,7 @@ try {
   )
 
   await mediaSurfaces({ ctx, local, start, dir: e.dir })
-  checkEvidence(await evidenceScenarios({ local, start, dir: e.dir }))
+  checkEvidence(await evidenceScenarios({ local, start, dir: e.dir, worker }))
   // One real file selection per disposable page. Nothing leaves the synthetic
   // editor. A second, independent progressbar stays in the toolbar throughout.
   const clip = resolve('tests/fixtures/portrait.webm')
@@ -593,7 +594,43 @@ try {
         ' ID passed. Modal preserved.',
     )
   }
-  await unchanged()
+  // Stop only the test extension's worker. This loses its in-memory Driver
+  // and native connection, while preserving the profile's session storage.
+  const held = await start(restartEditor, true)
+  const originalPicker = held.observation.page.controls.find((c) => c.role === 'file')
+  assertHeldAttachment(await held.cli('upload', originalPicker.ref, 'before-restart', clip))
+  await assertReservation(worker, held.task, true)
+  worker = await restartTestWorker(ctx, worker)
+  await muteNotifications(worker)
+  await waitForConnection(e)
+  const recovered = await held.cli('status')
+  assert.equal(recovered.state, 'paused', JSON.stringify(recovered))
+  assert.equal(recovered.upload, 'unknown')
+  await assertReservation(worker, held.task, true)
+
+  // Return control through the actual popup. Neither a new control round
+  // nor a previously observed ready message counts as a processing receipt.
+  const controls = await popup(ctx, worker, e.dir)
+  await controls.open(undefined, true)
+  await controls.until('!!document.querySelector("[data-op=take]:enabled")')
+  await controls.click('take', held.task)
+  for (let n = 0; n < 50 && (await held.cli('status')).state !== 'human'; n++)
+    await held.page.waitForTimeout(50)
+  assert.equal((await held.cli('status')).state, 'human')
+  await controls.open(undefined, true)
+  await controls.until('!!document.querySelector("[data-op=give]:enabled")')
+  const resume = held.cli('wait', '15')
+  await controls.click('give', held.task)
+  assert.equal((await resume).state, 'running')
+  assert.equal((await held.cli('expect', '--resume', '1')).upload, 'unknown')
+  const send = (await held.cli('refs', 'Publish')).controls.find((c) => c.label === 'Publish')
+  assert.equal((await held.cli('click', send.ref, 'forbidden')).code, 'unknown')
+  await assertReservation(worker, held.task, true)
+  assert.deepEqual(await held.page.evaluate(() => [selections, posts]), [1, 0])
+  await finishPending(held.cli)
+  console.log('Worker restart and handoff preserved the hold. One selection and zero submissions.')
+
+  await unchanged(worker)
   assert.equal((await run(['doctor'])).taskCount, 0)
   assert.deepEqual(await groups(), [group])
   console.log('Original tab, group and unsaved value preserved after all recovery cases.')

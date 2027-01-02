@@ -50,7 +50,8 @@ try {
   assert.equal((await e.cli(['install', id, '--link'])).linked, true)
   const exe = join(e.dir, '.local/bin/tabnip')
   const cli = (args, data = '') => e.cli(args, data, exe)
-  const { unchanged, firstRead } = await disposableSession(ctx, worker)
+  const base = 'https://parallel.test/'
+  const { unchanged, firstRead } = await disposableSession(ctx, worker, base)
   const ui = await popup(ctx, worker, e.dir)
   await ui.open()
   await ui.until('!!document.getElementById("connect")')
@@ -59,7 +60,6 @@ try {
   await ui.click('confirmPair')
   await ui.until('document.body.dataset.phase==="idle"')
   assert.equal((await cli(['doctor'])).automatic, true)
-  const base = 'https://parallel.test/'
   const tabs = {}
   await ctx.route(base + '**', (route) => {
     const name = route.request().url().slice(base.length)
