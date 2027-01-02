@@ -51,6 +51,7 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
         prepareUpload?: PrepareUpload
       }
     >
+    readObserver?: MutationObserver
     transfer?: Transfer
   }
   const world = globalThis as typeof globalThis & { __tabnipView?: View }
@@ -139,6 +140,7 @@ export async function executeUpload(input: PageInput): Promise<PageOutput> {
     return { ok: true }
   }
   if (state.current || !state.files.length) return stale
+  cache.readObserver?.disconnect()
   delete world.__tabnipView
   const list = new DataTransfer()
   for (const file of state.files) list.items.add(file)

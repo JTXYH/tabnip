@@ -112,6 +112,37 @@ fn valid_meter(v: &Value) -> bool {
         )
 }
 
+fn valid_indicator(v: &Value) -> bool {
+    v.as_object().is_some_and(|m| m.len() == 5)
+        && matches!(
+            v["scope"].as_str(),
+            Some("attachment" | "group" | "toolbar" | "editor")
+        )
+        && matches!(v["history"].as_str(), Some("prior" | "new" | "untracked"))
+        && matches!(
+            (
+                v["owner"].as_str(),
+                v["basis"].as_str(),
+                v["confidence"].as_str()
+            ),
+            (
+                Some("text"),
+                Some("unit" | "field" | "remaining"),
+                Some("supported" | "hint" | "conflict")
+            ) | (Some("playback"), Some("clock"), Some("supported"))
+                | (
+                    Some("transfer"),
+                    Some("transfer"),
+                    Some("hint" | "conflict")
+                )
+                | (
+                    Some("unknown"),
+                    Some("none" | "range"),
+                    Some("unknown" | "conflict")
+                )
+        )
+}
+
 // The page supplies only counts and fixed observation states. These fields
 // describe a read, never a new source of attachment or upload authority.
 fn valid_attachment_check(value: &Value) -> bool {
@@ -144,6 +175,13 @@ fn valid_attachment_check(value: &Value) -> bool {
         ),
         "activity" => matches!(v.as_str(), Some("file" | "notice" | "label" | "text")),
         "meter" => valid_meter(v),
+        "indicators" => v.as_array().is_some_and(|samples| {
+            !samples.is_empty() && samples.len() <= 8 && samples.iter().all(valid_indicator)
+        }),
+        "draftControl" => matches!(
+            v.as_str(),
+            Some("candidate" | "continuous" | "changed" | "ambiguous")
+        ),
         "otherMeters" => {
             fields.contains_key("meter")
                 && v.as_array().is_some_and(|more| {
@@ -1167,6 +1205,39 @@ mod tests {
         check("receipt", "t", &args, &mut valid, 0).unwrap();
         assert_eq!(valid["ok"], true);
         assert_eq!(valid["upload"], "unknown");
+    }
+
+    #[test]
+    fn indicator_reports_accept_only_structural_observations() {
+        let indicator = json!({"owner":"text","basis":"unit","scope":"group","confidence":"supported","history":"prior"});
+        let meter = json!({"type":"value","location":"editor","history":"prior","label":"none","value":"incomplete","position":"partial","boundary":"group","range":"numeric","nearby":"text"});
+        let report = json!({"scope":"selection","draftControl":"continuous","meter":meter, "indicators":[indicator.clone()]});
+        assert!(valid_attachment_check(&report));
+        for (field, invalid) in [
+            ("owner", "url"),
+            ("basis", "unknown"),
+            ("confidence", "approved"),
+            ("value", "raw"),
+            ("scope", "page"),
+            ("history", "past"),
+        ] {
+            let mut bad = report.clone();
+            bad["indicators"][0][field] = json!(invalid);
+            assert!(!valid_attachment_check(&bad), "{field}");
+        }
+        for key in ["nearby", "boundary", "position", "range", "value", "text"] {
+            let mut bad = report.clone();
+            bad["meter"][key] = json!("unexpected");
+            assert!(!valid_attachment_check(&bad), "{key}");
+        }
+        let mut bad = report.clone();
+        bad["draftControl"] = json!("identifier");
+        assert!(!valid_attachment_check(&bad));
+        for samples in [vec![], vec![indicator; 9]] {
+            let mut bad = report.clone();
+            bad["indicators"] = json!(samples);
+            assert!(!valid_attachment_check(&bad));
+        }
     }
 
     #[test]

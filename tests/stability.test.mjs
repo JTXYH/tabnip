@@ -4659,3 +4659,139 @@ test('a verified local attachment never grants a second write or ends recovery',
   assert.equal((await f.cmd('finish')).kept, true)
   assert.deepEqual(f.events, ['input', 'change'])
 })
+
+test('a replaced text control can be read once inside its original labelled draft, never reused for writes', async (t) => {
+  for (const mode of [
+    'remount',
+    'passive',
+    'duplicate',
+    'draft',
+    'account',
+    'round-trip',
+    'label',
+    'active',
+    'unbound',
+    'foreign',
+  ]) {
+    const f = await harness(
+      t,
+      '<header data-active-account="owner">owner</header><main data-draft-id="draft-A"><label for="memo">Caption</label><textarea id="memo">old value</textarea></main>',
+    )
+    const read = await f.cmd('read', { offset: 0 })
+    const ref = read.page.controls.find((c) => c.role === 'textbox').ref
+    const old = f.doc.querySelector('textarea'),
+      replacement = old.cloneNode(true)
+    replacement.value = 'new value'
+    old.replaceWith(replacement)
+    const main = f.doc.querySelector('main'),
+      owner = f.doc.querySelector('header')
+    if (mode === 'passive' || mode === 'active') {
+      const wrapper = f.doc.createElement('div')
+      wrapper.setAttribute('role', 'dialog')
+      wrapper.setAttribute('aria-modal', String(mode === 'active'))
+      replacement.replaceWith(wrapper)
+      wrapper.append(replacement)
+    }
+    if (mode === 'duplicate')
+      main.insertAdjacentHTML('beforeend', '<textarea aria-label="Other"></textarea>')
+    if (mode === 'draft') main.dataset.draftId = 'draft-B'
+    if (mode === 'account' || mode === 'round-trip') owner.dataset.activeAccount = 'second'
+    if (mode === 'round-trip') owner.dataset.activeAccount = 'owner'
+    if (mode === 'label')
+      main.querySelector('label').replaceWith(main.querySelector('label').cloneNode(true))
+    if (mode === 'unbound') replacement.removeAttribute('id')
+    if (mode === 'foreign') f.doc.body.append(replacement)
+    const got = await f.cmd('receipt', { detail: 'field', ref })
+    const ok = mode === 'remount' || mode === 'passive'
+    if (ok)
+      assert.deepEqual(got.field, { status: 'value', value: 'new value' }, mode + JSON.stringify(got))
+    else {
+      assert.equal(got.code, 'stale', mode + JSON.stringify(got))
+      assert.equal(got.field, undefined)
+    }
+    if (ok) replacement.replaceWith(old)
+    const action = await f.cmd('fill', { ref, value: 'forbidden', action: 'write' })
+    assert.equal(action.ok, false, mode + JSON.stringify(action))
+    assert.equal(old.value, 'old value')
+    assert.equal(replacement.value, 'new value')
+  }
+})
+
+test('linked draft checkbox IDs remain opaque UI handles, separate from media and submission keys', async (t) => {
+  const original = 'pick-9007199254740992',
+    adjacent = 'pick-9007199254740993'
+  const f = await harness(
+    t,
+    '<header data-active-account="owner">owner</header><main role="dialog"><ul><li><input type="checkbox" id="' +
+      original +
+      '"><label for="' +
+      original +
+      '">Choose draft</label><button id="open" aria-controls="sheet" aria-current="true">Edit</button></li></ul><section id="sheet" aria-labelledby="open" data-draft-id="paper"><input type="file" aria-label="Clip"><textarea aria-label="Caption"></textarea></section></main>',
+  )
+  const picker = f.doc.querySelector('[type=file]')
+  let selections = 0
+  picker.onchange = () => {
+    selections++
+    picker.files = []
+  }
+  const ref = (await f.cmd('read', { offset: 0 })).page.controls.find((c) => c.role === 'file').ref
+  const first = await f.cmd('upload', {
+    action: 'choose',
+    ref,
+    chunk: {
+      sequence: 0,
+      last: true,
+      file: { name: 'sample.mp4', modified: 1234, size: 2 },
+      data: 'AQI=',
+    },
+  })
+  assert.equal(first.upload, 'unknown', JSON.stringify(first))
+  async function check(state) {
+    const r = await f.cmd('receipt', { detail: 'attachments' })
+    assert.equal(r.attachmentCheck?.draftControl, state, JSON.stringify(r))
+    assert.equal(r.upload, 'unknown')
+    assert.doesNotMatch(JSON.stringify([r, f.saved()]), /pick-900719925474099/)
+    assert.equal(selections, 1)
+  }
+  await check('continuous')
+  const label = f.doc.querySelector('label')
+  label.textContent = 'Title changed'
+  await check('continuous')
+  f.doc.querySelector('[type=checkbox]').id = adjacent
+  label.htmlFor = adjacent
+  await check('changed')
+  f.doc
+    .querySelector('li')
+    .insertAdjacentHTML('afterend', '<li><span id="' + adjacent + '">Different item</span></li>')
+  await check('ambiguous')
+})
+
+test('text counts are passive observations even with an unchanged explicit character unit', async (t) => {
+  const f = await pendingClip(t, 'https://write.example.test/compose', {
+    owner: '<header data-active-account="owner">owner</header>',
+    consumed: true,
+    caption: 'small',
+    limit: 19,
+    before:
+      '<div role="group"><div role="progressbar" aria-label="5 of 19 characters" aria-valuenow="5" aria-valuemax="19"></div></div>',
+  })
+  attachPreview(f)
+  f.draft.insertAdjacentHTML('beforeend', readyLine)
+  const inspect = async () => await f.cmd('receipt', { detail: 'attachments' })
+  const peek = await inspect()
+  assert.deepEqual(
+    peek.attachmentCheck?.indicators,
+    [{ owner: 'text', basis: 'unit', scope: 'group', confidence: 'supported', history: 'prior' }],
+    JSON.stringify(peek),
+  )
+  assert.equal(peek.upload, 'unknown')
+  const meter = f.draft.querySelector('[role=progressbar]')
+  meter.setAttribute('aria-valuenow', '2')
+  assert.equal((await inspect()).attachmentCheck.indicators[0].confidence, 'conflict')
+  meter.setAttribute('aria-label', 'Uploading file')
+  assert.equal((await inspect()).attachmentCheck.indicators[0].owner, 'transfer')
+  f.doc.querySelector('header').dataset.activeAccount = 'other'
+  assert.equal((await inspect()).attachmentCheck?.indicators, undefined)
+  assert.equal((await f.cmd('status')).upload, 'unknown')
+  assert.deepEqual(f.events, ['input', 'change'])
+})

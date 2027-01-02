@@ -236,7 +236,9 @@ export async function evidenceScenarios({ local, start, dir }) {
     await select(page, mode, cover, 'Processed')
     assert.deepEqual(await page.page.evaluate(() => window.replies), [200, 200, 200])
     const separate = await start(resultsPage)
-    await measure(mode + '-review', () => page.cli('expect', '--resume', '--from', separate.task, '1'))
+    await measure(mode + '-review', () =>
+      page.cli('expect', '--resume', '--from', separate.task, mode === 'joined' ? '6' : '3'),
+    )
     await close(separate, 0)
     await close(page)
   }
@@ -282,7 +284,7 @@ export async function evidenceScenarios({ local, start, dir }) {
     const edit = await start(url, true)
     await select(edit, 'clip', clip, 'Processing complete')
     const separate = await start(index)
-    await measure('clip-review', () => edit.cli('expect', '--resume', '--from', separate.task, '2'))
+    await measure('clip-review', () => edit.cli('expect', '--resume', '--from', separate.task, '5'))
     await close(separate, 0)
     await close(edit)
   }
@@ -348,7 +350,8 @@ export function checkEvidence(results) {
   assert.equal(seen['clip-review'].evidence.readyToSubmit, 'unknown')
   for (const mode of ['joined', 'rejected', 'different']) {
     assert.equal(seen[mode].upload, 'unknown', mode)
-    assert.equal(seen[mode + '-review'].evidence.transport, 'unknown', mode)
+    const review = seen[mode + '-review']
+    assert.equal(review.evidence?.transport, 'unknown', JSON.stringify(review))
   }
   assert.equal(seen['joined-review'].outcome, 'uploaded', JSON.stringify(seen['joined-review']))
   assert.equal(seen['joined-review'].evidence.representation, 'exact_pixels')
