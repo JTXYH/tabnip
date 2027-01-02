@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { Script } from 'node:vm'
 import { Driver } from '../dist/extension/driver.js'
+import { protocolLimits } from '../dist/extension/limits.js'
 import { execute } from '../dist/extension/page.js'
 import { random } from '../dist/extension/protocol.js'
 
@@ -988,7 +989,12 @@ test('keydown chips in a separate list are verified once per tag for comma and E
     }
     const parts = ['mirror soles', 'snackturn', 'puzzlegame']
     const fill = (value) =>
-      run('fill', { ref: run().page.controls[0].ref, value, commit, deadline: Date.now() + 150 })
+      run('fill', {
+        ref: run().page.controls[0].ref,
+        value,
+        commit,
+        deadline: Date.now() + protocolLimits.injectionMs,
+      })
     if (commit === 'enter') {
       const single = await fill('mirror soles')
       assert.deepEqual(Array.from(single.committed), ['mirror soles'])
@@ -1035,7 +1041,7 @@ test('partial receipts separate skipped, attempted and untouched tags, including
       ref: run().page.controls[0].ref,
       value: 'mirror soles,snackturn,existing,puzzlegame,',
       commit: 'comma',
-      deadline: Date.now() + 250,
+      deadline: Date.now() + protocolLimits.injectionMs,
     })
   const partial = await fill()
   assert.equal(partial.code, 'unconfirmed')

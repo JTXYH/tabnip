@@ -2014,23 +2014,25 @@ test('only the original empty modal wrapper may resolve to its selected child di
 })
 
 test('a selected dialog cannot inherit an attachment, receipt or replacement picker from behind it', async (t) => {
-  await allVideoChecks(
-    [
-      'own',
-      'covered',
-      'different dialog',
-      'conflicting id',
-      'second file',
-      'same name twice',
-      'different pixels',
-      'missing control',
-      'background receipt',
-      'lost identity',
-      'changed picker',
-      'busy',
-      'late picker',
-      'another draft',
-    ].map(async (mode) => {
+  // Each fixture has its own document, driver and one-second read budget.
+  // Run separately so unrelated jsdom work cannot exhaust that budget.
+  for (const mode of [
+    'own',
+    'covered',
+    'different dialog',
+    'conflicting id',
+    'second file',
+    'same name twice',
+    'different pixels',
+    'missing control',
+    'background receipt',
+    'lost identity',
+    'changed picker',
+    'busy',
+    'late picker',
+    'another draft',
+  ]) {
+    await t.test(mode, async (t) => {
       const f = await pendingImage(t, {
         name: 'sample.png',
         url: 'https://editor.test/new',
@@ -2075,8 +2077,8 @@ test('a selected dialog cannot inherit an attachment, receipt or replacement pic
       }
       assert.deepEqual(f.events, ['change'], mode)
       assert.doesNotMatch(JSON.stringify(f.saved()), /attachmentCheck|sample\.png|original-draft/)
-    }),
-  )
+    })
+  }
 })
 
 test('a visible editing dialog never borrows the attachment from the draft behind it', async (t) => {
@@ -2295,52 +2297,62 @@ test('a separate attachment group cannot lend a completion, controls or a decode
 })
 
 test('stable observations bind the actual media, owner, group and resource even for identical pixels', async (t) => {
-  await Promise.all(
-    ['same', 'node', 'src', 'group', 'asset', 'draft', 'account', 'document', 'active meter'].map(
-      async (mode) => {
-        const f = await pendingImage(t, {
-          name: 'sample.png',
-          url: 'https://writing.example.test/editor',
-        })
-        const { img, group } = namedAttachment(f, namedActions)
-        group.setAttribute('data-asset-id', 'first')
-        f.notice.textContent = 'Image upload complete'
-        const execute = f.pages.execute
-        let reads = 0
-        f.pages.execute = async (...args) => {
-          const result = await execute(...args)
-          if (result.verified === 'uploaded' && ++reads === 1) {
-            if (mode === 'node') {
-              group.remove()
-              namedAttachment(f, namedActions)
-            }
-            if (mode === 'src') img.src = 'blob:https://writing.example.test/changed'
-            if (mode === 'asset') group.setAttribute('data-asset-id', 'second')
-            if (mode === 'group') {
-              const replacement = group.cloneNode(false)
-              replacement.append(...group.childNodes)
-              group.replaceWith(replacement)
-            }
-            if (mode === 'draft') f.root.dataset.draftId = 'other'
-            if (mode === 'account') f.root.dataset.currentAccount = 'another'
-            if (mode === 'document') f.replaceDocument()
-            if (mode === 'active meter') f.root.insertAdjacentHTML('beforeend', '<progress></progress>')
+  // These independent fixtures exercise the same deadline and observation
+  // sequence; overlapping their jsdom readers only introduces CPU contention.
+  for (const mode of [
+    'same',
+    'node',
+    'src',
+    'group',
+    'asset',
+    'draft',
+    'account',
+    'document',
+    'active meter',
+  ]) {
+    await t.test(mode, async (t) => {
+      const f = await pendingImage(t, {
+        name: 'sample.png',
+        url: 'https://writing.example.test/editor',
+      })
+      const { img, group } = namedAttachment(f, namedActions)
+      group.setAttribute('data-asset-id', 'first')
+      f.notice.textContent = 'Image upload complete'
+      const execute = f.pages.execute
+      let reads = 0
+      f.pages.execute = async (...args) => {
+        const result = await execute(...args)
+        if (result.verified === 'uploaded' && ++reads === 1) {
+          if (mode === 'node') {
+            group.remove()
+            namedAttachment(f, namedActions)
           }
-          return result
+          if (mode === 'src') img.src = 'blob:https://writing.example.test/changed'
+          if (mode === 'asset') group.setAttribute('data-asset-id', 'second')
+          if (mode === 'group') {
+            const replacement = group.cloneNode(false)
+            replacement.append(...group.childNodes)
+            group.replaceWith(replacement)
+          }
+          if (mode === 'draft') f.root.dataset.draftId = 'other'
+          if (mode === 'account') f.root.dataset.currentAccount = 'another'
+          if (mode === 'document') f.replaceDocument()
+          if (mode === 'active meter') f.root.insertAdjacentHTML('beforeend', '<progress></progress>')
         }
-        const observed = await f.cmd('expect', { resume: true, seconds: 1 }, true)
-        if (mode === 'same') {
-          assert.equal(observed.outcome, 'uploaded', JSON.stringify(observed))
-          assert.equal(reads, 2)
-        } else {
-          assert.ok(reads >= 1, mode)
-          assert.equal(observed.upload, 'unknown', mode + JSON.stringify(observed))
-          assert.equal((await f.cmd('finish')).kept, true)
-        }
-        assert.deepEqual(f.events, ['change'])
-      },
-    ),
-  )
+        return result
+      }
+      const observed = await f.cmd('expect', { resume: true, seconds: 1 }, true)
+      if (mode === 'same') {
+        assert.equal(observed.outcome, 'uploaded', JSON.stringify(observed))
+        assert.equal(reads, 2)
+      } else {
+        assert.ok(reads >= 1, mode)
+        assert.equal(observed.upload, 'unknown', mode + JSON.stringify(observed))
+        assert.equal((await f.cmd('finish')).kept, true)
+      }
+      assert.deepEqual(f.events, ['change'])
+    })
+  }
 })
 
 test('an identified image cannot turn into a notice-only upload on the next observation', async (t) => {

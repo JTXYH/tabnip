@@ -12,6 +12,7 @@ import {
   mkdir,
   lstat,
   utimes,
+  unlink,
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
@@ -512,6 +513,33 @@ test('one-time pairing, file modes, restricted client and conservative uninstall
   assert.equal(String(await readFile(user)), 'keep me')
   assert.deepEqual(await readdir(e.root), ['unrelated.txt'])
   await assert.rejects(stat(e.manifest))
+})
+
+test('a failed uninstall preserves every pairing when an active host loses its socket', async (t) => {
+  const e = await paired(t)
+  await e.stop()
+  const active = await e.start()
+  assert.equal((await active.receive()).paired, false)
+  active.confirm()
+  assert.equal((await active.receive()).event, 'paired')
+  const before = await readFile(e.manifest)
+  const credentials = []
+  for (const p of [e.profile, active.profile]) {
+    const key = join(e.root, p + '.key')
+    const grant = join(e.root, p + '.' + hex(6) + '.task')
+    await writeFile(grant, hex(32), { mode: 0o600, flag: 'wx' })
+    for (const file of [key, grant]) credentials.push([file, await readFile(file)])
+  }
+  // The native process is running but discovery can no longer see its socket.
+  await unlink(join(e.root, active.profile + '.sock'))
+  assert.deepEqual((await e.cli(['profiles'])).profiles, [])
+  assert.equal((await e.cli(['uninstall'])).code, 'busy')
+  assert.deepEqual(await readFile(e.manifest), before)
+  for (const [file, contents] of credentials) assert.deepEqual(await readFile(file), contents)
+  assert.equal((await e.cli(['installation'])).installed, true)
+  await active.stop()
+  assert.ok((await e.cli(['uninstall'])).ok)
+  for (const [file] of credentials) await assert.rejects(lstat(file), { code: 'ENOENT' })
 })
 
 test('the app can install, inspect, update and remove only its own CLI link', async (t) => {

@@ -3,8 +3,7 @@ import { safeAgentName } from './driver.js'
 import { hostname } from './sites.js'
 import { random, type ArchiveRow, type RecordedStep, type Step, type Task } from './protocol.js'
 
-export const maxRows = defaults.historyRows
-export const maxSteps = defaults.historySteps
+const cleanupRetryMs = 30_000
 const kinds = new Set<Step>([
   'open',
   'click',
@@ -122,7 +121,7 @@ export class ActivityHistory {
     this.entries = decoded.sort((a, b) => b.ended - a.ended)
     this.schedule()
     if (raw !== undefined && (!Array.isArray(raw) || rewritten || raw.length !== decoded.length))
-      void this.enqueue(() => this.store(this.entries, this.days))
+      void this.enqueue(() => this.prune(true))
   }
 
   get rows(): ArchiveRow[] {
@@ -208,21 +207,41 @@ export class ActivityHistory {
 
   // MV3 may sleep past a timer. Startup also prunes, and readers check age
   // synchronously so sleeping past a deadline never exposes expired entries.
-  private schedule() {
+  private schedule(retry = false) {
     clearTimeout(this.expiry)
+    this.expiry = undefined
     const oldest = this.entries.at(-1)
-    if (!oldest) return
-    const wait = Math.max(1, oldest.ended + this.days * day - Date.now())
-    this.expiry = setTimeout(
+    const wait = retry
+      ? cleanupRetryMs
+      : oldest && Math.max(1, oldest.ended + this.days * day - Date.now())
+    if (wait === undefined) return
+    const timer = setTimeout(
       () => {
         void this.enqueue(async () => {
-          const next = this.entries.filter((r) => r.ended > Date.now() - this.days * day)
-          if (next.length === this.entries.length) return this.schedule()
-          await this.store(next, this.days)
+          // A successful privacy edit may have cleared the timer after it
+          // already queued this work. Never revive the superseded cleanup.
+          if (this.expiry !== timer) return
+          this.expiry = undefined
+          await this.prune(retry)
         })
       },
       Math.min(wait, timerMax),
     )
+    this.expiry = timer
+  }
+
+  private async prune(force = false) {
+    const next = this.entries.filter((r) => r.ended > Date.now() - this.days * day)
+    if (!force && next.length === this.entries.length) return this.schedule()
+    try {
+      await this.store(next, this.days)
+    } catch (error) {
+      // A rejected storage write did not remove the expired rows from disk.
+      // Retry only cleanup, from the latest state (including an empty list).
+      // A low-frequency timer avoids a busy loop on an expired oldest row.
+      this.schedule(true)
+      throw error
+    }
   }
 
   private async store(

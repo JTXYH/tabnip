@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { defaults, limits, readLimits, validLimit } from '../dist/extension/limits.js'
-import { ActivityHistory, maxRows, maxSteps } from '../dist/extension/history.js'
+import { ActivityHistory } from '../dist/extension/history.js'
 import { DashboardFeed, primaryAction } from '../dist/extension/dashboard-feed.js'
 
 function fixture(t) {
@@ -35,7 +35,7 @@ test('activity is memory-only until completion, bounded and reconstructed from a
   log.record(a, 'private-input')
   log.record(b, 'open')
   assert.equal(log.current(a).count, 4096)
-  assert.equal(log.current(a).steps.length, maxSteps)
+  assert.equal(log.current(a).steps.length, defaults.historySteps)
   assert.equal(writes.length, 0)
   assert.deepEqual(log.rows, [])
   log.finish(a)
@@ -51,7 +51,7 @@ test('activity is memory-only until completion, bounded and reconstructed from a
   assert.equal(first.name, 'Check prices')
   assert.equal(latest.name, '123456789')
   assert.ok(!('steps' in first))
-  assert.equal(log.lookup(first.key).length, maxSteps)
+  assert.equal(log.lookup(first.key).length, defaults.historySteps)
   assert.doesNotMatch(
     JSON.stringify(writes),
     /0123456789ab|aaaaaaa|private|chrome-extension|https:|9000|summary|title|grant|actions/,
@@ -82,13 +82,13 @@ test('uncertain closes retain only a valid operation category across reload and 
 
 test('the row cap evicts oldest tasks and retention cannot resurrect cleared events', async (t) => {
   const { log } = fixture(t)
-  for (let i = 0; i < maxRows + 3; i++) {
+  for (let i = 0; i < defaults.historyRows + 3; i++) {
     const entry = task('Group ' + i)
     log.record(entry, 'open')
     log.finish(entry)
   }
   await setImmediate()
-  assert.equal(log.rows.length, maxRows)
+  assert.equal(log.rows.length, defaults.historyRows)
   assert.equal(log.rows.at(-1).name, 'Group 3')
   const current = task()
   log.record(current, 'fill')
@@ -160,6 +160,153 @@ test('a failed history write is isolated, reported and recoverable', async (t) =
   await history.configure(0, true)
   assert.equal(history.problem, false)
   assert.equal(history.days, 0)
+})
+
+test('expired history retries transient storage cleanup at bounded intervals without exposing the rows', async (t) => {
+  const now = Date.now()
+  const day = 86_400_000
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const row = {
+    key: 'ffeeddccbbaa1234',
+    domain: 'shop.test',
+    ended: now - day + 10,
+    count: 1,
+    steps: [[now - day + 9, 'open']],
+  }
+  let disk = [row]
+  let writes = 0
+  let fail = true
+  const log = new ActivityHistory(
+    async (data) => {
+      writes++
+      if (fail) throw Error('storage busy')
+      disk = structuredClone(data.activityHistory)
+    },
+    () => {},
+  )
+  const tick = async (ms) => {
+    t.mock.timers.tick(ms)
+    await setImmediate()
+  }
+  log.restore(1, disk)
+  await tick(10)
+  assert.equal(log.problem, true)
+  assert.deepEqual(log.rows, [])
+  assert.equal(log.lookup(row.key), undefined)
+  assert.equal(disk.length, 1)
+  assert.equal(writes, 1)
+  // Do not spin on an already expired oldest entry. Even repeated failures
+  // retain the error and never expose or save an expired row.
+  for (const n of [2, 3]) {
+    await tick(29_999)
+    assert.equal(writes, n - 1)
+    await tick(1)
+    assert.equal(writes, n)
+    assert.equal(log.problem, true)
+    assert.deepEqual(log.rows, [])
+    assert.equal(disk.length, 1)
+  }
+  fail = false
+  await tick(30_000)
+  assert.equal(writes, 4)
+  assert.deepEqual(disk, [])
+  assert.equal(log.problem, false)
+  await tick(day)
+  assert.equal(writes, 4)
+})
+
+test('startup history cleanup retries even if all expired rows are absent from memory', async (t) => {
+  const now = Date.now()
+  const day = 86_400_000
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  let disk = [
+    {
+      key: 'ffeeddccbbaa1234',
+      domain: 'shop.test',
+      ended: now - day,
+      count: 1,
+      steps: [[now - day - 1, 'open']],
+    },
+  ]
+  let writes = 0
+  let fail = true
+  const log = new ActivityHistory(
+    async (data) => {
+      writes++
+      if (fail) throw Error('storage busy')
+      disk = structuredClone(data.activityHistory)
+    },
+    () => {},
+  )
+  log.restore(1, disk)
+  await setImmediate()
+  assert.deepEqual(log.rows, [])
+  assert.equal(disk.length, 1)
+  assert.equal(log.problem, true)
+  fail = false
+  t.mock.timers.tick(30_000)
+  await setImmediate()
+  assert.equal(writes, 2)
+  assert.deepEqual(disk, [])
+  assert.equal(log.problem, false)
+  t.mock.timers.tick(day)
+  await setImmediate()
+  assert.equal(writes, 2)
+})
+
+test('successful clear or retention change cancels a queued history cleanup retry without reviving records', async (t) => {
+  const now = Date.now()
+  const day = 86_400_000
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  for (const clear of [true, false]) {
+    let disk = [
+      {
+        key: 'ffeeddccbbaa1234',
+        domain: 'shop.test',
+        ended: now - day,
+        count: 1,
+        steps: [[now - day - 1, 'open']],
+      },
+    ]
+    let writes = 0
+    let fail = true
+    let finishSave
+    let held = false
+    const log = new ActivityHistory(
+      async (data) => {
+        writes++
+        if (fail) throw Error('storage busy')
+        if (held)
+          await new Promise((resolve) => {
+            finishSave = resolve
+          })
+        disk = structuredClone(data.activityHistory)
+      },
+      () => {},
+    )
+    log.restore(1, disk)
+    await setImmediate()
+    assert.equal(log.problem, true)
+    assert.equal(writes, 1)
+    fail = false
+    // The retry may already be queued behind a slow privacy edit. That
+    // edit must take precedence, including its retention setting.
+    held = true
+    const changed = log.configure(clear ? 1 : 7, clear)
+    await setImmediate()
+    assert.equal(writes, 2)
+    t.mock.timers.tick(30_000)
+    await setImmediate()
+    held = false
+    finishSave()
+    await changed
+    await setImmediate()
+    assert.equal(writes, 2)
+    assert.equal(log.days, clear ? 1 : 7)
+    assert.deepEqual(log.rows, [])
+    assert.deepEqual(disk, [])
+    assert.equal(log.problem, false)
+  }
 })
 
 test('hidden dashboards have no timer, a burst sends one update, ownership bypasses the delay', (t) => {

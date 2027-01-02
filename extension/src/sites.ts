@@ -63,17 +63,6 @@ export class Sites {
     })
   }
 
-  async edit(site: string, add: boolean) {
-    if (!site || hostname(site) !== site) throw new Error('Invalid domain')
-    await this.enqueue(async () => {
-      const next = new Set(this.domains)
-      if (add) next.add(site)
-      else next.delete(site)
-      if (next.size === this.domains.length) return
-      await this.save(next)
-    })
-  }
-
   async replace(domains: readonly string[]) {
     if (!Array.isArray(domains) || domains.some((d) => !d || hostname(d) !== d))
       throw Error('invalidSite')

@@ -73,14 +73,14 @@ test('blocked domains include all subdomains, excluding similar names and person
   assert.deepEqual(rule.condition.requestDomains, ['restricted.test'])
   assert.ok(rule.condition.resourceTypes.includes('main_frame'))
   assert.equal(rule.action.type, 'block')
-  await sites.edit('example.net', true)
+  await sites.replace(['restricted.test', 'example.net'])
   assert.deepEqual(local.blocked, ['example.net', 'restricted.test'])
   assert.deepEqual(calls.at(-1).addRules[0].condition.tabIds, [23])
-  await sites.edit('restricted.test', false)
+  await sites.replace(['example.net'])
   assert.equal(sites.denies('restricted.test'), false)
   await sites.unbind(23)
   assert.deepEqual(calls.at(-1), { removeRuleIds: [1], addRules: [] })
-  await sites.edit('example.net', false)
+  await sites.replace([])
   assert.deepEqual(local.blocked, [])
 })
 
@@ -90,9 +90,9 @@ test('policy storage failure never opens up a blocked domain', async (t) => {
   chrome.storage.local.set = async () => {
     throw Error('write failed')
   }
-  await assert.rejects(sites.edit('private.test', false))
+  await assert.rejects(sites.replace([]), /write failed/)
   assert.equal(sites.denies('private.test'), true)
-  await assert.rejects(sites.edit('*', true))
+  await assert.rejects(sites.replace(['*']), /invalidSite/)
   await assert.rejects(sites.restore(['invalid host']))
   await assert.rejects(sites.bind(-1))
   assert.equal(sites.denies('private.test'), true)
@@ -111,10 +111,24 @@ test('recovery and policy edits preserve all live task tabs, even with an empty 
   const { sites, calls } = fixture(t)
   await sites.restore(['private.test'], [7, 12, 12])
   assert.deepEqual(calls.at(-1).addRules[0].condition.tabIds, [7, 12])
-  await sites.edit('private.test', false)
+  await sites.replace([])
   assert.deepEqual(calls.at(-1), { removeRuleIds: [1], addRules: [] })
   await Promise.all([sites.unbind(7), sites.bind(19), sites.bind(19)])
-  await Promise.all([sites.edit('one.test', true), sites.edit('two.test', true)])
+  // The dashboard submits full drafts. Concurrent requests must apply in queue order
+  // without losing the bindings for the tabs that survived the policy change.
+  await Promise.all([sites.replace(['one.test']), sites.replace(['one.test', 'two.test'])])
+  assert.deepEqual(
+    calls
+      .slice(-2)
+      .map((call) => [call.addRules[0].condition.tabIds, call.addRules[0].condition.requestDomains]),
+    [
+      [[12, 19], ['one.test']],
+      [
+        [12, 19],
+        ['one.test', 'two.test'],
+      ],
+    ],
+  )
   const [rule] = calls.at(-1).addRules
   assert.deepEqual(rule.condition.tabIds, [12, 19])
   assert.deepEqual(rule.condition.requestDomains, ['one.test', 'two.test'])
@@ -137,7 +151,7 @@ test('a failed rule update cannot attach a rejected tab to later tasks', async (
   }
   await Promise.all([assert.rejects(sites.bind(8)), sites.bind(9)])
   assert.deepEqual(calls.at(-1).addRules[0].condition.tabIds, [7, 9])
-  await sites.edit('next.test', true)
+  await sites.replace(['private.test', 'next.test'])
   assert.deepEqual(calls.at(-1).addRules[0].condition.tabIds, [7, 9])
 })
 
