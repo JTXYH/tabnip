@@ -4795,3 +4795,50 @@ test('text counts are passive observations even with an unchanged explicit chara
   assert.equal((await f.cmd('status')).upload, 'unknown')
   assert.deepEqual(f.events, ['input', 'change'])
 })
+
+test('the local-only hold survives save failure, a late rejection and an interrupted round', async (t) => {
+  await allVideoChecks(
+    ['storage', 'rejection', 'round', 'reload'].map(async (mode) => {
+      const f = await pendingImage(t, { url: 'https://edit.example.test/image' })
+      f.attach()
+      const save = f.hooks.save
+      let failed = false
+      if (mode === 'storage') {
+        f.hooks.save = async (task) => {
+          if (task?.pendingUpload?.localAttachment && !failed) {
+            failed = true
+            throw Error('Reservation storage interrupted')
+          }
+          return save(task)
+        }
+      }
+      const result = await f.resume()
+      if (mode === 'storage') {
+        assert.equal(failed, true, JSON.stringify(result))
+        assert.equal(result.ok, false)
+        assert.ok(f.saved().pendingUpload)
+        assert.equal((await f.cmd('finish')).ok, false)
+        await f.reconnect()
+      } else {
+        assertHeldAttachment(result)
+        assert.equal(f.saved().pendingUpload.localAttachment, true)
+        assert.equal(f.saved().pendingUpload.independentRequired, true)
+        if (mode === 'round') await f.reconnect()
+        if (mode === 'reload') f.replaceDocument()
+        if (mode === 'rejection') {
+          f.notice.textContent = 'Upload failed'
+          const failure = await f.resume()
+          assert.equal(failure.upload, 'unknown', JSON.stringify(failure))
+          assert.equal(f.saved().pendingUpload.resourceRejected, true)
+        }
+        f.notice.textContent = 'Image upload complete'
+        const late = await f.resume()
+        assert.equal(late.upload, 'unknown', mode + JSON.stringify(late))
+      }
+      assert.equal((await f.cmd('status')).upload, 'unknown', mode)
+      assert.equal((await f.send('again')).code, 'unknown', mode)
+      assert.equal((await f.cmd('finish')).kept, true, mode)
+      assert.deepEqual(f.events, ['change'])
+    }),
+  )
+})

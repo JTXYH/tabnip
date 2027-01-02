@@ -242,11 +242,11 @@ export async function evidenceScenarios({ local, start, dir }) {
     await close(separate, 0)
     await close(page)
   }
-  // The video has a distinct processing status. An invalid caption must
-  // keep the form unavailable even after the file is independently ready.
-  {
-    const url = origin + 'clip-edit',
-      index = origin + 'clip-library'
+  // A local-only hold needs the same independent result as an explicit
+  // processing notice. An invalid caption keeps the form unavailable.
+  for (const which of ['clip', 'local-clip']) {
+    const url = origin + which + '-edit',
+      index = origin + which + '-library'
     await local(
       url,
       member +
@@ -282,9 +282,25 @@ export async function evidenceScenarios({ local, start, dir }) {
         '<div role="list" data-draft-id="media"><div role="listitem" data-asset-id="object-9"><output>处理完成</output></div></div>',
     )
     const edit = await start(url, true)
-    await select(edit, 'clip', clip, 'Processing complete')
+    const choice = await select(edit, which, clip, which === 'clip' ? 'Processing complete' : undefined)
+    if (which === 'local-clip') {
+      assert.equal(choice.evidence?.attachment, 'confirmed', JSON.stringify(choice))
+      assert.equal(choice.evidence?.writeBlock, 'upload')
+      // The same page and the same ready message still cannot clear it.
+      const alone = await edit.cli('expect', '--resume', '1')
+      assert.equal(alone.upload, 'unknown', JSON.stringify(alone))
+      assert.equal((await edit.cli('status')).upload, 'unknown')
+    }
     const separate = await start(index)
-    await measure('clip-review', () => edit.cli('expect', '--resume', '--from', separate.task, '5'))
+    const release = await measure(which + '-review', () =>
+      edit.cli('expect', '--resume', '--from', separate.task, '5'),
+    )
+    assert.equal(release.outcome, 'uploaded', JSON.stringify(release))
+    assert.equal(release.evidence.processed, 'confirmed')
+    assert.equal(release.evidence.independent, 'confirmed')
+    assert.equal(release.evidence.readyToSubmit, 'unknown')
+    assert.equal(release.evidence.writeBlock, undefined)
+    assert.equal((await edit.cli('status')).upload, undefined)
     await close(separate, 0)
     await close(edit)
   }
@@ -342,7 +358,7 @@ export async function evidenceScenarios({ local, start, dir }) {
 
 export function checkEvidence(results) {
   const seen = Object.fromEntries(results.map((r) => [r.name, r]))
-  assert.equal(results.length, 29)
+  assert.equal(results.length, 31)
   assert.equal(seen.clip.upload, 'unknown')
   assert.equal(seen['clip-review'].outcome, 'uploaded', JSON.stringify(seen['clip-review']))
   assert.equal(seen['clip-review'].evidence.processed, 'confirmed')

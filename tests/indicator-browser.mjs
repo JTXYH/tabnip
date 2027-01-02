@@ -207,3 +207,78 @@ export async function indicatorScenarios({ local, start, clip }) {
     JSON.stringify({ ...summary, ms: Math.round(performance.now() - startMs) }),
   )
 }
+
+export async function bindingScenarios({ local, start, clip }) {
+  // Two adjacent decimal strings collide if converted to JS numbers.
+  const path = 'https://indicators.example.test/drafts'
+  const key = '9007199254740992',
+    next = '9007199254740993'
+  await local(
+    path,
+    `
+ <header data-active-account="author">Author</header>
+ <section role="dialog">
+   <ul><li>
+    <input type="checkbox" id="choose-${key}"><label for="choose-${key}">Select</label>
+    <button aria-current="true" aria-controls="panel" id="open">Current draft</button>
+   </li></ul>
+   <main data-draft-id="draft-one" aria-labelledby="open" id="panel">
+     <label for="message">Caption</label><textarea id="message">Initial</textarea>
+     <input type="file" hidden aria-label="Clip">
+   </main>
+ </section>
+ <script>
+ window.events=[]
+ document.addEventListener('click',()=>events.push('click'))
+ document.addEventListener('input',e=>{if(e.target.type!=='file')events.push('input')})
+ document.querySelector('[type=file]').onchange=e=>{events.push('selection');e.target.value=''}
+ </script>`,
+  )
+  const { cli, page, observation } = await start(path, true)
+  const original = observation.page.controls.find((c) => c.role === 'textbox').ref
+  await page.locator('textarea').evaluate((el) => {
+    const next = el.cloneNode()
+    next.value = 'Updated'
+    el.replaceWith(next)
+  })
+  const updated = await cli('field', original)
+  assert.equal(updated.field?.value, 'Updated', JSON.stringify(updated))
+  assert.equal((await cli('click', original, 'old')).ok, false)
+  const active = (await cli('refs', 'textbox')).controls[0].ref
+  await page.locator('textarea').evaluate((el) => {
+    el.replaceWith(el.cloneNode())
+    document
+      .querySelector('main')
+      .insertAdjacentHTML('beforeend', '<textarea aria-label="Other"></textarea>')
+  })
+  const blocked = await cli('field', active)
+  assert.equal(blocked.code, 'stale', JSON.stringify(blocked))
+  await page.locator('textarea[aria-label=Other]').evaluate((el) => el.remove())
+  const picker = (await cli('refs', 'file')).controls[0]
+  const selection = await cli('upload', picker.ref, 'only', clip)
+  assert.equal(selection.upload, 'unknown')
+  async function state(expected) {
+    const r = await cli('attachments')
+    assert.equal(r.attachmentCheck?.draftControl, expected, JSON.stringify(r))
+    assert.equal(r.upload, 'unknown')
+    assert.notEqual(r.evidence?.object, 'confirmed')
+    assert.doesNotMatch(JSON.stringify(r), /900719925474099[23]/)
+  }
+  await state('continuous')
+  await page.locator('li label').evaluate((el) => {
+    el.textContent = 'Revised'
+  })
+  await state('continuous')
+  await page.locator('li').evaluate((row, id) => {
+    row.querySelector('input').id = id
+    row.querySelector('label').htmlFor = id
+  }, 'choose-' + next)
+  await state('changed')
+  await page.locator('ul').evaluate((el) => el.append(el.firstElementChild.cloneNode(true)))
+  await state('ambiguous')
+  assert.deepEqual(await page.evaluate(() => events), ['selection'])
+  await finishPending(cli)
+  console.log(
+    'Read-only field replacement and opaque draft handles passed. One selection, zero field writes or clicks.',
+  )
+}

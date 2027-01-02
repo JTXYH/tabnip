@@ -135,9 +135,11 @@ Run `TABNIP_ISOLATED_TEST=1 TABNIP_PACKAGE=1 npm run test:recovery` with the sam
 
 The [independent evidence scenarios](../tests/evidence-browser.mjs) run through the paired CLI. For the three single-image checks, all synthetic requests succeed. Confirm that a processing rejection and a one-pixel change both keep the selection unresolved. Verify that the processing result stays with its own record and that a processed video with an invalid form stays ineligible for submission. Verify public and private results in a native table and an ARIA grid, with a single click in each source editor.
 
-The [attachment fixtures](../tests/media-surfaces.mjs) use intercepted routes and a synthetic 1000 × 1500 PNG. Compare an image, a CSS object URL and a decoded image in the same preview. Check that an opaque URL stays unavailable and no comparison makes a new request. Reopen a draft, inspect its design dialog and reject two independent primary images. A text quota must allow verification, a real transfer must stay protected and a late completion must resolve on the original task. Count one selection and zero submissions per upload fixture.
+The [attachment fixtures](../tests/media-surfaces.mjs) use intercepted routes and a synthetic 1000 × 1500 PNG. Compare an image, a CSS object URL and a decoded image in the same preview. Check that an opaque URL stays unavailable and no comparison makes a new request. Reopen a draft, inspect its design dialog and reject two independent primary images. A proven text quota can coexist with a genuine receipt. A live transfer or a local preview alone must keep the task protected. Count one selection and zero submissions per upload fixture.
 
 Repeat with native and rich text fields. A toolbar counter must not hide an active transfer. An unnamed file meter needs a processing and ready state for the same file, player and attachment. A background form must never supply a dialog’s receipt. Repeat with the selected dialog inside a modal wrapper. A second editor, failure notice or progress bar in that wrapper must block recovery.
+
+The [indicator cases](../tests/indicator-browser.mjs) use the paired CLI to read each editor twice. Check the `meter totals` line for the number of selections, blocked clicks and dispatched submissions. All 15 counter examples must have supporting evidence without clearing the write block. Compare ambiguous controls, replacement, account switches, reloads, transfer progress and late errors. Expect one selection and zero submissions per page.
 
 Check both an image and a CSS background when the editor assigns a draft ID. For a picker that also accepts video, verify that a fresh asset ID owns the completion notice. A busy preview can return matching pixels while the upload stays pending. Change a pixel after two exact reads. The same asset ID can identify the new rendition, but the pixels must still report a difference. Only an independent completion can confirm the transfer. Verify the file selection, background change and submission counts on every page.
 
@@ -207,6 +209,8 @@ Review the actual archive, permissions and state transitions even if every check
 本地样例覆盖延迟回执、账号变化、附件身份冲突和表单重建。同时显示字数计数和上传进度时，真实传输仍须阻止确认。核对嵌套弹窗时，保留原回执，连续两次检查只读列表中的同一条公开记录。检查每次操作的实际次数和最终状态。恢复过程不能再次上传或提交。
 
 `npm run test:recovery` 还会在隔离配置中使用配对后的命令行运行 [附件与结果列表用例](../tests/evidence-browser.mjs)。检查 `observation` 记录中的耗时、操作结果和分阶段证据。三个独立列表样例均收到三次模拟成功响应，只有精确匹配且处理完成的素材可以通过。处理失败和仅一个像素不同的样例须保留原任务的保护。核对视频时，检查完成提示不能与“处理中”混淆，表单未通过校验时不能显示可提交。普通表格和无障碍网格都须先拒绝非公开条目，再核对同一编号公开。模拟按钮只修改本地页面。
+
+[指示器回归](../tests/indicator-browser.mjs)在弹窗和普通表单中各自读取两次。15 个字数样例都要提供可核对的依据，同时保留写入保护。再检查重复标签、控件替换、换号、刷新、上传进度和迟到失败。核对 `meter totals`，每页只能选一次文件，提交次数必须为零。
 
 逐次审批模式的完整实测包含[鼠标操作](../tests/pointer.mjs)。核对 SVG 加号、带标题的图标和只在浏览器鼠标移入时展开的菜单。悬停不应产生点击，树项内部的文字只收到一次点击。每次鼠标操作都应只连接对应标签页一次并立即断开，普通读取和无遮挡的普通按钮点击不应连接调试器。检查控件中心被挡但仍有安全点击位置、单步 `click TASK REF ID --cdp` 和批次 `["click", LABEL, "cdp"]` 的返回值，核对 `inputMode` 及自动切换时的 `fallback`。确认超时不会额外点击，再单独验证对原控件发起的新点击。只读任务拒绝悬停。仅检查清单时跳过交互场景。
 

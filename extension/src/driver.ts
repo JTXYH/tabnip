@@ -446,7 +446,22 @@ export class Driver {
     const pending = task[key]
     if (!pending || pending === true) throw new Unsafe('interrupted')
     // Never consume a reservation on the strength of a local page receipt.
-    if (key === 'pendingUpload' && lastOperation.phase === 'attached') throw new Unsafe('unknown')
+    if (key === 'pendingUpload') {
+      if (lastOperation.phase === 'attached') throw new Unsafe('unknown')
+      // Fail closed even if a future single-document verifier tries to
+      // bypass the independent confirmation required by this reservation.
+      if (
+        'localAttachment' in pending &&
+        pending.localAttachment &&
+        (lastOperation.phase !== 'uploaded' ||
+          !pending.independentRequired ||
+          !pending.resourceDigest ||
+          pending.resourceRejected ||
+          pending.resourceConflict ||
+          !stillValid?.())
+      )
+        throw new Unsafe('unknown')
+    }
     const next: Task = { ...task, phase: 'running', lastOperation }
     delete next[key]
     if (

@@ -8,7 +8,7 @@ import { popup } from './popup.mjs'
 import { muteNotifications } from './settings.mjs'
 import { evidenceScenarios, checkEvidence } from './evidence-browser.mjs'
 import { mediaSurfaces } from './media-surfaces.mjs'
-import { indicatorScenarios } from './indicator-browser.mjs'
+import { indicatorScenarios, bindingScenarios } from './indicator-browser.mjs'
 import { actionEditor } from './stability.mjs'
 
 assert.equal(process.env.TABNIP_ISOLATED_TEST, '1')
@@ -346,6 +346,7 @@ try {
   // One real file selection per disposable page. Nothing leaves the synthetic
   // editor. A second, independent progressbar stays in the toolbar throughout.
   const clip = resolve('tests/fixtures/portrait.webm')
+  await bindingScenarios({ local, start, clip })
   await indicatorScenarios({ local, start, clip })
   // Run the same editor as the stability benchmark, withholding only the
   // terminal status. A decoded player and Remove button alone are not proof.

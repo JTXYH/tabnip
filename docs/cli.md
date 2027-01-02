@@ -152,7 +152,7 @@ JSON
 
 两边的结果须连续一致。列表页换了文档、被接管或失去授权时，本次核对终止。原操作仍待确认时，可在核实页面后重新发起只读核对。
 
-部分操作返回 `evidence`，分别说明已观察到的事实。`reportedReady` 是编辑器的提示，`processed` 表示已从独立来源核实处理结果，`readyToSubmit` 还要求有可用的提交控件。它不会自动提交。`acknowledgement` 和 `publicRecord` 分别表示提交回执和公开记录。各阶段用 `confirmed`、`pending`、`unknown`、`conflict`、`rejected` 区分已确认、进行中、缺少证据、证据冲突和明确拒绝。本版本不监听网络请求，`transport` 保持 `unknown`。
+部分操作返回 `evidence`，分别说明已观察到的事实。`reportedReady` 是编辑器的提示，`processed` 表示已从独立来源核实处理结果，`readyToSubmit` 还要求有可用的提交控件。它不会自动提交。`writeBlock` 出现时，`upload` 或 `submission` 表示哪一项还在阻止写入。查看任务时以 `status` 为准。`acknowledgement` 和 `publicRecord` 分别表示提交回执和公开记录。各阶段用 `confirmed`、`pending`、`unknown`、`conflict`、`rejected` 区分已确认、进行中、缺少证据、证据冲突和明确拒绝。本版本不监听网络请求，`transport` 保持 `unknown`。
 
 ## 逐条操作
 
@@ -164,7 +164,7 @@ JSON
 | `refs TASK [FILTER] [--offset N]` | 按名称、角色或字段筛选控件。弹窗内的控件带有 `inDialog: true`。 |
 | `read TASK [OFFSET]` | 查看当前视口之外的文档摘要和控件。用返回的 `next` 作为下一次读取的偏移量。 |
 | `fill TASK REF ID [enter\|comma]` / `select TASK REF ID` | 从标准输入读取内容。控件和值的用法与批量命令相同。 |
-| `field TASK REF` | 用最近一次 `refs` 或 `read` 返回的引用回读当前控件。可核对文本、开关、已生成的标签和文件数量。`empty` 仅表示读到了空控件。`unavailable` 或引用失效时不能推断为空。 |
+| `field TASK REF` | 用最近一次 `refs` 或 `read` 返回的引用回读当前控件。同一文档、账号和草稿内，带唯一标签的文本框被重新创建时，可尝试连续核对两次并返回一次读数。旧引用随后失效，写入前须重新读取。可核对文本、开关、已生成的标签和文件数量。`empty` 仅表示读到了空控件。`unavailable` 或引用失效时不能推断为空。 |
 | `upload TASK REF ID [--expect TEXT] FILE [FILE ...]` | 传入本机文件路径，选择一个或多个文件。详见[上传文件](#上传文件)。 |
 | `scroll TASK VIEW ID up` | 方向可换为 down。返回值见下方滚动结果。 |
 | `hover TASK REF ID` / `click TASK REF ID [--cdp]` / `open TASK VIEW ID URL` | 先看 `outcome` 和 `effect`。仅有 `dispatched` 时只能确认动作已发出。 |
@@ -217,6 +217,10 @@ tabnip field TASK NEW_REF
 
 有选文件记录、进度未结束或无法确定唯一预览时，`attachments` 还会返回 `attachmentCheck`。其中 `scope` 和 `selection` 说明当前编辑区域和文件框变化，`conflict` 标出冲突位置。`meter` 和 `otherMeters` 合计最多列出八条有阻塞的进度信息，`blocked` 包含所有阻塞项，`activity` 说明活动提示的来源。只有文件名匹配的按钮而没有可读图片时，`namedControls` 和 `previews` 会分开计数。`playback` 和 `quotas` 分别统计能确认归属的播放进度和文字计数。`unbound` 表示仍无法确定归属。`range`、`position`、`boundary` 和 `nearby` 提供有界、非敏感的结构分类：百分比/数值范围、最小/部分/最大、明确附件/普通组/工具栏/编辑器边界，以及附近的文字/媒体类型。它们不会返回原始数值、正文、ID 或网址；普通组和零值不能证明其是文字计数或播放进度。诊断只描述这次读取，不会解除上传保护。
 
+`indicators` 最多列出当前编辑区的八个可见指示器。每项分别列出可能的用途 `owner`、依据 `basis`、所在区域 `scope`、选择前是否存在 `history` 以及核对结果 `confidence`。例如，一个标有字符数的进度条可以和同一文本框交叉核对。只读到数值时，不能推断用途。即使显示 `supported`，也不会改变原有的阻塞判断。
+
+`draftControl` 描述列表控件和当前编辑区的关联。原文档中的关联保持不变时显示 `continuous`，新出现、改变或无法唯一确定时分别显示 `candidate`、`changed` 或 `ambiguous`。控件编号只用于跟踪当前界面，不能用来认领素材或核对发布。
+
 ## 读取结果
 
 首屏为空时，`read`、`find`、`refs` 和 `snapshot` 会等待页面渲染。旧页面还有内容时，读取可能立即返回。需要确认页面变化时，请[等待目标出现](#等待目标出现)。以下结果都保留 `running` 状态。继续使用原任务号，只重试读取，避免重复上传或发布。
@@ -238,7 +242,9 @@ tabnip field TASK NEW_REF
 
 `upload TASK REF ID [--expect TEXT] FILE [FILE ...]` 需要交互权限和文件控件的有效引用。命令计一次写操作。网页收到文件名、修改时间和内容，可能立即启动传输。`--expect` 指定本次上传的完成提示。
 
-`selected` 表示本地文件已选中，`attached` 表示附件已加入草稿，`uploaded` 表示已确认上传。三者都不能证明稿件已发布。
+`selected` 表示本地文件已选中，`uploaded` 表示已取得上传回执。两者都不能证明稿件已发布。
+
+如果只确认了本地附件，`evidence.attachment` 可以是 `confirmed`，同时 `upload` 仍是 `unknown`。此时任务保持只读保护。保留原页，使用 [独立结果列表](#通用验证与恢复) 核对同一份素材。缺少对应记录时保留待核验状态，不重新选择文件。
 
 | 回执中的标记 | 含义 |
 | --- | --- |

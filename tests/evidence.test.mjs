@@ -291,3 +291,35 @@ test('an independent observation cannot weaken an explicit notice or a task epoc
   assert.equal(await check.observe(sealed, source), undefined)
   assert.equal(check.report, undefined)
 })
+
+test('a held preview needs both the original decision and stable independent processing', async () => {
+  const { task, verify } = await pair({ localAttachment: true, independentRequired: true })
+  const local = { ...primary, verified: 'attached' }
+  const alone = new Verification(task, 'write', undefined, true, false, true)
+  for (const observation of [local, local, { ...primary, verified: 'uploaded' }, local]) {
+    assert.equal(await alone.observe(observation), undefined)
+    assert.notEqual(alone.report?.processed, 'confirmed')
+  }
+  for (const failed of [
+    [primary, source],
+    [local, { ...source, resourceRows: [good, good] }],
+    [local, { ...source, resourceRows: [{ ...good, kind: 'post' }] }],
+    [local, { ...source, documentId: 'write' }],
+    [local, { ...source, resourceRows: [{ ...good, draft: 'previous' }] }],
+    [{ ...local, issues: ['progress_unbound'] }, source],
+    [{ ...local, uploadFacts: { ...facts, owner: 'anonymous' } }, source],
+    [{ ...local, uploadFacts: { ...facts, attachment: 'unknown' } }, source],
+    [{ ...local, uploadFacts: { ...facts, progress: 'active' } }, source],
+    [{ ...local, uploadFacts: { ...facts, representation: 'different' } }, source],
+  ]) {
+    const v = verify()
+    assert.equal(await v.observe(local, source), undefined)
+    assert.equal(await v.observe(...failed), undefined)
+    assert.equal(await v.observe(local, source), undefined)
+    assert.equal((await v.observe(local, source))?.kind, 'uploaded')
+  }
+  const blocked = verify()
+  task.pendingUpload.resourceRejected = true
+  for (let i = 0; i < 3; i++) assert.equal(await blocked.observe(local, source), undefined)
+  assert.equal(blocked.report.processed, 'rejected')
+})
